@@ -717,7 +717,7 @@ export default function HivePage({ token }: { token: string }) {
 
       <details className="bg-[#111] border border-[#222] rounded-xl" onToggle={e => setAvailabilityOpen(e.currentTarget.open)}>
         <summary className="p-4 text-sm font-medium cursor-pointer hover:text-[#ccc]">Доступность серверов</summary>
-        {availabilityOpen && <HiveAvailabilityPanel token={token} />}
+        {availabilityOpen && <HiveAvailabilityPanel token={token} servers={cells} />}
       </details>
       <details className="bg-[#111] border border-[#222] rounded-xl" onToggle={e => setIncidentsOpen(e.currentTarget.open)}>
         <summary className="p-4 text-sm font-medium cursor-pointer hover:text-[#ccc]">Инциденты <span className={incidentErrors ? 'text-red-400 ml-2' : 'text-[#888] ml-2'}>{incidentsLoaded ? `${incidents.length} событий · ${incidentErrors} ошибок` : ''}</span></summary>

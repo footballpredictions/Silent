@@ -4,8 +4,9 @@ import {
   Copy, Check, Activity,
 } from 'lucide-react'
 import { EXTERNAL_MISSING_LABELS, isControlChannel, isIncompleteMeasurement, type VantageNode } from './hiveAvailabilityMeasurements'
+import { cityLabel } from './hiveCityNames'
 
-const RegionalMeasurements = lazy(() => import('./HiveRegionalMeasurements'))
+const CityCheck = lazy(() => import('./HiveCityCheck'))
 
 type Probe = {
   channel: string
@@ -429,9 +430,22 @@ function LocalProbe({ probe, channel }: { probe?: Probe; channel: string }) {
   )
 }
 
-function ExternalProbe({ probe, control, missing = 'Нет проб' }: { probe?: Vantage; control: boolean; missing?: string }) {
+const POINT_ERRORS: Record<string, string> = {
+  timeout: 'Таймаут',
+  refused: 'Соединение отклонено',
+  reset: 'Сброс соединения',
+  dns: 'Ошибка DNS',
+  http: 'Ошибка HTTP',
+  tls: 'Ошибка TLS',
+  unreachable: 'Цель недоступна',
+}
+
+function ExternalProbe({ probe, control, missing = 'Нет проб', showPoints = false }: {
+  probe?: Vantage; control: boolean; missing?: string; showPoints?: boolean
+}) {
   if (!probe) return <span className="text-[#888]">{missing}</span>
   const nodes = Array.isArray(probe.nodes) ? probe.nodes : []
+  const points = showPoints ? nodes.filter(node => node.node) : []
   const cls = !probe.total || control ? 'text-[#888]'
     : !probe.failed ? 'text-emerald-400' : !probe.ok ? 'text-red-400' : 'text-amber-300'
   return (
@@ -451,6 +465,29 @@ function ExternalProbe({ probe, control, missing = 'Нет проб' }: { probe?
           </span>
         )
       })}
+      {points.length > 0 && (
+        <details className="mt-1">
+          <summary className="cursor-pointer whitespace-nowrap text-slate-300 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400">
+            По точкам
+          </summary>
+          <ul className="mt-1 space-y-2 border-l border-[#30343a] pl-2">
+            {points.map(node => {
+              const label = cityLabel(node.city?.trim() || '') || node.node.replace(/\.node\.check-host\.net$/, '')
+              const incomplete = !node.ok && isIncompleteMeasurement(node.error_kind)
+              const result = node.ok ? 'Успешно' : EXTERNAL_MISSING_LABELS[node.error_kind] || POINT_ERRORS[node.error_kind] || 'Ошибка'
+              const tone = control || incomplete ? 'text-slate-300' : node.ok ? 'text-emerald-400' : 'text-red-300'
+              return (
+                <li key={node.node}>
+                  <p className="break-words text-slate-200" title={node.node}>{label}{node.asn ? ` · ${node.asn}` : ''}</p>
+                  {node.carrier && <p className="break-words text-slate-400">{node.carrier}</p>}
+                  <span className={tone} title={node.detail}>{result}</span>
+                  {node.ok && <ProbeTime ms={node.latency_ms} />}
+                </li>
+              )
+            })}
+          </ul>
+        </details>
+      )}
     </>
   )
 }
@@ -482,8 +519,8 @@ function TargetRow({ target }: { target: Target }) {
         <span className="text-[#888]">Онлайн на момент проверки: {target.online_count ?? '—'}</span>
       </div>
       {channels.length > 0 && <div className="mt-2 overflow-x-auto">
-        <table className="w-full text-[11px]">
-          <thead>
+        <table role="table" className="w-full text-[11px] max-sm:block">
+          <thead className="max-sm:sr-only">
             <tr className="text-[#888] text-left">
               <th className="font-normal py-1 pr-3">Канал</th>
               <th className="font-normal py-1 pr-3">Со стороны Улья</th>
@@ -492,7 +529,7 @@ function TargetRow({ target }: { target: Target }) {
               <th className="font-normal py-1">Причина</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody role="rowgroup" className="max-sm:block">
             {channels.map(ch => {
               const probe = local[ch]
               const control = isControlChannel(ch)
@@ -504,18 +541,21 @@ function TargetRow({ target }: { target: Target }) {
                 externalErrors(world[ch], 'Вне РФ'),
               ].filter(Boolean)
               return (
-                <tr key={ch} className="border-t border-[#1a1a1a] align-top">
-                  <td className="py-1 pr-3 text-[#bbb]">{channelLabel(ch)}</td>
-                  <td className="py-1 pr-3">
+                <tr key={ch} role="row" className="border-t border-[#1a1a1a] align-top max-sm:grid max-sm:grid-cols-3 max-sm:gap-x-2 max-sm:py-2">
+                  <td role="cell" className="py-1 text-[#bbb] sm:pr-3 max-sm:col-span-3 max-sm:text-xs max-sm:font-medium">{channelLabel(ch)}</td>
+                  <td role="cell" className="py-1 sm:pr-3">
+                    <span className="mb-1 block text-slate-400 sm:hidden" aria-hidden="true">С Улья</span>
                     <LocalProbe probe={probe} channel={ch} />
                   </td>
-                  <td className="py-1 pr-3">
-                    <ExternalProbe probe={ru[ch]} control={control} missing={missing} />
+                  <td role="cell" className="py-1 sm:pr-3">
+                    <span className="mb-1 block text-slate-400 sm:hidden" aria-hidden="true">Из РФ</span>
+                    <ExternalProbe probe={ru[ch]} control={control} missing={missing} showPoints />
                   </td>
-                  <td className="py-1 pr-3">
+                  <td role="cell" className="py-1 sm:pr-3">
+                    <span className="mb-1 block text-slate-400 sm:hidden" aria-hidden="true">Вне РФ</span>
                     <ExternalProbe probe={world[ch]} control={control} missing={missing} />
                   </td>
-                  <td className="py-1 text-[#777]">
+                  <td role="cell" className={`break-words py-1 text-[#999] max-sm:col-span-3 ${errors.length ? '' : 'max-sm:hidden'}`}>
                     {errors.length ? errors.map(error => <span className="block" key={error}>{error}</span>) : '—'}
                   </td>
                 </tr>
@@ -558,7 +598,10 @@ function TargetRow({ target }: { target: Target }) {
   )
 }
 
-export default function HiveAvailabilityPanel({ token }: { token: string }) {
+export default function HiveAvailabilityPanel({ token, servers }: {
+  token: string
+  servers: { name: string; public_ip: string }[]
+}) {
   const authHeaders = useMemo(() => ({ Authorization: `Bearer ${token}` }), [token])
   const jsonHeaders = useMemo(
     () => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }),
@@ -568,7 +611,7 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
   const [report, setReport] = useState<Report | null>(null)
   const [settings, setSettings] = useState<AgentSettings | null>(null)
   const [showTargets, setShowTargets] = useState(false)
-  const [mapOpened, setMapOpened] = useState(false)
+  const [cityCheckOpened, setCityCheckOpened] = useState(false)
   const [runState, setRunState] = useState<AvailabilitySnapshot | null>(null)
   const [requestId, setRequestId] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -718,6 +761,7 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
   const runLabel = running ? (runState?.run?.source === 'scheduled' ? 'Плановая проверка…' : 'Проверяю…')
     : waiting ? 'В очереди…' : 'Проверить сейчас'
   const stale = report && settings && Date.now() - Date.parse(report.ts) > (settings.interval_sec * 2 + 120) * 1000
+  const cityTargets = report?.targets.length ? report.targets : servers.map(server => ({ name: server.name, host: server.public_ip }))
 
   return (
     <div className="px-4 pb-4 md:px-5 md:pb-5">
@@ -834,44 +878,34 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
             ))}
           </div>
 
+          {report.targets.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowTargets(s => !s)}
+                aria-expanded={showTargets}
+                aria-controls="availability-node-details"
+                className="mt-2 inline-flex min-h-10 items-center gap-2 rounded text-sm text-slate-200 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+              >
+                <Activity className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showTargets ? 'Скрыть' : 'Показать'} детали по узлам и каналам
+              </button>
+              {showTargets && (
+                <div id="availability-node-details" className="mt-1 space-y-2">
+                  <p className="text-[11px] text-[#aaa]">Дробь показывает число успешных замеров из завершённых по этому каналу.</p>
+                  {report.targets.map(t => <TargetRow key={`${t.name}-${t.host}`} target={t} />)}
+                </div>
+              )}
+            </>
+          )}
+
           {report.port_plan?.title && <PortPlanCard plan={report.port_plan} />}
           {report.relay_plan?.title && <RelayPlanCard plan={report.relay_plan} />}
 
-          {problems.length > 0 ? (
+          {problems.length > 0 && (
             <div className="mt-3 space-y-2">
               <p className="text-xs text-[#888]">Выводы по доступности: {problems.length}</p>
               {problems.map((v, i) => <VerdictCard key={`${v.target}-${v.kind}-${i}`} verdict={v} />)}
-            </div>
-          ) : null}
-
-          <details className="mt-3 rounded-lg border border-[#2c323a] bg-[#11161c] px-3 py-2.5"
-            onToggle={event => { if (event.currentTarget.open) setMapOpened(true) }}>
-            <summary className="cursor-pointer text-sm font-medium text-slate-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400">
-              Карта замеров из РФ
-            </summary>
-            {mapOpened && (
-              <section aria-label="Карта замеров из РФ">
-                <Suspense fallback={<p className="mt-3 text-xs text-slate-300" role="status">Загрузка карты…</p>}>
-                  <RegionalMeasurements targets={report.targets} channelLabel={channelLabel} />
-                </Suspense>
-              </section>
-            )}
-          </details>
-
-          <button
-            type="button"
-            onClick={() => setShowTargets(s => !s)}
-            aria-expanded={showTargets}
-            aria-controls="availability-node-details"
-            className="mt-3 text-xs text-[#888] hover:text-white flex items-center gap-1.5"
-          >
-            <Activity className="w-3.5 h-3.5" />
-            {showTargets ? 'Скрыть' : 'Показать'} детали по узлам и каналам
-          </button>
-          {showTargets && (
-            <div id="availability-node-details" className="mt-2 space-y-2">
-              <p className="text-[11px] text-[#aaa]">Дробь показывает число успешных замеров из завершённых по этому каналу.</p>
-              {report.targets.map(t => <TargetRow key={`${t.name}-${t.host}`} target={t} />)}
             </div>
           )}
         </>
@@ -880,7 +914,21 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
           {runState && !pollError ? 'Отчёта пока нет.' : !pollError ? 'Загрузка отчёта…' : ''}
         </p>
       )}
-
+      {cityTargets.length > 0 && (
+        <details className="mt-4 border-t border-[#2c323a]"
+          onToggle={event => { if (event.currentTarget.open) setCityCheckOpened(true) }}>
+          <summary className="cursor-pointer rounded py-3 text-sm font-medium text-slate-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400">
+            Проверить из города
+          </summary>
+          {cityCheckOpened && (
+            <section aria-label="Проверить из города">
+              <Suspense fallback={<p className="text-xs text-slate-300" role="status">Загрузка проверки…</p>}>
+                <CityCheck targets={cityTargets} />
+              </Suspense>
+            </section>
+          )}
+        </details>
+      )}
     </div>
   )
 }

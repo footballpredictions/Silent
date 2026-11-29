@@ -20,6 +20,25 @@ func TestRelayJournalWorkerRecoveryDoesNotReportWholeTunnelFailure(t *testing.T)
 	}
 }
 
+func TestRelayJournalDTLSChannelRecoveryAfterWake(t *testing.T) {
+	for _, tc := range []struct {
+		raw, message string
+		level        int
+	}{
+		{"[ВОРКЕР #2] TURN: разрешение и канал продлены после сна", "Воркер №2 · TURN: разрешение и канал продлены после сна", 1},
+		{"[ВОРКЕР #2] Ошибка Reader: EOF", "Воркер №2 · DTLS: канал закрыт ретранслятором (EOF) · переподключение", 0},
+		{"[ДИСП] Воркер #2 отключён (осталось: 57)", "Воркер №2 отключён · активных каналов: 57", 0},
+		{"[СТАТИСТИКА] Активных: 59 | Трафик: 23.85 МБ", "[СТАТИСТИКА] Активных: 59 | Трафик: 23.85 МБ", 0},
+		{"[ВОРКЕР #2] [READY] Туннель готов к работе ✓", "[READY] Канал готов ✓", 1},
+		{"[ДИСП] Воркер #2 зарегистрирован (всего: 63)", "Воркер №2 активен · активных каналов: 63", 0},
+	} {
+		message, level := relayJournalEvent(tc.raw)
+		if message != tc.message || level != tc.level {
+			t.Errorf("wake recovery: got (%q, %d), want (%q, %d)", message, level, tc.message, tc.level)
+		}
+	}
+}
+
 func TestRelayJournalRetainsZeroWorkersAndRealFailures(t *testing.T) {
 	for _, tc := range []struct {
 		raw, message string
@@ -70,7 +89,7 @@ func TestRelayJournalOnlyPublishesStructuredEvents(t *testing.T) {
 		{"[ВОРКЕР #2] TURN: сервер не подтвердил продление канала после сна", "Воркер №2 · TURN: сервер не подтвердил продление канала после сна", 2},
 		{"[ВОРКЕР #2] TURN: разрешение и канал продлены после сна", "Воркер №2 · TURN: разрешение и канал продлены после сна", 1},
 		{"[ВОРКЕР #2] DTLS: срок простоя канала истёк, новое рукопожатие", "Воркер №2 · DTLS: срок простоя канала истёк, новое рукопожатие", 0},
-		{"[ВОРКЕР #2] Ошибка Reader: EOF", "Воркер №2 · DTLS: ретранслятор закрыл соединение (EOF)", 2},
+		{"[ВОРКЕР #2] Ошибка Reader: unexpected EOF", "Воркер №2 · DTLS: ретранслятор закрыл соединение (EOF)", 2},
 		{"[ВОРКЕР #2] Ошибка Reader: read udp 192.0.2.1:1234: network is unreachable", "Воркер №2 · DTLS: сеть недоступна при чтении", 2},
 		{"[ВОРКЕР #2] Ошибка Writer: write udp 192.0.2.1:1234: i/o timeout", "Воркер №2 · DTLS: таймаут записи", 2},
 		{"[ВОРКЕР #2] Ошибка Reader: confidential-key=do-not-export", "Воркер №2 · DTLS: ошибка чтения канала", 2},

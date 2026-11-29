@@ -104,6 +104,10 @@ func relayJournalEvent(line string) (message string, level int) {
 		return prefix + "ретранслятор отклонил подключение", 2
 	case strings.HasPrefix(event, "Ошибка (попытка"):
 		return prefix + "ошибка канала, повтор подключения", 2
+	case event == "Ошибка Reader: EOF":
+		// The proxy reader runs on a registered worker. An EOF ends this
+		// worker's session and the group opens a replacement.
+		return prefix + "DTLS: канал закрыт ретранслятором (EOF) · переподключение", 0
 	case strings.HasPrefix(event, "Ошибка Reader:") || strings.HasPrefix(event, "Ошибка Writer:") || strings.HasPrefix(event, "Ошибка TURN Reader:") || strings.HasPrefix(event, "Ошибка TURN Writer:"):
 		return prefix + relaySocketFailure(event), 2
 	case event == "Keepalive: запись не прошла, канал закрывается":

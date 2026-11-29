@@ -20,6 +20,7 @@ from app.schemas.hive import (
     HiveCellUpdate,
     HiveCellSshRepair,
     HiveProfilesUpdate,
+    HiveVpnAvailabilityCheck,
 )
 from app.services import hive_service
 from app.services import hive_provision_service
@@ -574,6 +575,29 @@ async def mark_hive_incidents_seen(
 ):
     seen_at = await mark_admin_incidents_seen()
     return {"ok": True, "seen_at": seen_at}
+
+
+@router.get("/vpn-availability")
+async def hive_vpn_availability(
+    _: bool = Depends(get_admin_credentials),
+    db: AsyncSession = Depends(get_db),
+):
+    """Последние результаты проверок VPN с клиентского устройства из РФ."""
+    from app.services.vpn_availability import list_checks
+
+    return {"servers": await list_checks(db)}
+
+
+@router.post("/vpn-availability")
+async def save_hive_vpn_availability(
+    req: HiveVpnAvailabilityCheck,
+    _: bool = Depends(get_admin_credentials),
+    db: AsyncSession = Depends(get_db),
+):
+    """Сохранить результат проверки, которую администратор выполнил в клиенте."""
+    from app.services.vpn_availability import record_check
+
+    return {"server": await record_check(db, req.server_id, req.endpoint, req.result)}
 
 
 @router.get("/availability")

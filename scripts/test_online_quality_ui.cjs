@@ -1,4 +1,4 @@
-/** Real built admin: stale/unknown online, older API compatibility, explicit probe scope. */
+/** Real admin: stale/unknown online, older API compatibility, and independent VPN connection status. */
 const assert = require('node:assert/strict')
 const path = require('node:path')
 const { chromium } = require('../admin-ui/node_modules/playwright')
@@ -36,14 +36,9 @@ const root = path.resolve(__dirname, '../..')
             wdtt_port: 56000, max_online: 190, online_count: 104, online_status: 'fresh', assigned_devices: 150 },
         ]
         if (pathname.endsWith('/summary')) data = { queen_load: {}, all_cells_full: false }
-        if (pathname.endsWith('/availability')) data = {
-          settings: { enabled: true, interval_sec: 1800, ru_nodes: 3, world_nodes: 2, external_enabled: true },
-          report: { ts: new Date().toISOString(), status: 'ok', duration_sec: 45,
-            summary: 'Проверены доступные каналы', warnings: [], targets: [],
-            vantage: { ru_nodes: ['ru1', 'ru2'], requested_ru_nodes: 3, checks: 6 },
-            verdicts: [{ kind: 'probe_unconfirmed', target: 'Сота 2', title: 'Внешняя проверка не подтверждена',
-              channel: 'agent_tcp', severity: 'info', confidence: 0.4, evidence: [], fixes: [], commands: [] }] },
-        }
+        if (pathname.endsWith('/vpn-availability')) data = { servers: [{
+          id: 'queen', name: 'Улей', endpoint: '192.0.2.2:56000', status: 'unchecked', checked_at: null,
+        }] }
         await route.fulfill({ contentType: 'application/json', body: JSON.stringify(data) })
       })
       for (state of ['fresh', 'stale', 'unknown', 'legacy']) {
@@ -60,9 +55,8 @@ const root = path.resolve(__dirname, '../..')
           }
           if (route === 'hive') {
             await page.getByText('Доступность серверов', { exact: true }).click()
-            await page.getByText('Часть проверок не подтверждена', { exact: true }).waitFor()
-            await page.getByText('Доступность VPN по UDP требует отдельного измерения из РФ.', { exact: false }).waitFor()
-            assert((await page.locator('body').innerText()).includes('точки РФ: 2 из 3 запрошенных'))
+            await page.getByText('Нет свежей проверки из РФ', { exact: true }).waitFor()
+            assert.equal(await page.getByText('Доступен из РФ', { exact: true }).count(), 0)
           }
           assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${route}/${state}/${width} overflows`)
           if (['stale', 'unknown'].includes(state)) await page.screenshot({ path: path.join(root, `.playwright-mcp/online-quality-${route}-${state}-${width}.png`), fullPage: true })

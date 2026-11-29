@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { MapPin } from 'lucide-react'
 import mapData from '../assets/ruRegionalMap.json'
 import { EXTERNAL_MISSING_LABELS, isControlChannel, isIncompleteMeasurement, type VantageNode } from './hiveAvailabilityMeasurements'
+import HiveCityCheck, { useGlobalpingCities } from './HiveCityCheck'
 
 type Target = {
   name: string
@@ -10,7 +11,7 @@ type Target = {
 }
 
 type Measurement = { target: string; targetName: string; channel: string; node: VantageNode }
-type City = { id: string; name: string; location?: [number, number]; measurements: Measurement[]; total: number; failed: number }
+type City = { id: string; name: string; location?: [number, number]; measurements: Measurement[]; total: number; failed: number; providerCity?: string }
 type MapView = keyof typeof mapData.maps
 type Tone = 'success' | 'partial' | 'failed' | 'unknown'
 
@@ -48,12 +49,22 @@ function cityKey(name: string) {
   return name.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
 }
 
+function cityIndex(name: string): number | undefined {
+  const key = cityKey(name)
+  return Object.prototype.hasOwnProperty.call(aliases, key) ? aliases[key] : undefined
+}
+
+function cityLabel(name: string) {
+  const index = cityIndex(name)
+  return index === undefined ? name : cities[index][0]
+}
+
 function groupCities(measurements: Measurement[]): City[] {
   const grouped = new Map<string, City>()
   for (const row of measurements) {
     const name = row.node.city?.trim() || ''
     const key = cityKey(name)
-    const index = Object.prototype.hasOwnProperty.call(aliases, key) ? aliases[key] : undefined
+    const index = cityIndex(name)
     const place = index === undefined ? undefined : cities[index]
     const id = place ? String(index) : `city:${key}`
     let city = grouped.get(id)
@@ -155,6 +166,9 @@ export default function HiveRegionalMeasurements({ targets, channelLabel }: {
   const [channel, setChannel] = useState('')
   const [activeCity, setActiveCity] = useState('')
   const [overview, setOverview] = useState(false)
+  const [showCoverage, setShowCoverage] = useState(false)
+  const [requestedCity, setRequestedCity] = useState<{ name: string } | null>(null)
+  const catalog = useGlobalpingCities(cityLabel)
   const all = useMemo(() => targets.flatMap(item => Object.entries(item.ru ?? {}).flatMap(([key, probe]) =>
     isControlChannel(key) ? [] : (probe.nodes ?? []).filter(node => node.node).map(node => ({
       target: item.host, targetName: item.name, channel: key, node,
@@ -165,17 +179,47 @@ export default function HiveRegionalMeasurements({ targets, channelLabel }: {
   const byTarget = all.filter(row => !activeTarget || row.target === activeTarget)
   const channels = new Set(byTarget.map(row => row.channel))
   const activeChannel = channels.has(channel) ? channel : ''
-  const groups = groupCities(byTarget.filter(row => !activeChannel || row.channel === activeChannel))
+  const groups = showCoverage ? (catalog.cities ?? []).map(({ name: providerCity, position }): City => {
+    const index = cityIndex(providerCity)
+    const place = index === undefined ? undefined : cities[index]
+    return {
+      id: `globalping:${providerCity}`, name: place?.[0] ?? providerCity, providerCity,
+      location: place ? [place[1], place[2]] : position, measurements: [], total: 0, failed: 0,
+    }
+  }) : groupCities(byTarget.filter(row => !activeChannel || row.channel === activeChannel))
   const selected = groups.find(city => city.id === activeCity) ?? groups.find(city => city.total) ?? groups[0]
-  const western = groups.some(city => canPlace(city.location, 'west'))
+  const western = !showCoverage && groups.some(city => canPlace(city.location, 'west'))
     && groups.every(city => !city.location || canPlace(city.location, 'west'))
   const view: MapView = western && !overview ? 'west' : 'all'
+  const selectCity = (city: City) => {
+    setActiveCity(city.id)
+    if (city.providerCity) setRequestedCity({ name: city.providerCity })
+  }
 
-  if (!selected) return <p className="mt-3 text-sm text-[#aaa]">В этом отчёте нет данных по российским точкам замера.</p>
+  const manual = <HiveCityCheck targets={targets} cityLabel={cityLabel} catalog={catalog} requestedCity={requestedCity} />
+  const viewControl = `${controlClass} aria-pressed:border-sky-600 aria-pressed:bg-sky-950/60`
+  const views = (
+    <div className="mt-3 flex flex-wrap gap-2">
+      <button type="button" className={viewControl} aria-pressed={!showCoverage} onClick={() => setShowCoverage(false)}>Замеры отчёта</button>
+      <button type="button" className={viewControl} aria-pressed={showCoverage} onClick={() => setShowCoverage(true)}>
+        Доступные города{catalog.cities && ` · ${catalog.cities.length}`}
+      </button>
+    </div>
+  )
+  if (!selected) return (
+    <>
+      {views}
+      <p className="mt-3 text-sm text-[#aaa]">{showCoverage
+        ? catalog.catalogError ? 'Каталог Globalping недоступен.' : catalog.cities ? 'Сейчас нет доступных городов.' : 'Загрузка каталога…'
+        : 'В этом отчёте нет данных по российским точкам замера.'}</p>
+      {manual}
+    </>
+  )
 
   return (
     <>
-      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
+      {views}
+      {!showCoverage && <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
         <label className="grid min-w-0 gap-1 text-xs text-[#a8b4c0]">
           Цель
           <select aria-label="Цель на карте" className={controlClass} value={activeTarget}
@@ -192,7 +236,7 @@ export default function HiveRegionalMeasurements({ targets, channelLabel }: {
             {[...channels].map(key => <option key={key} value={key}>{channelLabel(key)}</option>)}
           </select>
         </label>
-      </div>
+      </div>}
       <div className="mt-3 grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(230px,1fr)]">
         <div className="min-w-0">
           <div className="relative min-h-44 overflow-hidden rounded-lg border border-[#30404c] bg-[#101820]"
@@ -204,10 +248,10 @@ export default function HiveRegionalMeasurements({ targets, channelLabel }: {
               const current = city.id === selected.id
               return (
                 <button key={city.id} type="button" aria-label={`${city.name} на карте`} aria-pressed={current}
-                  onClick={() => setActiveCity(city.id)}
-                  className={`absolute grid h-11 w-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-300 ${current ? 'z-10' : ''}`}
+                  onClick={() => selectCity(city)}
+                  className={`absolute grid -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-300 ${showCoverage ? 'h-6 w-6' : 'h-11 w-11'} ${current ? 'z-10' : ''}`}
                   style={{ left: `${left}%`, top: `${top}%` }}>
-                  <span className={`h-3.5 w-3.5 rounded-full border-2 border-[#101820] ${toneClasses[statusTone(city)]} ${current ? 'ring-2 ring-white' : ''}`} />
+                  <span className={`h-3.5 w-3.5 rounded-full border-2 border-[#101820] ${showCoverage ? 'bg-sky-300' : toneClasses[statusTone(city)]} ${current ? 'ring-2 ring-white' : ''}`} />
                   {(current || (view === 'west' && groups.length <= 3)) && (
                     <span aria-hidden="true"
                       className={`pointer-events-none absolute top-1/2 -translate-y-1/2 whitespace-nowrap rounded bg-[#101820] px-1.5 py-0.5 text-xs text-slate-100 ${left > 64 ? 'right-8' : 'left-8'}`}>
@@ -225,32 +269,34 @@ export default function HiveRegionalMeasurements({ targets, channelLabel }: {
             )}
             <span className="pointer-events-none absolute bottom-2 left-2 bg-[#101820] px-1 text-[10px] text-slate-300">Natural Earth</span>
           </div>
-          <ul aria-label="Легенда карты" className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-[#b6c1cc]">
+          {!showCoverage && <ul aria-label="Легенда карты" className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-[#b6c1cc]">
             {legend.map(([tone, label]) => (
               <li key={tone} className="inline-flex items-center gap-1.5">
                 <span className={`h-2 w-2 rounded-full ${toneClasses[tone]}`} aria-hidden="true" />
                 {label}
               </li>
             ))}
-          </ul>
-          <p className="mt-1 text-xs leading-relaxed text-[#a8b4c0]">Данные Check-Host по сетям, указанным для каждой точки.</p>
+          </ul>}
+          <p className="mt-2 text-xs leading-relaxed text-[#a8b4c0]">{showCoverage
+            ? 'Города с доступными точками Globalping. Нажмите город для запуска проверки.'
+            : 'Данные Check-Host по сетям, указанным для каждой точки.'}</p>
         </div>
         <div className="min-w-0">
           <ul className="flex max-h-32 flex-col gap-1 overflow-y-auto border-b border-[#2c323a] pb-2">
             {groups.map(city => (
               <li key={city.id}>
-                <button type="button" aria-pressed={city.id === selected.id} onClick={() => setActiveCity(city.id)}
+                <button type="button" aria-pressed={city.id === selected.id} onClick={() => selectCity(city)}
                   className="flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left text-sm text-[#e2e8f0] hover:bg-[#1c242c] aria-pressed:bg-[#1c242c] focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-300">
-                  <span className={`h-2 w-2 shrink-0 rounded-full ${toneClasses[statusTone(city)]}`} />
+                  <span className={`h-2 w-2 shrink-0 rounded-full ${showCoverage ? 'bg-sky-300' : toneClasses[statusTone(city)]}`} />
                   <span className="min-w-0 flex-1 break-words">{city.name}</span>
                   <span className="shrink-0 text-xs tabular-nums text-[#b6c1cc]">
-                    {city.total ? `Ошибки ${city.failed}/${city.total}` : 'Без замера'}
+                    {showCoverage ? 'Можно проверить' : city.total ? `Ошибки ${city.failed}/${city.total}` : 'Без замера'}
                   </span>
                 </button>
               </li>
             ))}
           </ul>
-          <div aria-live="polite" className="mt-3">
+          {!showCoverage && <div aria-live="polite" className="mt-3">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <MapPin className="h-4 w-4 shrink-0 text-sky-300" aria-hidden="true" />
               <h4 className="font-medium text-white">{selected.name}</h4>
@@ -280,9 +326,10 @@ export default function HiveRegionalMeasurements({ targets, channelLabel }: {
                 )
               })}
             </ul>
-          </div>
+          </div>}
         </div>
       </div>
+      {manual}
     </>
   )
 }

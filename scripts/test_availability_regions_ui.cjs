@@ -15,7 +15,7 @@ const report = {
   warnings: [], verdicts: [],
   vantage: { ru_nodes: ['ru1', 'ru3'], requested_ru_nodes: 3, checks: 2 },
   targets: [{
-    name: 'Улей', host: '198.51.100.1', role: 'queen', local: {}, world: {}, peer: {},
+    name: 'Улей', host: '198.51.100.1', domain: 'example.com', role: 'queen', local: {}, world: {}, peer: {},
     ru: {
       api_tcp: observation(0, 1, [point('ru1', 'Moscow', 'AS14576', 'timeout'), petersburg], { timeout: 1 }),
       ping: observation(1, 0, [moscow, { ...petersburg, error_kind: 'not_accepted' }]),
@@ -30,12 +30,33 @@ const report = {
     for (const width of [1280, 390]) {
       const page = await browser.newPage({ viewport: { width, height: 950 } })
       const errors = []
+      let request
       page.on('pageerror', error => errors.push(error.message))
       await page.addInitScript(() => localStorage.setItem('admin_token', 'fixture'))
       await page.route('**/api/admin/**', route => {
         const path = new URL(route.request().url()).pathname
         return route.fulfill({ json: path.endsWith('/availability') ? { report }
           : path.endsWith('/cells') ? [] : {} })
+      })
+      await page.route('https://api.globalping.io/v1/**', route => {
+        const { pathname } = new URL(route.request().url())
+        const location = (city, country, asn) => ({ city, country, asn, network: `Сеть ${asn}` })
+        if (pathname.endsWith('/probes')) return route.fulfill({ json: [
+          { location: location('Novosibirsk', 'RU', 64500) },
+          { location: location('Novosibirsk', 'RU', 64501) },
+          { location: { ...location('Город провайдера', 'RU', 64504), latitude: 57, longitude: 118 } },
+          { location: location('Berlin', 'DE', 64502) },
+        ] })
+        if (route.request().method() === 'POST') {
+          request = route.request().postDataJSON()
+          assert.equal(route.request().headers().authorization, undefined)
+          return route.fulfill({ status: 202, json: { id: 'fixture' } })
+        }
+        const result = { status: 'finished', statusCode: 200 }
+        return route.fulfill({ json: { status: 'finished', results: [
+          { probe: location('Novosibirsk', 'RU', 64501), result },
+          { probe: location('Moscow', 'RU', 64503), result },
+        ] } })
       })
       await page.goto('http://127.0.0.1:3012/hive')
       await page.getByText('Доступность серверов', { exact: true }).click()
@@ -63,6 +84,20 @@ const report = {
         await map.locator('..').screenshot({ path: `.playwright-mcp/regional-measurements-${width}.png` })
       }
       if (width === 1280) {
+        await map.getByRole('button', { name: 'Доступные города · 2' }).click({ timeout: 3500 })
+        assert.ok(await map.getByRole('button', { name: 'Город провайдера на карте' }).isVisible())
+        await map.getByRole('button', { name: 'Новосибирск на карте' }).click()
+        assert.equal(await map.getByRole('button', { name: 'Берлин на карте' }).count(), 0)
+        const city = map.getByRole('combobox', { name: 'Город запуска' })
+        assert.equal(await city.inputValue(), 'Novosibirsk')
+        assert.equal(await city.locator('option').count(), 2)
+        await map.getByRole('combobox', { name: 'Тип ручной проверки' }).selectOption('http')
+        await map.getByRole('button', { name: 'Запустить проверку' }).click()
+        await map.getByText('HTTP 200', { exact: true }).waitFor()
+        assert.deepEqual(request.locations, [{ country: 'RU', city: 'Novosibirsk' }])
+        assert.equal(request.target, 'example.com')
+        assert.equal(request.measurementOptions.request.path, '/api/health')
+        assert.equal(await map.getByText('Сеть 64503', { exact: false }).count(), 0)
         const sources = [
           moscow, petersburg,
           point('ru4', 'Novosibirsk', 'AS64500'),

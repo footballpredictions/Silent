@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { ExternalLink } from 'lucide-react'
 
 type Target = { name: string; host: string; domain?: string }
 type Protocol = 'ping' | 'http'
@@ -107,6 +108,7 @@ export default function HiveCityCheck({ targets, cityLabel, catalog, requestedCi
   const selectedCity = cities?.some(item => item.name === city) ? city : cities?.[0]?.name ?? ''
   const selectedProtocol = protocol === 'http' && publicDestination(target?.domain) ? 'http' : 'ping'
   const destination = publicDestination(selectedProtocol === 'http' ? target?.domain : target?.host)
+  const cheburcheckTarget = publicDestination(target?.domain) || publicDestination(target?.host)
   const clear = () => { setCompleted(null); setError('') }
 
   async function check() {
@@ -154,40 +156,53 @@ export default function HiveCityCheck({ targets, cityLabel, catalog, requestedCi
       {opened && (
         <div className="mt-3">
           <p className="text-xs text-slate-300">Globalping запускает замер на доступных точках выбранного города.</p>
-          {catalogError ? (
-            <p className="mt-2 text-xs text-slate-300">
-              Список городов недоступен. <button className="text-sky-300 underline" type="button"
-                onClick={refresh}>Повторить</button>
-            </p>
-          ) : cities === null ? <p className="mt-2 text-xs text-slate-300" role="status">Загрузка городов…</p>
-            : cities.length === 0 ? <p className="mt-2 text-xs text-slate-300">Сейчас нет доступных российских точек.</p>
-              : (
-                <fieldset disabled={busy} className="mt-2 flex flex-wrap items-end gap-2">
-                  <label className="grid min-w-0 gap-1 text-xs text-slate-300">Город
-                    <select aria-label="Город запуска" className={selectClass} value={selectedCity}
-                      onChange={event => { setCity(event.target.value); clear() }}>
-                      {cities.map(({ name }) => <option key={name} value={name}>{cityLabel(name)}</option>)}
-                    </select>
-                  </label>
-                  <label className="grid min-w-0 gap-1 text-xs text-slate-300">Сервер
-                    <select className={selectClass} value={target?.host ?? ''}
-                      onChange={event => { setHost(event.target.value); clear() }}>
-                      {targetOptions.map(value => <option key={value.host} value={value.host}>{value.name}</option>)}
-                    </select>
-                  </label>
-                  <label className="grid min-w-0 gap-1 text-xs text-slate-300">Тип проверки
-                    <select aria-label="Тип ручной проверки" className={selectClass} value={selectedProtocol}
-                      onChange={event => { setProtocol(event.target.value as Protocol); clear() }}>
-                      <option value="ping">ICMP ping</option>
-                      {publicDestination(target?.domain) && <option value="http">HTTPS health</option>}
-                    </select>
-                  </label>
-                  <button className={actionClass} type="button" disabled={!destination}
-                    onClick={() => void check()}>{busy ? 'Проверяю…' : 'Запустить проверку'}</button>
-                  <button className="px-2 py-2 text-xs text-sky-300 underline" type="button"
-                    onClick={() => { clear(); refresh() }}>Обновить города</button>
-                </fieldset>
-              )}
+          <fieldset disabled={busy} className="mt-2 flex flex-wrap items-end gap-2">
+            <label className="grid min-w-0 gap-1 text-xs text-slate-300">Сервер
+              <select className={selectClass} value={target?.host ?? ''}
+                onChange={event => { setHost(event.target.value); clear() }}>
+                {targetOptions.map(value => <option key={value.host} value={value.host}>{value.name}</option>)}
+              </select>
+            </label>
+            {catalogError ? (
+              <p className="py-2 text-xs text-slate-300">
+                Список городов недоступен. <button className="text-sky-300 underline" type="button"
+                  onClick={refresh}>Повторить</button>
+              </p>
+            ) : cities === null ? <p className="py-2 text-xs text-slate-300" role="status">Загрузка городов…</p>
+              : cities.length === 0 ? <p className="py-2 text-xs text-slate-300">Сейчас нет доступных российских точек.</p>
+                : (
+                  <>
+                    <label className="grid min-w-0 gap-1 text-xs text-slate-300">Город
+                      <select aria-label="Город запуска" className={selectClass} value={selectedCity}
+                        onChange={event => { setCity(event.target.value); clear() }}>
+                        {cities.map(({ name }) => <option key={name} value={name}>{cityLabel(name)}</option>)}
+                      </select>
+                    </label>
+                    <label className="grid min-w-0 gap-1 text-xs text-slate-300">Тип проверки
+                      <select aria-label="Тип ручной проверки" className={selectClass} value={selectedProtocol}
+                        onChange={event => { setProtocol(event.target.value as Protocol); clear() }}>
+                        <option value="ping">ICMP ping</option>
+                        {publicDestination(target?.domain) && <option value="http">HTTPS health</option>}
+                      </select>
+                    </label>
+                    <button className={actionClass} type="button" disabled={!destination}
+                      onClick={() => void check()}>{busy ? 'Проверяю…' : 'Запустить проверку'}</button>
+                    <button className="px-2 py-2 text-xs text-sky-300 underline" type="button"
+                      onClick={() => { clear(); refresh() }}>Обновить города</button>
+                  </>
+                )}
+          </fieldset>
+          {cheburcheckTarget && (
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <a href={`https://cheburcheck.ru/check?target=${encodeURIComponent(cheburcheckTarget)}`}
+                target="_blank" rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-md py-1 text-xs font-medium text-sky-300 hover:text-sky-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400">
+                Проверить в Cheburcheck
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+              <span className="text-xs text-slate-400">Сканеры запускаются на сайте Cheburcheck.</span>
+            </div>
+          )}
           {error && <p className="mt-2 text-xs text-amber-300" role="status">{error}</p>}
           {completed && (
             <div className="mt-3 text-xs text-slate-300" aria-live="polite">

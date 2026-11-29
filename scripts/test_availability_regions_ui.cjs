@@ -21,6 +21,8 @@ const report = {
       ping: observation(1, 0, [moscow, { ...petersburg, error_kind: 'not_accepted' }]),
       tls_no_sni: observation(0, 1, [point('ru1', 'Moscow', 'AS14576', 'http')], { http: 1 }),
     },
+  }, {
+    name: 'Сота без домена', host: '198.51.100.2', role: 'cell', local: {}, world: {}, peer: {}, ru: {},
   }],
 }
 
@@ -91,6 +93,19 @@ const report = {
         const city = map.getByRole('combobox', { name: 'Город запуска' })
         assert.equal(await city.inputValue(), 'Novosibirsk')
         assert.equal(await city.locator('option').count(), 2)
+        const externalCheck = map.getByRole('link', { name: 'Проверить в Cheburcheck' })
+        assert.equal(await externalCheck.getAttribute('href'), 'https://cheburcheck.ru/check?target=example.com')
+        assert.equal(await externalCheck.getAttribute('rel'), 'noopener noreferrer')
+        await map.getByRole('combobox', { name: 'Сервер', exact: true }).selectOption('198.51.100.2')
+        assert.equal(await externalCheck.getAttribute('href'), 'https://cheburcheck.ru/check?target=198.51.100.2')
+        await page.context().route('https://cheburcheck.ru/**', route => {
+          assert.equal(route.request().headers().referer, undefined)
+          return route.fulfill({ body: 'Cheburcheck fixture' })
+        })
+        const [checkTab] = await Promise.all([page.waitForEvent('popup'), externalCheck.click()])
+        await checkTab.waitForURL('https://cheburcheck.ru/check?target=198.51.100.2')
+        await checkTab.close()
+        await map.getByRole('combobox', { name: 'Сервер', exact: true }).selectOption('198.51.100.1')
         await map.getByRole('combobox', { name: 'Тип ручной проверки' }).selectOption('http')
         await map.getByRole('button', { name: 'Запустить проверку' }).click()
         await map.getByText('HTTP 200', { exact: true }).waitFor()
@@ -119,6 +134,15 @@ const report = {
         await map.getByRole('button', { name: /Город без координат/ }).click()
         assert.ok(await map.getByText('AS64501', { exact: false }).isVisible())
         assert.equal(await map.getByRole('button', { name: 'Город без координат на карте' }).count(), 0)
+      } else {
+        await page.route('https://api.globalping.io/v1/probes', route => route.fulfill({ status: 503, json: {} }))
+        await page.reload()
+        await page.getByText('Доступность серверов', { exact: true }).click()
+        await page.getByText('Карта замеров из РФ', { exact: true }).click()
+        await map.getByText('Проверить из города', { exact: true }).click()
+        await map.getByText('Список городов недоступен.', { exact: false }).waitFor()
+        assert.equal(await map.getByRole('link', { name: 'Проверить в Cheburcheck' }).getAttribute('href'),
+          'https://cheburcheck.ru/check?target=example.com')
       }
       await page.close()
     }

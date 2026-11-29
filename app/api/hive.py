@@ -636,5 +636,5 @@ async def hive_availability_settings(
     from app.services import availability_store
 
     patch = {k: v for k, v in req.model_dump().items() if v is not None}
-    cfg = await availability_store.save_settings(db, patch)
-    return {"ok": True, "settings": cfg}
+    cfg, queued = await availability_store.save_settings(db, patch)
+    return {"ok": True, "settings": cfg, "refresh_queued": queued}

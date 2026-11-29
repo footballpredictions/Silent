@@ -19,7 +19,8 @@ DEDUP_WINDOW_SEC = 45.0
 TRUSTED_ADMIN_IPS_TTL_SEC = 120.0
 # Кратковременные таймауты queen↔cell (status/manifest/SSH) — не забивать журнал.
 # Подтверждение 3 фейлами за 15 мин, повтор той же сигнатуры не чаще 6 ч.
-SOFT_FLAP_SOURCES = frozenset({"cell-agent.status", "hive.manifest", "hive.agent-upgrade"})
+CELL_REQUEST_SOURCES = frozenset({"cell-agent.status", "hive.manifest"})
+SOFT_FLAP_SOURCES = CELL_REQUEST_SOURCES | {"hive.agent-upgrade"}
 SOFT_FLAP_CONFIRM = 3
 SOFT_FLAP_STREAK_WINDOW_SEC = 15 * 60.0
 SOFT_FLAP_RENOTIFY_SEC = 6 * 3600.0
@@ -158,9 +159,21 @@ def _new_incident_payload(
     }
 
 
-def _classify(msg: str) -> tuple[str, str, list[str]]:
+def _classify(msg: str, *, source: str = "") -> tuple[str, str, list[str]]:
     raw = (msg or "").lower()
     checks: list[str] = []
+
+    if source in CELL_REQUEST_SOURCES:
+        if "connecttimeout" in raw or "connect timeout" in raw:
+            return "network-timeout", "Таймаут подключения к cell-agent", [
+                "Проверить маршрут от Улья до адреса соты и доступность служебного TCP-порта.",
+                "Сверить состояние cell-agent и сетевые потери на момент события.",
+            ]
+        if "readtimeout" in raw or "read timeout" in raw:
+            return "network-timeout", "Таймаут ожидания ответа cell-agent", [
+                "Сверить время обработки запроса в журнале cell-agent с нагрузкой соты.",
+                "Проверить потери между Ульем и сотой на момент события.",
+            ]
 
     if any(x in raw for x in ("rate limit", "too many attempts", "bad_code", "mfa", "invalid_challenge")):
         checks = [
@@ -250,6 +263,23 @@ def _soft_flap_kind(message: str) -> str:
     return "status-unreachable"
 
 
+def _soft_flap_key(source: str, cell_name: str, cell_ip: str, message: str = "") -> str:
+    key = f"soft|{source}|{cell_name}|{cell_ip}"
+    return key if source in CELL_REQUEST_SOURCES else f"{key}|{_soft_flap_kind(message)}"
+
+
+def record_cell_request_success(source: str, cell_name: str, cell_ip: str) -> None:
+    """Сбросить серию пропусков, сохранив интервал между уведомлениями."""
+    key = _soft_flap_key(source, cell_name, cell_ip)
+    state = _soft_flap.get(key)
+    if state is None:
+        return
+    if state["last_notified"] is None:
+        _soft_flap.pop(key, None)
+    else:
+        state.update(streak=0, window_start=0.0)
+
+
 def soft_flap_allows(key: str, *, now: float | None = None) -> bool:
     """True = можно писать в журнал. Чистая по ключу — для unit-тестов."""
     ts = time.time() if now is None else float(now)
@@ -295,7 +325,7 @@ def push_incident(
 
     now = time.time()
     if _is_soft_network_noise(source, f"{msg} {details}"):
-        soft_key = f"soft|{source}|{cell_name}|{cell_ip}|{_soft_flap_kind(msg)}"
+        soft_key = _soft_flap_key(source, cell_name, cell_ip, msg)
         if not soft_flap_allows(soft_key, now=now):
             return False
         dedup_key = soft_key
@@ -306,7 +336,7 @@ def push_incident(
             return False
     _last_seen[dedup_key] = now
 
-    category, hint, checks = _classify(f"{msg} {details}")
+    category, hint, checks = _classify(f"{msg} {details}", source=source)
     payload = _new_incident_payload(
         source=source,
         severity=severity,
@@ -439,7 +469,8 @@ def _row_to_public(row: dict[str, Any]) -> dict[str, Any]:
     hint = row.get("hint") or "Требуется диагностика"
     if row.get("category") == "network-timeout":
         category, current_hint, current_checks = _classify(
-            f"{row.get('message') or ''} {row.get('details') or ''}"
+            f"{row.get('message') or ''} {row.get('details') or ''}",
+            source=row.get("source") or "",
         )
         if category == "network-timeout":
             hint, checks = current_hint, current_checks

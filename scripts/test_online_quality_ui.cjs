@@ -40,7 +40,7 @@ const root = path.resolve(__dirname, '../..')
           settings: { enabled: true, interval_sec: 1800, ru_nodes: 3, world_nodes: 2, external_enabled: true },
           report: { ts: new Date().toISOString(), status: 'ok', duration_sec: 45,
             summary: 'Проверены доступные каналы', warnings: [], targets: [],
-            vantage: { ru_nodes: ['ru1', 'ru2'], checks: 6 },
+            vantage: { ru_nodes: ['ru1', 'ru2'], requested_ru_nodes: 3, checks: 6 },
             verdicts: [{ kind: 'probe_unconfirmed', target: 'Сота 2', title: 'Внешняя проверка не подтверждена',
               channel: 'agent_tcp', severity: 'info', confidence: 0.4, evidence: [], fixes: [], commands: [] }] },
         }
@@ -49,8 +49,10 @@ const root = path.resolve(__dirname, '../..')
       for (state of ['fresh', 'stale', 'unknown', 'legacy']) {
         for (const route of ['dashboard', 'hive']) {
           await page.goto(`http://127.0.0.1:3012/${route}`)
-          if (state === 'stale') await page.getByRole('status').filter({ hasText: 'Последнее измерение: Сота 1' }).waitFor()
-          else if (state === 'unknown') await page.getByRole('status').filter({ hasText: 'Онлайн не подтверждён: Сота 1' }).waitFor()
+          if (state === 'stale' && route === 'hive') await page.getByRole('status').filter({ hasText: 'Онлайн по последним измерениям: Сота 1' }).waitFor()
+          else if (state === 'unknown' && route === 'hive') await page.getByRole('status').filter({ hasText: 'Онлайн не подтверждён у узлов: Сота 1' }).waitFor()
+          else if (state === 'stale') await page.getByTitle('Последнее известное значение', { exact: true }).waitFor()
+          else if (state === 'unknown') await page.getByText('—', { exact: true }).first().waitFor()
           else await page.getByText('134', { exact: true }).first().waitFor()
           if (state === 'unknown') {
             assert.equal(await page.getByText('105', { exact: true }).count(), 0)
@@ -59,7 +61,7 @@ const root = path.resolve(__dirname, '../..')
           if (route === 'hive') {
             await page.getByText('Доступность серверов', { exact: true }).click()
             await page.getByText('Часть проверок не подтверждена', { exact: true }).waitFor()
-            await page.getByText('Полная VPN-сессия', { exact: false }).waitFor()
+            await page.getByText('Доступность VPN по UDP требует отдельного измерения из РФ.', { exact: false }).waitFor()
             assert((await page.locator('body').innerText()).includes('точки РФ: 2 из 3 запрошенных'))
           }
           assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${route}/${state}/${width} overflows`)

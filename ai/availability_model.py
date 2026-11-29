@@ -19,8 +19,9 @@ ERR_HTTP = "http"                # ответ есть, но не тот (заг
 ERR_OTHER = "other"
 ERR_PENDING = "pending"          # нода измерителя не успела / нет payload
 ERR_PROBE_ERROR = "probe_error"  # сбой сервиса измерений, не цели
+ERR_NOT_ACCEPTED = "not_accepted"  # сервис не назначил точку на проверку
 # check-host: нода не ответила / HTTP 403 сервиса — не блок цели, не в 1/3.
-PROBE_NOISE_KINDS = frozenset({ERR_PENDING, ERR_PROBE_ERROR})
+PROBE_NOISE_KINDS = frozenset({ERR_PENDING, ERR_PROBE_ERROR, ERR_NOT_ACCEPTED})
 
 # Стадии, на которых клиент может упасть (клиентская телеметрия).
 STAGE_DNS = "dns"

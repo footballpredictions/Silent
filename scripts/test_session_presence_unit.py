@@ -87,10 +87,13 @@ async def main():
         path.write_text("bad json")
         assert ns["live_device_refs"](["live"]) == []
     print("PASS node exact-key mapping, stale peers, bootstrap exclusion, corrupt file")
-    functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("wg_peer_counts", "wg_live_pubs")]
+    names = {"wg_peer_counts", "wg_peer_status", "wg_live_pubs"}
+    functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
     ns = {"_local_handshakes": lambda: [(str(i), 1) for i in range(450)] + [("stale", 181), ("never", None)],
-          "_wg_counts": {}, "_wg_live_pub_list": []}
+          "_wg_counts": {"last_removed": 0}, "_wg_live_pub_list": []}
     exec(compile(ast.Module(body=functions, type_ignores=[]), "node-handshakes", "exec"), ns)
+    counts, live_pubs = ns["wg_peer_status"]()
+    assert counts["live_3m"] == len(live_pubs) == 450
     assert ns["wg_peer_counts"]()["live_3m"] == 450
     assert len(ns["wg_live_pubs"]()) == 400
     assert len(ns["wg_live_pubs"](limit=None)) == 450

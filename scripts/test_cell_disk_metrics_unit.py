@@ -12,6 +12,7 @@ import httpx
 import psutil
 from app.services import hive_service
 from app.services.dashboard_node_stats import _system_from_cell_load
+import standby_runtime
 
 spec=importlib.util.spec_from_file_location('cell_disk_collector',ROOT/'cell-agent/main.py')
 agent=importlib.util.module_from_spec(spec)
@@ -84,6 +85,21 @@ class CellDiskTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(load)
             self.assertEqual(load['cpu_percent'],15.)
             self.assertIsNone(load.get('disk_percent'))
+
+
+    def test_status_uses_one_wireguard_read_even_with_no_live_peers(self):
+        for pubs in ([], [f'fixture-peer-{i}' for i in range(405)]):
+            with self.subTest(live=len(pubs)):
+                handshakes = [(pub, 10) for pub in pubs] + [('old', 200), ('never', None)]
+                with patch.object(standby_runtime, '_local_handshakes', return_value=handshakes) as read, \
+                     patch.object(standby_runtime, 'live_device_refs', return_value=[]) as refs:
+                    status = self.collect()
+                read.assert_called_once()
+                refs.assert_called_once_with(pubs)
+                self.assertEqual(status['wg_peers_total'], len(pubs) + 2)
+                self.assertEqual(status['wg_peers_never_hs'], 1)
+                self.assertEqual(status['wg_peers_live_3m'], len(pubs))
+                self.assertEqual(status['wg_live_pubs'], pubs[:400])
 
 
 if __name__=='__main__':unittest.main()

@@ -62,6 +62,7 @@ async def test_external_probes_overlap_and_explain_missing_nodes():
     assert any("6" in w and "2" in w for w in warnings), "requested/available count unexplained"
     assert "tls_no_sni" in targets[0].ru, "missing HTTPS IP control"
     assert meta["checks"] == 13  # Five public TCP endpoints + pings + three HTTPS/DNS controls.
+    assert meta["requested_ru_nodes"] == 6 and meta["ru_nodes"] == ["ru1", "ru2"]
 
 
 async def test_udp_silence_with_busy_executor():
@@ -142,6 +143,8 @@ async def test_refresh_survives_workers_and_new_requests():
             return self
         async def __aexit__(self, *args): self.session.close()
         async def execute(self, *args): return self.session.execute(*args)
+        def add(self, row): self.session.add(row)
+        async def flush(self): self.session.flush()
         async def commit(self): self.session.commit()
     try:
         with patch.object(store, "AsyncSessionLocal", DB):
@@ -151,6 +154,25 @@ async def test_refresh_survives_workers_and_new_requests():
             await store.finish_refresh(old)
             assert await store.pending_refresh() == new, "старая проверка стерла новую соту"
             await store.finish_refresh(new)
+            assert await store.pending_refresh() is None
+            async with DB() as db:
+                await store.save_settings(db, {"enabled": True, "external_enabled": True, "ru_nodes": 3})
+                cfg, queued = await store.save_settings(db, {"ru_nodes": 10})
+            token = await store.pending_refresh()
+            assert cfg["ru_nodes"] == 10 and queued and token
+            async with DB() as db:
+                _, queued = await store.save_settings(db, {"ru_nodes": 10})
+                assert not queued
+                assert await store.pending_refresh() == token
+                _, queued = await store.save_settings(db, {"ru_nodes": 6})
+                assert queued
+            await store.finish_refresh(token)
+            latest = await store.pending_refresh()
+            assert latest and latest != token, "завершение старой проверки потеряло новый лимит"
+            await store.finish_refresh(latest)
+            async with DB() as db:
+                cfg, queued = await store.save_settings(db, {"external_enabled": False, "ru_nodes": 3})
+            assert cfg["ru_nodes"] == 3 and not queued
             assert await store.pending_refresh() is None
             provision = await store.request_refresh()
             manual = await store.request_refresh(manual=True)

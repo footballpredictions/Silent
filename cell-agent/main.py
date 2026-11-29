@@ -376,17 +376,15 @@ def _collect_status() -> dict:
     wg_live_pubs: list[str] = []
     wg_live_devices: list[str] = []
     try:
-        from standby_runtime import wg_live_pubs as list_live_pubs
-        from standby_runtime import wg_peer_counts
+        from standby_runtime import live_device_refs, wg_peer_status
 
-        counts = wg_peer_counts()
+        counts, live_pubs = wg_peer_status()
         wg_peers_total = int(counts.get("total") or 0)
         wg_peers_never_hs = int(counts.get("never_hs") or 0)
         wg_peers_live_3m = int(counts.get("live_3m") or 0)
         wg_gc_last_removed = int(counts.get("last_removed") or 0)
-        wg_live_pubs = list(list_live_pubs())
-        from standby_runtime import live_device_refs
-        wg_live_devices = live_device_refs(list_live_pubs(limit=None))
+        wg_live_pubs = live_pubs[:400]
+        wg_live_devices = live_device_refs(live_pubs)
     except Exception:
         pass
 

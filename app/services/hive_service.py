@@ -20,7 +20,7 @@ from app.config import settings
 from app.core.security import encrypt_value, decrypt_value
 from app.models import Device, HiveCell, User
 from app.services.hive_capacity import get_capacity_profile, max_online_for_cell
-from app.services.hive_incidents import push_incident
+from app.services.hive_incidents import push_incident, record_cell_request_success
 from app.services.hive_load import (
     is_vpn_overloaded,
     load_stress_score,
@@ -876,7 +876,7 @@ async def fetch_worker_cell_load(
             return None
         link_display = display_link_capacity_mbps(cell, data)
         sysfs = float(data.get("network_link_sysfs_mbps") or 0)
-        return {
+        load = {
             "cpu_percent": round(float(data.get("cpu_percent") or 0), 1),
             "memory_percent": round(float(data.get("memory_percent") or 0), 1),
             "network_interface": (data.get("network_interface") or None),
@@ -906,6 +906,9 @@ async def fetch_worker_cell_load(
             "wg_live_pubs": _sanitize_wg_live_pubs(data.get("wg_live_pubs")),
             "wg_live_devices": [v for v in data.get("wg_live_devices", []) if isinstance(v, str) and 0 < len(v) <= 256] if isinstance(data.get("wg_live_devices"), list) else [],
         }
+        if resp.is_success:
+            record_cell_request_success("cell-agent.status", cell.name, cell.public_ip)
+        return load
     except Exception as e:
         logger.debug("Hive: load %s failed: %s", cell.name, e)
         if report_incident:

@@ -43,6 +43,7 @@ from ai.availability_model import (
     AvailabilityReport,
     ClientSignals,
     NodeResult,
+    PROBE_NOISE_KINDS,
     TARGET_CELL,
     TARGET_QUEEN,
     TargetSnapshot,
@@ -199,13 +200,14 @@ def _split_vantage(
 async def _run_external_probes(
     targets: list[TargetSnapshot], *, ru_limit: int, world_limit: int, warnings: list[str]
 ) -> dict[str, object]:
+    requested = {"requested_ru_nodes": ru_limit, "requested_world_nodes": world_limit}
     node_info = await fetch_checkhost_nodes()
     if not node_info:
         warnings.append(
             "Внешний сервис проверок недоступен: доступность из РФ подтверждается только "
             "клиентской телеметрией."
         )
-        return {"ru_nodes": [], "world_nodes": [], "checks": 0}
+        return {**requested, "ru_nodes": [], "world_nodes": [], "checks": 0}
 
     ru_nodes, world_nodes = pick_nodes(node_info, ru_limit=ru_limit, world_limit=world_limit)
     if not ru_nodes:
@@ -213,6 +215,8 @@ async def _run_external_probes(
     nodes = ru_nodes + world_nodes
     if len(ru_nodes) < ru_limit:
         warnings.append(f"Запрошено российских нод: {ru_limit}; внешний сервис предоставляет: {len(ru_nodes)}.")
+    if not nodes:
+        return {**requested, "ru_nodes": ru_nodes, "world_nodes": world_nodes, "checks": 0}
 
     used = 0
     max_targets = int(settings.AVAILABILITY_MAX_EXTERNAL_TARGETS)
@@ -246,7 +250,7 @@ async def _run_external_probes(
             results = await vantage_check(kind, host, nodes, node_info)
         if not results:
             return
-        missing_nodes.update(n for n, result in results.items() if result.error_kind in ("pending", "probe_error"))
+        missing_nodes.update(n for n, result in results.items() if result.error_kind in PROBE_NOISE_KINDS)
         ru, world = _split_vantage(channel, results)
         if ru.available:
             snap.ru[channel] = ru
@@ -275,7 +279,7 @@ async def _run_external_probes(
         warnings.append(
             f"Достигнут лимит внешних проверок за цикл ({budget}): часть каналов не проверена."
         )
-    return {"ru_nodes": ru_nodes, "world_nodes": world_nodes, "checks": used}
+    return {**requested, "ru_nodes": ru_nodes, "world_nodes": world_nodes, "checks": used}
 
 
 # ----------------------------------------------------------- пробы со сот

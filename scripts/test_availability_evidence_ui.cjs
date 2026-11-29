@@ -18,7 +18,7 @@ const { chromium } = require('../admin-ui/node_modules/playwright')
       if (path.endsWith('/availability')) data = {
         settings: { enabled: true, interval_sec: 1800, ru_nodes: 3, world_nodes: 2,
           external_enabled: true, last_run: null, last_status: blocked ? 'blocked' : 'degraded' },
-        report: { ts: '2026-10-29T17:05:32+00:00', status: blocked ? 'blocked' : 'degraded',
+        report: { ts: new Date().toISOString(), status: blocked ? 'blocked' : 'degraded',
           worst_severity: blocked ? 'error' : 'warning', summary: 'Результаты внешних измерений',
           duration_sec: 30, warnings: [], vantage: {}, targets: [], verdicts: blocked ? [
             { target: 'Улей', host: '198.51.100.1', kind: 'udp_block', channel: 'wdtt_udp',

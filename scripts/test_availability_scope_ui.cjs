@@ -25,10 +25,9 @@ const { chromium } = require('../admin-ui/node_modules/playwright')
     })
     await page.goto('http://127.0.0.1:3012/hive')
     await page.getByText('Доступность серверов', { exact: true }).click()
-    await page.getByText('Проверка доступности', { exact: true }).waitFor()
+    await page.getByText('Ограничен доступ к служебному API', { exact: true }).waitFor()
     assert.equal(await page.getByText('Есть блокировка', { exact: true }).count(), 0,
       'service API-only failures must not display a blanket blocking status')
-    await page.getByText('Ограничен доступ к служебному API', { exact: true }).waitFor()
     await page.getByText(/Два таймаута проверяющих нод/).waitFor()
     vpnFailure = true
     await page.reload()

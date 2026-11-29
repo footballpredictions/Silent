@@ -492,7 +492,8 @@ def wg_live_pubs(window_sec: float = 180.0, limit: int | None = 400) -> list[str
     return out
 
 
-def wg_peer_counts() -> dict[str, int]:
+def wg_peer_status() -> tuple[dict[str, int], list[str]]:
+    """Счётчики и список живых пиров из одного чтения WireGuard."""
     global _wg_live_pub_list
     total = never_hs = live_3m = 0
     pubs: list[str] = []
@@ -503,11 +504,16 @@ def wg_peer_counts() -> dict[str, int]:
         elif age < 180:
             live_3m += 1
             pubs.append(pub)
-    _wg_counts["total"] = total
-    _wg_counts["never_hs"] = never_hs
-    _wg_counts["live_3m"] = live_3m
+    counts = {"total": total, "never_hs": never_hs, "live_3m": live_3m}
+    _wg_counts.update(counts)
     _wg_live_pub_list = pubs
-    return dict(_wg_counts)
+    counts["last_removed"] = _wg_counts["last_removed"]
+    return counts, pubs
+
+
+def wg_peer_counts() -> dict[str, int]:
+    counts, _ = wg_peer_status()
+    return counts
 
 
 def gc_stale_local_peers(*, grace_sec: float = NEVER_HS_GC_GRACE_SEC, limit: int = GC_LIMIT) -> dict:

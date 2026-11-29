@@ -21,6 +21,7 @@ from ai.availability_model import (
     ERR_DNS,
     ERR_HTTP,
     ERR_NONE,
+    ERR_NOT_ACCEPTED,
     ERR_OTHER,
     ERR_PENDING,
     ERR_PROBE_ERROR,
@@ -350,6 +351,7 @@ async def vantage_check(
     params: list[tuple[str, str]] = [("host", host)] + [("node", n) for n in node_list]
     raw: dict[str, Any] = {}
     service_error = ""
+    accepted = node_list
     try:
         async with httpx.AsyncClient(timeout=timeout, headers=CHECKHOST_HEADERS) as client:
             start = await client.get(f"{CHECKHOST_BASE}/check-{kind}", params=params)
@@ -358,11 +360,16 @@ async def vantage_check(
             request_id = str(started.get("request_id") or "")
             if not request_id:
                 raise ValueError(f"нет request_id: {str(started)[:120]}")
+            assigned = started.get("nodes")
+            if isinstance(assigned, dict):
+                accepted = [node for node in node_list if node in assigned]
 
             # null — ещё выполняющаяся проверка, а не отказ цели. У TCP/ICMP
             # результат может появиться позже прежнего окна в 9 секунд.
             deadline = time.monotonic() + max(0, poll_timeout)
             for attempt in range(poll_attempts):
+                if all(node in raw for node in accepted):
+                    break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
@@ -384,12 +391,10 @@ async def vantage_check(
                     service_error = str(e)[:180]
                     continue
                 service_error = ""
-                for node in node_list:
+                for node in accepted:
                     payload = update.get(node)
                     if payload is not None and _parse_node_payload(kind, payload)[2] != ERR_PENDING:
                         raw[node] = payload
-                if all(n in raw for n in node_list):
-                    break
     except Exception as e:
         logger.warning("availability: внешняя проверка %s %s не удалась: %s", kind, host, e)
         service_error = str(e)[:180]
@@ -398,7 +403,9 @@ async def vantage_check(
     for node in node_list:
         info = node_info.get(node, {})
         ok, latency, error_kind, detail, ips = _parse_node_payload(kind, raw.get(node))
-        if node not in raw and service_error:
+        if node not in accepted:
+            error_kind, detail = ERR_NOT_ACCEPTED, "Check-Host не назначил эту точку"
+        elif node not in raw and service_error:
             error_kind, detail = ERR_PROBE_ERROR, service_error
         out[node] = NodeResult(
             node=node,

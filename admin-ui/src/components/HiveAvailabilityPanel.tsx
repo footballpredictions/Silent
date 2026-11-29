@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ShieldAlert, ShieldCheck, Play, Loader2, ChevronDown, ChevronRight,
   Copy, Check, Activity,
 } from 'lucide-react'
+import { EXTERNAL_MISSING_LABELS, isControlChannel, isIncompleteMeasurement, type VantageNode } from './hiveAvailabilityMeasurements'
+
+const RegionalMeasurements = lazy(() => import('./HiveRegionalMeasurements'))
 
 type Probe = {
   channel: string
@@ -11,18 +14,6 @@ type Probe = {
   error_kind: string
   detail: string
   inconclusive: boolean
-}
-
-type VantageNode = {
-  node: string
-  country: string
-  city: string
-  asn: string
-  carrier: string
-  ok: boolean
-  latency_ms: number | null
-  error_kind: string
-  detail: string
 }
 
 type Vantage = {
@@ -124,7 +115,7 @@ type Report = {
   duration_sec: number
   worst_severity: string
   warnings: string[]
-  vantage: { ru_nodes?: string[]; world_nodes?: string[]; checks?: number }
+  vantage: { ru_nodes?: string[]; world_nodes?: string[]; requested_ru_nodes?: number; checks?: number }
   verdicts: Verdict[]
   targets: Target[]
   port_plan?: PortPlan | null
@@ -183,6 +174,8 @@ const CHANNEL_LABEL: Record<string, string> = {
   socks_tcp: 'SOCKS TCP',
   ping: 'ICMP ping',
   dns: 'DNS',
+  queen_api: 'API Улья (TCP)',
+  queen_wdtt: 'wdtt Улья (UDP)',
 }
 
 function channelLabel(c: string): string {
@@ -387,15 +380,91 @@ function RelayPlanCard({ plan }: { plan: RelayPlan }) {
   )
 }
 
+function ProbeTime({ ms, median = false }: { ms?: number | null; median?: boolean }) {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return null
+  return (
+    <span className="block text-[#888] whitespace-nowrap" title={median ? 'Медиана времени успешных ответов' : undefined}>
+      {Math.round(ms)} мс
+    </span>
+  )
+}
+
+const MEASUREMENT_SOURCES = [
+  ['local', 'Со стороны Улья'],
+  ['ru', 'Из РФ'],
+  ['world', 'Вне РФ'],
+  ['peer', 'С сот'],
+] as const
+
+function isProbeFailure(probe?: Probe): boolean {
+  return Boolean(probe && !probe.ok && !probe.inconclusive)
+}
+
+function countMeasurementFailures(targets: Target[], source: typeof MEASUREMENT_SOURCES[number][0]): number {
+  let failed = 0
+  for (const target of targets) {
+    for (const [channel, probe] of Object.entries(target[source] ?? {})) {
+      if (!probe || isControlChannel(channel)) continue
+      failed += 'failed' in probe ? probe.failed : Number(isProbeFailure(probe))
+    }
+  }
+  return failed
+}
+
+function LocalProbe({ probe, channel }: { probe?: Probe; channel: string }) {
+  if (!probe) return <span className="text-[#888]">Нет проб</span>
+  const cls = probe.inconclusive || isControlChannel(channel) ? 'text-[#888]'
+    : isProbeFailure(probe) ? 'text-red-400' : 'text-emerald-400'
+  const label = probe.inconclusive ? 'Не подтверждено'
+    : probe.ok ? (channel === 'api_tls' || channel === 'tls_no_sni' ? 'TLS ok' : 'ok')
+      : probe.error_kind || 'Ошибка'
+  return (
+    <span title={probe.detail} className={cls}>
+      {label}
+      {probe.ok && !probe.inconclusive && <ProbeTime ms={probe.latency_ms} />}
+    </span>
+  )
+}
+
+function ExternalProbe({ probe, control, missing = 'Нет проб' }: { probe?: Vantage; control: boolean; missing?: string }) {
+  if (!probe) return <span className="text-[#888]">{missing}</span>
+  const nodes = Array.isArray(probe.nodes) ? probe.nodes : []
+  const cls = !probe.total || control ? 'text-[#888]'
+    : !probe.failed ? 'text-emerald-400' : !probe.ok ? 'text-red-400' : 'text-amber-300'
+  return (
+    <>
+      <span className={cls} title={probe.total ? 'Успешные / завершённые замеры' : undefined}>
+        {probe.total ? `${probe.ok}/${probe.total}` : 'Нет результата'}
+      </span>
+      {!!probe.ok && <ProbeTime ms={probe.median_latency_ms} median />}
+      {nodes.length > probe.total && (
+        <span className="block text-[#888]">{probe.total} из {nodes.length} точек с результатом</span>
+      )}
+      {Object.entries(EXTERNAL_MISSING_LABELS).map(([kind, label]) => {
+        const affected = nodes.filter(n => !n.ok && n.error_kind === kind)
+        return affected.length > 0 && (
+          <span key={kind} title={affected.map(n => n.node).filter(Boolean).join(', ')} className="block text-[#888] whitespace-nowrap">
+            {label} ×{affected.length}
+          </span>
+        )
+      })}
+    </>
+  )
+}
+
+function externalErrors(probe: Vantage | undefined, source: string): string | null {
+  const kinds = Object.entries(probe?.error_kinds ?? {})
+    .filter(([kind, count]) => count > 0 && !isIncompleteMeasurement(kind))
+  return kinds.length ? `${source}: ${kinds.map(([kind, count]) => `${kind}×${count}`).join(', ')}` : null
+}
+
 function TargetRow({ target }: { target: Target }) {
-  const channels = useMemo(() => {
-    const set = new Set<string>([
-      ...Object.keys(target.local),
-      ...Object.keys(target.ru),
-      ...Object.keys(target.peer),
-    ])
-    return Array.from(set)
-  }, [target])
+  const local = target.local ?? {}
+  const ru = target.ru ?? {}
+  const world = target.world ?? {}
+  const peers = Object.entries(target.peer ?? {}).filter(([, probe]) => probe)
+  const channels = [...new Set([...Object.keys(local), ...Object.keys(ru), ...Object.keys(world)])]
+  const statusLabels: Record<string, string> = { active: 'активен', draining: 'выводится из работы' }
 
   return (
     <div className="bg-[#0a0a0a] border border-[#222] rounded-lg px-3 py-2">
@@ -406,91 +475,78 @@ function TargetRow({ target }: { target: Target }) {
         {target.ai_exit && (
           <span className="text-sky-400/90">Для ИИ · 9100 только Улью</span>
         )}
-        <span className="text-[#888]">статус {target.status || '—'}</span>
-        <span className="text-[#888]">онлайн {target.online_count}</span>
+        <span className="text-[#888]">Режим узла: {statusLabels[target.status] || target.status || '—'}</span>
+        <span className="text-[#888]">Онлайн на момент проверки: {target.online_count ?? '—'}</span>
       </div>
-      <div className="mt-2 overflow-x-auto">
+      {channels.length > 0 && <div className="mt-2 overflow-x-auto">
         <table className="w-full text-[11px]">
           <thead>
             <tr className="text-[#888] text-left">
               <th className="font-normal py-1 pr-3">Канал</th>
-              <th className="font-normal py-1 pr-3">Локально</th>
+              <th className="font-normal py-1 pr-3">Со стороны Улья</th>
               <th className="font-normal py-1 pr-3">Из РФ</th>
-              <th className="font-normal py-1 pr-3">RTT</th>
-              <th className="font-normal py-1">Ошибки</th>
+              <th className="font-normal py-1 pr-3">Вне РФ</th>
+              <th className="font-normal py-1">Причина</th>
             </tr>
           </thead>
           <tbody>
             {channels.map(ch => {
-              const local = target.local[ch]
-              const ru = target.ru[ch]
-              const peer = target.peer[ch]
+              const probe = local[ch]
+              const control = isControlChannel(ch)
+              const missing = target.ai_exit && ch === 'agent_tcp' ? 'Только с Улья' : undefined
               const errors = [
-                local && !local.ok && !local.inconclusive
-                  ? `Локально: ${local.detail || local.error_kind || 'причина не указана'}` : '',
-                !local && peer && !peer.ok && !peer.inconclusive
-                  ? `С соты: ${peer.detail || peer.error_kind || 'причина не указана'}` : '',
-                ru && Object.keys(ru.error_kinds).length > 0
-                  ? `Из РФ: ${Object.entries(ru.error_kinds).map(([k, v]) => `${k}×${v}`).join(', ')}` : '',
-              ].filter(Boolean).join('; ')
+                probe && isProbeFailure(probe)
+                  ? `Локально: ${probe.detail || probe.error_kind || 'причина не указана'}` : null,
+                externalErrors(ru[ch], 'Из РФ'),
+                externalErrors(world[ch], 'Вне РФ'),
+              ].filter(Boolean)
               return (
-                <tr key={ch} className="border-t border-[#1a1a1a]">
+                <tr key={ch} className="border-t border-[#1a1a1a] align-top">
                   <td className="py-1 pr-3 text-[#bbb]">{channelLabel(ch)}</td>
                   <td className="py-1 pr-3">
-                    {local ? (
-                      <span title={local.detail} className={local.inconclusive ? 'text-[#888]' : local.ok ? 'text-emerald-400' : 'text-red-400'}>
-                        {local.inconclusive ? (local.ok ? 'нет ответа (норма UDP)' : 'нет данных') : local.ok ? (ch === 'api_tls' || ch === 'tls_no_sni' ? 'TLS ok' : 'ok') : local.error_kind || 'fail'}
-                      </span>
-                    ) : peer ? (
-                      <span title={peer.detail} className={peer.inconclusive ? 'text-[#888]' : peer.ok ? 'text-emerald-400' : 'text-red-400'}>
-                        {peer.inconclusive ? (peer.ok ? 'нет ответа (норма UDP)' : 'нет данных') : peer.ok ? 'ok (с соты)' : peer.error_kind || 'fail'}
-                      </span>
-                    ) : (
-                      <span className="text-[#444]">—</span>
-                    )}
+                    <LocalProbe probe={probe} channel={ch} />
                   </td>
                   <td className="py-1 pr-3">
-                    {ru ? (
-                      <span
-                        title={ru.total === 0 ? 'Внешний сервис пока не вернул пригодных измерений' : undefined}
-                        className={ru.total === 0 || ch === 'tls_no_sni' ? 'text-[#888]' : ru.failed === 0 ? 'text-emerald-400' : ru.ok === 0 ? 'text-red-400' : 'text-amber-300'}
-                      >
-                        {ru.total === 0 ? 'нет данных' : `${ru.ok}/${ru.total}`}
-                        {(ru.nodes ?? []).filter(n => n.error_kind === 'pending' || n.error_kind === 'probe_error').length > 0 && (
-                          <span className="ml-1 text-[#888]" title="Внешняя нода не вернула результат; это не таймаут нашего сервера">
-                            · нет ответа: {(ru.nodes ?? []).filter(n => n.error_kind === 'pending' || n.error_kind === 'probe_error').length}
-                          </span>
-                        )}
-                      </span>
-                    ) : target.ai_exit && ch === 'agent_tcp' ? (
-                      <span className="text-[#888]" title="Порт закрыт фаерволом: снаружи отвечает только Улей">
-                        только для Улья
-                      </span>
-                    ) : (
-                      <span className="text-[#444]">нет проб</span>
-                    )}
+                    <ExternalProbe probe={ru[ch]} control={control} missing={missing} />
                   </td>
-                  <td className="py-1 pr-3 text-[#888]">
-                    {ru?.median_latency_ms != null ? `${Math.round(ru.median_latency_ms)} мс` : '—'}
+                  <td className="py-1 pr-3">
+                    <ExternalProbe probe={world[ch]} control={control} missing={missing} />
                   </td>
                   <td className="py-1 text-[#777]">
-                    {errors || '—'}
+                    {errors.length ? errors.map(error => <span className="block" key={error}>{error}</span>) : '—'}
                   </td>
                 </tr>
               )
             })}
           </tbody>
         </table>
-      </div>
-      {target.ru.tls_no_sni && (
+      </div>}
+      {!channels.length && !peers.length && (
+        <p className="text-[11px] text-[#888] mt-2">В отчёте нет измерений для этого узла.</p>
+      )}
+      {peers.length > 0 && (
+        <div className="mt-2 border-t border-[#222] pt-2 text-[11px]">
+          <p className="font-medium text-[#bbb]">С этой соты до Улья</p>
+          <ul className="mt-1 space-y-1">
+            {peers.map(([ch, probe]) => (
+              <li key={ch} className="flex flex-wrap items-baseline gap-x-2">
+                <span className="text-[#bbb]">{channelLabel(ch)}</span>
+                <LocalProbe probe={probe} channel={ch} />
+                {isProbeFailure(probe) && probe.detail && <span className="text-[#888]">{probe.detail}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {(ru.tls_no_sni || world.tls_no_sni) && (
         <p className="text-[11px] text-[#888] mt-2">
-          Локально проверяется TLS-рукопожатие, из РФ — HTTPS-ответ /api/health по IP.
+          Со стороны Улья проверяется TLS-рукопожатие, с внешних точек — HTTPS-ответ /api/health по IP.
           Остальные запросы по IP закрыты; отказ контроля сам по себе не доказывает блокировку TLS.
         </p>
       )}
       {target.clients && (
         <p className="text-[11px] text-[#888] mt-2">
-          Клиенты: {target.clients.failures} отказов за {target.clients.window_minutes} мин ·
+          Клиентские отчёты: {target.clients.failures} отказов за {target.clients.window_minutes} мин ·
           стадии {Object.entries(target.clients.by_stage).map(([k, v]) => `${k}×${v}`).join(', ') || '—'} ·
           сети {Object.entries(target.clients.by_network).map(([k, v]) => `${k}×${v}`).join(', ') || '—'}
         </p>
@@ -509,9 +565,13 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
   const [report, setReport] = useState<Report | null>(null)
   const [settings, setSettings] = useState<AgentSettings | null>(null)
   const [showTargets, setShowTargets] = useState(false)
+  const [mapOpened, setMapOpened] = useState(false)
   const [runState, setRunState] = useState<AvailabilitySnapshot | null>(null)
   const [requestId, setRequestId] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [savingSettings, setSavingSettings] = useState(false)
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null)
+  const [pollRevision, setPollRevision] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [pollError, setPollError] = useState(false)
 
@@ -568,7 +628,7 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
     }
     void tick()
     return () => { lifecycle.abort(); clearTimeout(timer) }
-  }, [load, requestId])
+  }, [load, requestId, pollRevision])
 
   const runNow = async () => {
     setSubmitting(true)
@@ -595,20 +655,39 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
   }
 
   const patchSettings = async (patch: Partial<AgentSettings>) => {
+    setSavingSettings(true)
+    setSettingsNotice(null)
+    setError(null)
     try {
       const res = await fetch('/api/admin/hive/availability/settings', {
         method: 'PUT', headers: jsonHeaders, body: JSON.stringify(patch), signal: AbortSignal.timeout(10_000),
       })
       if (!res.ok) throw new Error(String(res.status))
       const data = await res.json()
-      if (data.settings) setSettings(data.settings)
-      setError(null)
+      if (data.settings) {
+        setSettings(data.settings)
+        setSettingsNotice(
+          patch.ru_nodes !== undefined && (!data.settings.enabled || !data.settings.external_enabled)
+            ? 'Лимит сохранён. Для автопроверки включите агент и внешние пробы.'
+            : 'Настройки сохранены.',
+        )
+      }
+      if (data.refresh_queued) {
+        setRunState(state => ({ ...state, running: true }))
+        setPollRevision(revision => revision + 1)
+      }
     } catch {
       setError('Не удалось сохранить настройки агента')
+    } finally {
+      setSavingSettings(false)
     }
   }
 
   const problems = (report?.verdicts || []).filter(v => v.kind !== 'ok')
+  const failures = MEASUREMENT_SOURCES.map(([source, label]) => ({
+    label, count: countMeasurementFailures(report?.targets ?? [], source),
+  }))
+  const failureCount = failures.reduce((sum, entry) => sum + entry.count, 0)
   const servicePortOnly = problems.length > 0 && problems.every(v => v.kind === 'port_block' && v.channel === 'agent_tcp')
   const status = servicePortOnly ? 'degraded' : report?.status || 'unknown'
   const partialCoverage = status === 'ok' && problems.some(v => ['unknown', 'no_vantage', 'probe_unconfirmed'].includes(v.kind))
@@ -617,6 +696,7 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
     : partialCoverage ? { ...STATUS_META.unknown, label: 'Часть проверок не подтверждена' }
     : STATUS_META[status] || STATUS_META.unknown
   const ruNodes = report?.vantage?.ru_nodes || []
+  const requestedRuNodes = report?.vantage?.requested_ru_nodes
   const running = runState?.run?.state === 'running'
   const waiting = submitting || Boolean(requestId || runState?.running)
   const runLabel = running ? (runState?.run?.source === 'scheduled' ? 'Плановая проверка…' : 'Проверяю…')
@@ -655,7 +735,7 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
       {settings && (
         <details className="mt-3 text-xs text-[#888]">
           <summary className="cursor-pointer py-2 hover:text-white">Настройки проверки</summary>
-          <div className="mt-2 flex flex-wrap items-center gap-3">
+          <fieldset disabled={savingSettings} className="mt-2 flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-1.5 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -686,17 +766,18 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
               ))}
             </select>
           </span>
-          <span>
-            Нод РФ:{' '}
+          <label>
+            Лимит точек РФ{' '}
             <select
               value={settings.ru_nodes}
               onChange={e => void patchSettings({ ru_nodes: Number(e.target.value) })}
               className="bg-[#0a0a0a] border border-[#333] rounded px-1.5 py-0.5 text-[#ddd]"
             >
-              {[2, 3, 4, 5, 6, 8].map(s => <option key={s} value={s}>{s}</option>)}
+              {Array.from({ length: 12 }, (_, i) => i + 1).map(s => <option key={s} value={s}>{s}</option>)}
             </select>
-          </span>
-          </div>
+          </label>
+          </fieldset>
+          {settingsNotice && <p className="mt-2" role="status">{settingsNotice}</p>}
         </details>
       )}
 
@@ -713,9 +794,21 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
             <p className="text-sm text-[#ddd]">{servicePortOnly ? 'Есть таймауты служебного API из проверяющих сетей. Доступность VPN-транспорта оценивается отдельно.' : report.summary}</p>
             <p className="text-[11px] text-[#888] mt-1">
               {new Date(report.ts).toLocaleString('ru-RU')} · проверка {report.duration_sec} с ·
-              точки РФ: {ruNodes.length} из {settings?.ru_nodes ?? ruNodes.length} запрошенных ·
-              внешних проверок {report.vantage?.checks ?? 0}
+              точки РФ: {requestedRuNodes === undefined ? `выбрано ${ruNodes.length}` : `${ruNodes.length} из ${requestedRuNodes} запрошенных`} ·
+              запросов к Check-Host: {report.vantage?.checks ?? 0}
             </p>
+            {report.targets.length > 0 && (
+              <div className="mt-2 text-xs">
+                <p className={failureCount > 0 ? 'text-amber-300' : 'text-[#aaa]'}>
+                  Замеров с ошибкой: {failureCount}
+                </p>
+                {failureCount > 0 && (
+                  <p className="text-[11px] text-[#888] mt-1">
+                    {failures.filter(entry => entry.count > 0).map(entry => `${entry.label}: ${entry.count}`).join(' · ')}
+                  </p>
+                )}
+              </div>
+            )}
             {report.warnings.map((w, i) => (
               <p key={i} className="text-[11px] text-amber-300/90 mt-1">{w}</p>
             ))}
@@ -726,25 +819,38 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
 
           {problems.length > 0 ? (
             <div className="mt-3 space-y-2">
-              <p className="text-xs text-[#888]">
-                {problems.every(v => v.kind === 'unknown' || v.kind === 'no_vantage')
-                  ? `Неполные внешние измерения: ${problems.length}`
-                  : `Замечания по проверкам: ${problems.length}`}
-              </p>
+              <p className="text-xs text-[#888]">Выводы по доступности: {problems.length}</p>
               {problems.map((v, i) => <VerdictCard key={`${v.target}-${v.kind}-${i}`} verdict={v} />)}
             </div>
           ) : null}
 
+          <details className="mt-3 rounded-lg border border-[#2c323a] bg-[#11161c] px-3 py-2.5"
+            onToggle={event => { if (event.currentTarget.open) setMapOpened(true) }}>
+            <summary className="cursor-pointer text-sm font-medium text-slate-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400">
+              Карта замеров из РФ
+            </summary>
+            {mapOpened && (
+              <section aria-label="Карта замеров из РФ">
+                <Suspense fallback={<p className="mt-3 text-xs text-slate-300" role="status">Загрузка карты…</p>}>
+                  <RegionalMeasurements targets={report.targets} channelLabel={channelLabel} />
+                </Suspense>
+              </section>
+            )}
+          </details>
+
           <button
             type="button"
             onClick={() => setShowTargets(s => !s)}
+            aria-expanded={showTargets}
+            aria-controls="availability-node-details"
             className="mt-3 text-xs text-[#888] hover:text-white flex items-center gap-1.5"
           >
             <Activity className="w-3.5 h-3.5" />
             {showTargets ? 'Скрыть' : 'Показать'} детали по узлам и каналам
           </button>
           {showTargets && (
-            <div className="mt-2 space-y-2">
+            <div id="availability-node-details" className="mt-2 space-y-2">
+              <p className="text-[11px] text-[#aaa]">Дробь показывает число успешных замеров из завершённых по этому каналу.</p>
               {report.targets.map(t => <TargetRow key={`${t.name}-${t.host}`} target={t} />)}
             </div>
           )}

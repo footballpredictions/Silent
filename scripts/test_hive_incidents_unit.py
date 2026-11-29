@@ -1,14 +1,22 @@
 """Unit tests: hive incident timestamp coercion + soft flap (no DB)."""
 from __future__ import annotations
 
+import asyncio
 import sys
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
+
+import httpx
+from sqlalchemy.orm import declarative_base
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.modules.setdefault("app.database", SimpleNamespace(AsyncSessionLocal=None))
+sys.modules.setdefault("app.database", SimpleNamespace(AsyncSessionLocal=None, Base=declarative_base()))
+
+from app.services import hive_cell_sync, hive_incidents, hive_service  # noqa: E402
 
 from app.services.hive_incidents import (  # noqa: E402
     _as_utc_dt,
@@ -82,6 +90,47 @@ def test_agent_upgrade_empty_message_is_soft():
     assert _is_soft_network_noise("hive.agent-upgrade", "") is True
 
 
+def test_status_and_manifest_recovery_break_timeout_streak():
+    cell = SimpleNamespace(
+        is_queen=False, status="active", api_url="http://93.184.216.34:9100",
+        api_secret_enc="fixture", link_capacity_mbps=1000, name="fixture", public_ip="93.184.216.34",
+    )
+
+    async def check(handler, timeout, hint):
+        sequence = iter([False, False, True, False, False, False, True, False, False, False])
+
+        def respond(request):
+            if not next(sequence):
+                raise timeout("", request=request)
+            return httpx.Response(200, json={"ok": True, "cpu_percent": 15})
+
+        original = httpx.AsyncClient
+        transport = httpx.MockTransport(respond)
+        with patch.object(hive_service, "decrypt_value", return_value="fixture"), \
+             patch.object(hive_cell_sync, "decrypt_value", return_value="fixture"), \
+             patch.object(httpx, "AsyncClient", side_effect=lambda **kw: original(transport=transport, **kw)), \
+             patch.object(hive_incidents, "_soft_flap", {}), \
+             patch.object(hive_incidents, "_last_seen", {}), \
+             patch.object(hive_incidents, "_incidents", deque()), \
+             patch.object(hive_incidents, "_enqueue_persist") as persist:
+            for expected in (False, False, True, False, False):
+                assert bool(await handler(cell)) is expected
+            assert persist.call_count == 0, "таймауты до восстановления попали в новую серию"
+            assert not await handler(cell)
+            persist.assert_called_once()
+            row = persist.call_args.args[0]
+            assert row["severity"] == "warning" and row["hint"] == hint
+            assert _row_to_public({**row, "hint": "Старая подсказка"})["hint"] == hint
+            for expected in (True, False, False, False):
+                assert bool(await handler(cell)) is expected
+            persist.assert_called_once()
+
+    asyncio.run(check(hive_service.fetch_worker_cell_load, httpx.ReadTimeout,
+                      "Таймаут ожидания ответа cell-agent"))
+    asyncio.run(check(lambda c: hive_cell_sync.push_manifest_to_cell(c, {}), httpx.ConnectTimeout,
+                      "Таймаут подключения к cell-agent"))
+
+
 if __name__ == "__main__":
     test_iso_string_becomes_datetime()
     test_zulu_iso_parsed()
@@ -90,4 +139,5 @@ if __name__ == "__main__":
     test_clear_skips_stale_persist_queue()
     test_soft_flap_needs_three_then_renotify()
     test_agent_upgrade_empty_message_is_soft()
+    test_status_and_manifest_recovery_break_timeout_streak()
     print("ok")

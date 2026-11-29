@@ -154,7 +154,9 @@ async def load_settings(db: AsyncSession) -> dict[str, Any]:
     }
 
 
-async def save_settings(db: AsyncSession, patch: dict[str, Any]) -> dict[str, Any]:
+async def save_settings(db: AsyncSession, patch: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    node_keys = ("ru_nodes", "world_nodes")
+    previous = await load_settings(db) if any(key in patch for key in node_keys) else None
     if "enabled" in patch:
         await _set(db, SETTING_ENABLED, "true" if patch["enabled"] else "false")
     if "external_enabled" in patch:
@@ -162,11 +164,21 @@ async def save_settings(db: AsyncSession, patch: dict[str, Any]) -> dict[str, An
     if "interval_sec" in patch:
         await _set(db, SETTING_INTERVAL, str(_as_int(str(patch["interval_sec"]), 1800, lo=300, hi=21600)))
     if "ru_nodes" in patch:
-        await _set(db, SETTING_RU_NODES, str(_as_int(str(patch["ru_nodes"]), 4, lo=1, hi=8)))
+        await _set(db, SETTING_RU_NODES, str(_as_int(str(patch["ru_nodes"]), 4, lo=1, hi=12)))
     if "world_nodes" in patch:
         await _set(db, SETTING_WORLD_NODES, str(_as_int(str(patch["world_nodes"]), 2, lo=0, hi=6)))
+    await db.flush()
+    cfg = await load_settings(db)
+    queued = (
+        previous is not None
+        and cfg["enabled"]
+        and cfg["external_enabled"]
+        and any(previous[key] != cfg[key] for key in node_keys)
+    )
+    if queued:
+        await _queue_refresh(db)
     await db.commit()
-    return await load_settings(db)
+    return cfg, queued
 
 
 async def mark_run(status: str) -> None:
@@ -179,17 +191,20 @@ async def mark_run(status: str) -> None:
         logger.warning("availability: не удалось записать метку запуска: %s", e)
 
 
-async def request_refresh(*, manual: bool = False) -> str | None:
-    """Общая очередь воркеров: новые подключения объединяются в один прогон."""
+async def _queue_refresh(db: AsyncSession, *, manual: bool = False) -> str | None:
     token = uuid.uuid4().hex
+    result = await db.execute(text(
+        "INSERT INTO app_settings (key, value) VALUES (:key, :value) "
+        + ("ON CONFLICT (key) DO NOTHING RETURNING value" if manual else
+           "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP")
+    ), {"key": SETTING_MANUAL_REFRESH if manual else SETTING_REFRESH, "value": token})
+    return result.scalar_one_or_none() if manual else token
+
+
+async def request_refresh(*, manual: bool = False) -> str | None:
+    """Общая очередь воркеров: фоновые запросы объединяются в один прогон."""
     async with AsyncSessionLocal() as db:
-        result = await db.execute(text(
-            "INSERT INTO app_settings (key, value) VALUES (:key, :value) "
-            + ("ON CONFLICT (key) DO NOTHING RETURNING value" if manual else
-               "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP")
-        ), {"key": SETTING_MANUAL_REFRESH if manual else SETTING_REFRESH, "value": token})
-        if manual:
-            token = result.scalar_one_or_none()
+        token = await _queue_refresh(db, manual=manual)
         await db.commit()
     return token
 

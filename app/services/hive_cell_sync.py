@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core.security import decrypt_value
 from app.models import Device, HiveCell, User
-from app.services.hive_incidents import push_incident
+from app.services.hive_incidents import push_incident, record_cell_request_success
 from app.services.hive_service import _validate_outbound_url, get_cell_by_id
 
 logger = logging.getLogger(__name__)
@@ -103,6 +103,8 @@ async def push_manifest_to_cell(cell: HiveCell, manifest: dict) -> bool:
                 details=resp.text[:220],
             )
             return False
+        if resp.is_success:
+            record_cell_request_success("hive.manifest", cell.name, cell.public_ip)
         return True
     except Exception as e:
         logger.debug("Hive manifest %s failed: %s", cell.name, e)

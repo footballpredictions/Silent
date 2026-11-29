@@ -7,7 +7,7 @@ const root = path.resolve(__dirname, '../..')
 fs.mkdirSync(path.join(root, '.playwright-mcp'), { recursive:true })
 const captured = {
   settings:{ enabled:true, interval_sec:1800, ru_nodes:3, world_nodes:2, external_enabled:true, last_run:null, last_status:'ok' },
-  report:{ ts:'2026-10-30T19:24:08+00:00', status:'ok', summary:'Проверенные каналы доступны',
+  report:{ ts:new Date().toISOString(), status:'ok', summary:'Проверенные каналы доступны',
     duration_sec:2, warnings:[], vantage:{}, verdicts:[], targets:[
       { name:'Улей', host:'198.51.100.1', role:'queen', online_count:10, peer:{}, world:{},
         local:{ api_http:{channel:'api_http',ok:true}, dns:{channel:'dns',ok:true},
@@ -68,7 +68,7 @@ const phase = process.env.AVAILABILITY_CAPTURE_PHASE || 'after'
       await open()
       await page.screenshot({ path:path.join(root, `.playwright-mcp/availability-partial-${phase}-${name}.png`), fullPage:true })
       try {
-        assert(await page.getByText('Часть проверок не подтверждена', { exact:true }).isVisible(), 'Incomplete coverage has no scoped status')
+        await page.getByText('Часть проверок не подтверждена', { exact:true }).waitFor({ timeout:5000 })
         assert.equal(await page.getByText('Доступно из РФ', { exact:true }).count(), 0)
         assert.deepEqual(errors, [])
       } catch (error) { failures.push(name + ': ' + error.message) }

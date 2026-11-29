@@ -201,15 +201,15 @@ function CellLoadGrid({ cell, cpuThreshold, memThreshold, bwThreshold }: {
   if (!cell.load) return <p className="text-xs text-amber-300 mt-3">Нет данных о нагрузке</p>
   const load = cell.load
   return (
-    <div className="flex flex-wrap gap-x-5 gap-y-2 mt-3 text-xs text-[#aaa] tabular-nums">
+    <div className="flex flex-wrap gap-x-3 gap-y-1.5 mt-3 text-xs text-[#aaa] tabular-nums">
       <span className={`flex items-center gap-1.5 ${load.cpu_percent >= cpuThreshold ? 'text-amber-300' : ''}`}>
-        <Cpu className="w-3.5 h-3.5" /> CPU {load.cpu_percent}%
+        <Cpu className="w-3.5 h-3.5 shrink-0" /> CPU {load.cpu_percent}%
       </span>
       <span className={`flex items-center gap-1.5 ${load.memory_percent >= memThreshold ? 'text-amber-300' : ''}`}>
-        <HardDrive className="w-3.5 h-3.5" /> RAM {load.memory_percent}%
+        <HardDrive className="w-3.5 h-3.5 shrink-0" /> RAM {load.memory_percent}%
       </span>
       <span className={`flex items-center gap-1.5 ${(load.network_util_percent ?? 0) >= bwThreshold ? 'text-amber-300' : ''}`}>
-        <Activity className="w-3.5 h-3.5" /> Канал {load.network_util_percent == null ? '—' : `${load.network_util_percent.toFixed(1)}%`}
+        <Activity className="w-3.5 h-3.5 shrink-0" /> Канал {load.network_util_percent == null ? '—' : `${load.network_util_percent.toFixed(1)}%`}
       </span>
     </div>
   )
@@ -247,7 +247,7 @@ function EgressChip({ ok, label, hint }: { ok: boolean; label: string; hint?: st
 function EgressCard({ info }: { info: EgressInfo }) {
   if (info.error) {
     return (
-      <div className="mt-4 border border-red-900/60 bg-red-950/20 rounded-lg p-3">
+      <div className="mt-4 border border-red-900/60 bg-red-950/20 rounded-lg p-3 [overflow-wrap:anywhere]">
         <p className="text-xs text-red-300">Проверка выхода не прошла: {info.error}</p>
       </div>
     )
@@ -256,7 +256,7 @@ function EgressCard({ info }: { info: EgressInfo }) {
   const local = info.local || {}
   const trace = info.cf_trace || {}
   return (
-    <div className="mt-4 border border-[#222] bg-[#0d0d0d] rounded-lg p-3 space-y-2">
+    <div className="mt-4 border border-[#222] bg-[#0d0d0d] rounded-lg p-3 space-y-2 [overflow-wrap:anywhere]">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <p className="text-xs text-[#888]">
           Чистота выхода · {info.cell_ip}
@@ -273,7 +273,7 @@ function EgressCard({ info }: { info: EgressInfo }) {
           />
         </div>
       </div>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
+      <div className="grid grid-cols-2 gap-2 text-xs">
         <div>
           <p className="text-[#888]">Гео</p>
           <p className="text-[#ddd]">{[geo.country, geo.city].filter(Boolean).join(', ') || '—'}</p>
@@ -647,14 +647,14 @@ export default function HivePage({ token }: { token: string }) {
       {loading ? <p className="text-[#888] text-sm">Загрузка серверов…</p> : cells.length === 0 ? !sectionErrors.cells && (
         <p className="text-sm text-[#aaa]">Серверов пока нет. Добавьте первую соту.</p>
       ) : (
-        <div className="space-y-3">
+        <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-2 xl:grid-cols-3">
           {cells.map(cell => (
-            <article key={cell.id} aria-label={cell.name} className="bg-[#111] border border-[#222] rounded-xl p-4 md:p-5 min-w-0">
+            <article key={cell.id} aria-label={cell.name} className="min-w-0 rounded-xl border border-[#222] bg-[#111] p-4 [overflow-wrap:anywhere]">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h2 className="font-medium flex flex-wrap items-center gap-2">
                     {cell.is_queen ? <Crown className="w-4 h-4 text-amber-400 shrink-0" /> : cell.status === 'active' ? <Wifi className="w-4 h-4 text-emerald-400 shrink-0" /> : <WifiOff className="w-4 h-4 text-[#888] shrink-0" />}
-                    <span className="break-words">{cell.name}</span>
+                    <span className="min-w-0">{cell.name}</span>
                     {cell.manual_slot_title && <span className="text-xs text-[#888] font-normal">{cell.manual_slot_title}</span>}
                   </h2>
                   <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1.5 text-xs">
@@ -669,7 +669,7 @@ export default function HivePage({ token }: { token: string }) {
                 </div>
               </div>
               <CellLoadGrid cell={cell} cpuThreshold={summary?.cpu_threshold ?? 80} memThreshold={summary?.mem_threshold ?? 85} bwThreshold={summary?.bandwidth_threshold ?? 90} />
-              <div className="flex flex-wrap items-center gap-2 mt-4">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 mt-3">
                 <button type="button" aria-pressed={cell.profiles?.ai ?? !!cell.ai_exit}
                   disabled={busy === cell.id || cell.profiles?.state === 'running' || !cell.profiles || !['active', 'draining'].includes(cell.status) || (!cell.is_queen && !cell.has_ssh_password)}
                   onClick={() => setProfile(cell, 'ai', !(cell.profiles?.ai ?? cell.ai_exit))}
@@ -689,7 +689,7 @@ export default function HivePage({ token }: { token: string }) {
               {!cell.is_queen && !cell.has_ssh_password && <p className="text-xs text-amber-300 mt-2">Для настройки профилей сохраните SSH-пароль через автоподключение.</p>}
               {cell.last_error && !((cell.profiles?.state === 'running' || cell.profiles?.state === 'error') && cell.last_error.startsWith('Профиль для ИИ:')) && <p className={`text-xs mt-3 whitespace-pre-wrap break-words ${cell.last_error.startsWith('Профиль для ИИ:') ? 'text-sky-300' : 'text-red-400'}`}>{cell.last_error}</p>}
 
-              <details className="mt-4 border-t border-[#222] pt-3">
+              <details className="mt-3 border-t border-[#222] pt-2">
                 <summary className="text-xs text-[#aaa] cursor-pointer hover:text-white py-1">Настройки и характеристики</summary>
                 <div className="mt-3 space-y-3">
                   <CellHardwareLine cell={cell} />

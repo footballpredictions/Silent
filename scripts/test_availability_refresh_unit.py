@@ -211,6 +211,42 @@ async def test_pending_refresh_wakes_periodic_loop():
         await asyncio.wait_for(agent._wait_for_next_check(1800), timeout=0.1)
 
 
+async def test_report_commit_failure_does_not_finish_manual_check():
+    class DB:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def execute(self, *args):
+            pass
+
+        async def commit(self):
+            raise OSError("fixture: report storage unavailable")
+
+    with (
+        patch.object(agent, "AsyncSessionLocal", DB),
+        patch.object(agent.store, "AsyncSessionLocal", DB),
+        patch.object(agent.store, "load_settings", AsyncMock(return_value={})),
+        patch.object(agent, "_collect_targets", AsyncMock(return_value=[])),
+        patch.object(agent, "_collect_cell_agents_ext", AsyncMock(return_value=[])),
+        patch.object(agent.store, "record_availability_run", AsyncMock()) as record,
+    ):
+        try:
+            await agent._run_tracked_check("manual-fixture", manual=True)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("несохранённый отчёт выдан за завершённую проверку")
+
+    started, failed = record.await_args_list
+    assert started.args[0]["state"] == "running"
+    assert failed.args[0]["state"] == "failed"
+    assert "report_ts" not in failed.args[0]
+    assert failed.kwargs == {"clear_manual": True}
+
+
 async def test_provision_queues_probes_after_commit():
     # Реальная функция API; только инфраструктура SSH/БД заменена адаптерами.
     tree = ast.parse((ROOT / "app/api/hive.py").read_text(encoding="utf-8-sig"))

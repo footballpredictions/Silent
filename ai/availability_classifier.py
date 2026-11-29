@@ -736,6 +736,46 @@ def _tls_entrance_verdict(snap: TargetSnapshot) -> Verdict | None:
     )
 
 
+def _availability_verdict(snap: TargetSnapshot) -> Verdict:
+    if not snap.ru_channels():
+        return _verdict(
+            snap, KIND_NO_VANTAGE, confidence=0.4,
+            summary="Нет внешних измерений из РФ.",
+            evidence=["Локальные и зарубежные пробы не описывают доступность из РФ."],
+        )
+
+    if snap.role == TARGET_QUEEN:
+        channel = next((ch for ch in (CHANNEL_API_HTTP, CHANNEL_API_TLS) if ch in snap.ru), CHANNEL_API_TCP)
+    elif not snap.ai_exit and (snap.agent_port or CHANNEL_AGENT_TCP in snap.ru):
+        channel = CHANNEL_AGENT_TCP
+    else:
+        channel = CHANNEL_PING
+
+    probe = snap.ru_view(channel)
+    label = channel_title(channel)
+    if probe is None or not probe.total:
+        return _verdict(
+            snap, KIND_UNKNOWN, confidence=0.4, channel=channel,
+            summary=f"Из РФ нет результата по каналу {label}.",
+            evidence=["Для этого канала нет завершённых замеров из российских сетей."],
+        )
+
+    evidence = f"{label}: успешно {probe.ok_count}/{probe.total} завершённых замеров"
+    if missing := len(probe.nodes) - probe.total:
+        evidence += f", {missing} без результата"
+    if not probe.ok_count:
+        return _verdict(
+            snap, KIND_PROBE_UNCONFIRMED, confidence=0.4, channel=channel,
+            summary=f"Доступность {label} из РФ пока не подтверждена.",
+            evidence=[evidence + f". Ошибки: {_fail_desc(probe)}."],
+        )
+    return _verdict(
+        snap, KIND_OK, confidence=0.9, channel=channel,
+        summary=f"Есть успешный замер из РФ по каналу {label}.",
+        evidence=[evidence + "."],
+    )
+
+
 def classify_target(snap: TargetSnapshot) -> list[Verdict]:
     verdicts: list[Verdict] = []
 
@@ -784,49 +824,7 @@ def classify_target(snap: TargetSnapshot) -> list[Verdict]:
             ))
 
     if not verdicts:
-        if not snap.ru_channels():
-            if snap.clients is None or not snap.clients.available:
-                verdicts.append(
-                    _verdict(
-                        snap,
-                        KIND_NO_VANTAGE,
-                        confidence=0.4,
-                        summary="Нет данных из РФ: доступность для клиентов не подтверждена.",
-                        evidence=["Внешние пробы не выполнились, клиентских репортов нет."],
-                    )
-                )
-            return verdicts
-        if any(
-            _agg_is_probe_noise(view)
-            for view in (snap.ru_view(ch) for ch in snap.ru_channels())
-            if view is not None
-        ):
-            verdicts.append(
-                _verdict(
-                    snap,
-                    KIND_UNKNOWN,
-                    confidence=0.4,
-                    summary=f"{snap.name}: пробы неполные, блокировку цели не подтверждаем.",
-                    evidence=[
-                        "Ноды измерителя не вернули результат или сервис проверки ответил ошибкой.",
-                        "Неполный охват не равен «все каналы доступны».",
-                    ],
-                )
-            )
-            return verdicts
-        verdicts.append(
-            _verdict(
-                snap,
-                KIND_OK,
-                confidence=0.9,
-                summary=(f"{snap.name}: доступность из РФ подтверждена; "
-                         "доказательств блокировки недостаточно."),
-                evidence=[
-                    f"Проверено каналов: {len(snap.ru_channels())}, "
-                    f"нод: {max((v.total for v in snap.ru.values()), default=0)}."
-                ],
-            )
-        )
+        verdicts.append(_availability_verdict(snap))
     return verdicts
 
 
@@ -864,13 +862,7 @@ def report_status(verdicts: list[Verdict]) -> str:
         return "blocked"
     if kinds & {KIND_ASN_PARTIAL, KIND_HTTPS_DEGRADED, KIND_THROTTLING, KIND_ROUTE_LOSS, KIND_ACTIVE_PROBING, KIND_LOCAL_HEALTH, KIND_CLIENT_DEGRADED}:
         return "degraded"
-    # «Неизвестно» только если из РФ не подтверждён ни один узел: когда Улей виден,
-    # непроверенная снаружи сота не должна гасить общий статус.
-    if KIND_NO_VANTAGE in kinds and KIND_OK not in kinds:
-        return "unknown"
-    if kinds & {KIND_UNKNOWN, KIND_PROBE_UNCONFIRMED} and KIND_OK not in kinds:
-        return "unknown"
-    return "ok"
+    return "ok" if KIND_OK in kinds else "unknown"
 
 
 def incident_signature(verdict: Verdict) -> str:
@@ -924,16 +916,16 @@ def plan_incidents(
 
 def report_summary(verdicts: list[Verdict], status: str) -> str:
     if status == "ok":
-        targets = sorted({v.target for v in verdicts if v.kind == KIND_OK})
+        successful = sorted({f"{v.target} — {channel_title(v.channel)}" for v in verdicts if v.kind == KIND_OK})
         incomplete = sorted({v.target for v in verdicts
                              if v.kind in (KIND_UNKNOWN, KIND_NO_VANTAGE, KIND_PROBE_UNCONFIRMED)})
-        summary = f"Проверенные узлы доступны из РФ ({', '.join(targets) or 'нет целей'})."
+        summary = f"Успешные замеры из РФ: {', '.join(successful)}."
         if incomplete:
             summary += f" Недостаточно измерений: {', '.join(incomplete)}."
         return summary
     top = [v for v in verdicts if v.kind not in (KIND_OK,)]
     if not top:
-        return "Изменений нет."
+        return "Результатов измерений нет."
     head = top[0]
     rest = len(top) - 1
     tail = f" и ещё {rest} замечание(й)" if rest > 0 else ""

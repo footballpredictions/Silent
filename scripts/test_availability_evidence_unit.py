@@ -9,11 +9,14 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ai.availability_classifier import BLOCKING_KINDS, classify_target, plan_incidents, report_status
+from ai.availability_classifier import (
+    BLOCKING_KINDS, classify_target, plan_incidents, report_status, report_summary,
+)
 from ai.availability_knowledge import KIND_HTTPS_DEGRADED, KIND_OK, KIND_SERVICE_DOWN, KIND_UDP_BLOCK
 from ai.availability_model import (
-    CHANNEL_AGENT_TCP, CHANNEL_API_TCP, CHANNEL_PING, CHANNEL_WDTT_UDP,
-    ERR_PENDING, ERR_TIMEOUT, NodeResult, ProbeResult, TargetSnapshot, VantageAggregate,
+    CHANNEL_AGENT_TCP, CHANNEL_API_TCP, CHANNEL_API_TLS, CHANNEL_DNS, CHANNEL_PING,
+    CHANNEL_TLS_NO_SNI, CHANNEL_WDTT_UDP, ERR_PENDING, ERR_TIMEOUT,
+    ClientSignals, NodeResult, ProbeResult, TargetSnapshot, VantageAggregate,
 )
 
 
@@ -35,6 +38,48 @@ def working_cell(*, ping_ok=True):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_ai_exit_with_only_ping_timeout_has_unconfirmed_availability(self):
+        s = TargetSnapshot(name='AI exit', host='198.51.100.3', ai_exit=True)
+        s.ru[CHANNEL_PING] = aggregate(CHANNEL_PING, failed=1, pending=1)
+        s.world[CHANNEL_PING] = aggregate(CHANNEL_PING, ok=1, source='world-external')
+        verdicts = classify_target(s)
+        self.assertEqual(report_status(verdicts), 'unknown')
+        self.assertTrue(all(v.severity == 'info' and not v.commands for v in verdicts))
+
+    def test_dns_ping_and_tls_control_do_not_confirm_hive_api(self):
+        s = TargetSnapshot(name='Queen', host='198.51.100.1', role='queen')
+        for channel in (CHANNEL_DNS, CHANNEL_PING, CHANNEL_TLS_NO_SNI):
+            s.ru[channel] = aggregate(channel, ok=1, pending=1)
+        s.local[CHANNEL_API_TCP] = ProbeResult(channel=CHANNEL_API_TCP, ok=True)
+        verdicts = classify_target(s)
+        self.assertEqual(report_status(verdicts), 'unknown')
+        self.assertNotIn(KIND_OK, [v.kind for v in verdicts])
+
+    def test_successful_tcp_does_not_cover_unsuccessful_https(self):
+        s = TargetSnapshot(name='Queen', host='198.51.100.1', role='queen')
+        s.ru[CHANNEL_API_TCP] = aggregate(CHANNEL_API_TCP, ok=1, pending=1)
+        s.ru[CHANNEL_API_TLS] = aggregate(CHANNEL_API_TLS, failed=1, pending=1)
+        s.world[CHANNEL_API_TLS] = aggregate(CHANNEL_API_TLS, ok=1, source='world-external')
+        verdicts = classify_target(s)
+        self.assertEqual(report_status(verdicts), 'unknown')
+        self.assertNotIn(KIND_OK, [v.kind for v in verdicts])
+
+    def test_host_reachability_summary_is_scoped_to_ping(self):
+        s = TargetSnapshot(name='AI exit', host='198.51.100.3', ai_exit=True)
+        s.ru[CHANNEL_PING] = aggregate(CHANNEL_PING, ok=1, pending=1)
+        verdicts = classify_target(s)
+        self.assertEqual(report_status(verdicts), 'ok')
+        self.assertIn('ICMP ping', verdicts[0].summary)
+        self.assertIn('1/1', verdicts[0].evidence[0])
+        self.assertIn('1 без результата', verdicts[0].evidence[0])
+        self.assertNotIn('узлы доступны', report_summary(verdicts, 'ok').lower())
+
+    def test_sparse_failure_telemetry_without_probes_does_not_confirm_availability(self):
+        s = TargetSnapshot(name='Queen', host='198.51.100.1', role='queen',
+                           clients=ClientSignals(reports=1, failures=1))
+        self.assertEqual(report_status(classify_target(s)), 'unknown')
+        self.assertEqual(report_status([]), 'unknown')
+
     def test_real_case_two_service_timeouts_and_missing_probe_are_not_vpn_block(self):
         verdicts = classify_target(working_cell())
         self.assertFalse(any(v.kind in BLOCKING_KINDS for v in verdicts), [v.kind for v in verdicts])

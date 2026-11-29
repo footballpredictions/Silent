@@ -311,21 +311,19 @@ async def save_port_state(state: dict[str, Any]) -> None:
 
 
 async def save_report(report: dict[str, Any]) -> None:
-    try:
-        async with AsyncSessionLocal() as db:
-            await db.execute(
-                _INSERT_REPORT,
-                {
-                    "ts": _utc_now(),
-                    "status": str(report.get("status") or "unknown")[:16],
-                    "summary": str(report.get("summary") or "")[:1000],
-                    "report_json": json.dumps(report, ensure_ascii=False),
-                },
-            )
-            await db.execute(_PRUNE_REPORTS, {"keep": REPORTS_KEEP})
-            await db.commit()
-    except Exception as e:
-        logger.warning("availability: отчёт не сохранён: %s", e)
+    """Записать отчёт до отметки о завершении проверки."""
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            _INSERT_REPORT,
+            {
+                "ts": _utc_now(),
+                "status": str(report.get("status") or "unknown")[:16],
+                "summary": str(report.get("summary") or "")[:1000],
+                "report_json": json.dumps(report, ensure_ascii=False),
+            },
+        )
+        await db.execute(_PRUNE_REPORTS, {"keep": REPORTS_KEEP})
+        await db.commit()
 
 
 async def load_latest_report() -> dict[str, Any] | None:

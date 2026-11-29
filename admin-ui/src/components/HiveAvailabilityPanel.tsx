@@ -136,6 +136,7 @@ type AvailabilityRun = {
   id: string
   state: 'running' | 'completed' | 'failed' | 'interrupted'
   source: 'manual' | 'scheduled' | 'provision'
+  started_at?: string
   report_ts?: string
 }
 
@@ -149,18 +150,20 @@ type AvailabilitySnapshot = {
 }
 
 const STATUS_META: Record<string, { label: string; cls: string }> = {
-  ok: { label: 'Проверенные IP и API доступны', cls: 'text-emerald-400 border-emerald-800 bg-emerald-950/40' },
+  ok: { label: 'Есть успешные замеры из РФ', cls: 'text-emerald-400 border-emerald-800 bg-emerald-950/40' },
   degraded: { label: 'Деградация', cls: 'text-amber-300 border-amber-800 bg-amber-950/40' },
   blocked: { label: 'Есть блокировка', cls: 'text-red-400 border-red-800 bg-red-950/40' },
   down: { label: 'Сервис не отвечает', cls: 'text-red-400 border-red-800 bg-red-950/40' },
   unknown: { label: 'Данных мало', cls: 'text-[#aaa] border-[#333] bg-[#151515]' },
 }
 
+const SLOW_CHECK_MS = 240_000
+
 const SEVERITY_CLS: Record<string, string> = {
   critical: 'text-red-400',
   error: 'text-red-300',
   warning: 'text-amber-300',
-  info: 'text-emerald-400',
+  info: 'text-[#aaa]',
 }
 
 const CHANNEL_LABEL: Record<string, string> = {
@@ -574,6 +577,7 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
   const [pollRevision, setPollRevision] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [pollError, setPollError] = useState(false)
+  const [slowCheck, setSlowCheck] = useState(false)
 
   const load = useCallback(async (statusOnly: boolean, signal: AbortSignal): Promise<AvailabilitySnapshot> => {
     const res = await fetch(`/api/admin/hive/availability${statusOnly ? '?status_only=true' : ''}`, {
@@ -601,6 +605,9 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
         if (!full && nextReport && nextReport !== reportTs) snap = await load(false, signal)
         if (lifecycle.signal.aborted) return
         setRunState(snap)
+        const runStarted = Date.parse(snap.run?.started_at ?? '')
+        const now = Date.now()
+        setSlowCheck(snap.run?.state === 'running' && now - (Number.isFinite(runStarted) ? runStarted : started) > SLOW_CHECK_MS)
         if (snap.report) {
           setReport(snap.report)
           reportTs = snap.report.ts
@@ -609,20 +616,19 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
         if (full || snap.settings) lastFull = Date.now()
         first = false
         setPollError(false)
-        fast = Boolean(requestId || snap.running)
+        fast = Boolean(requestId || snap.running || snap.run?.state === 'running')
         if (terminal?.state === 'failed' || terminal?.state === 'completed') {
-          if (terminal.state === 'failed') setError('Проверка завершилась с ошибкой. Показан последний отчёт.')
+          setRequestId(null)
+          return
+        }
+        if (requestId && !snap.running && snap.run?.state !== 'running' && !snap.queued_request_id && now - started > SLOW_CHECK_MS) {
+          setError('Сервер ещё не сообщил итог этой проверки.')
           setRequestId(null)
           return
         }
       } catch {
         if (lifecycle.signal.aborted) return
         setPollError(true)
-      }
-      if (requestId && Date.now() - started > 240_000) {
-        setError('Сервер ещё не сообщил итог этой проверки. Последний отчёт показан ниже.')
-        setRequestId(null)
-        return
       }
       timer = setTimeout(tick, fast ? 2_500 : 20_000)
     }
@@ -690,15 +696,25 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
   const failureCount = failures.reduce((sum, entry) => sum + entry.count, 0)
   const servicePortOnly = problems.length > 0 && problems.every(v => v.kind === 'port_block' && v.channel === 'agent_tcp')
   const status = servicePortOnly ? 'degraded' : report?.status || 'unknown'
-  const partialCoverage = status === 'ok' && problems.some(v => ['unknown', 'no_vantage', 'probe_unconfirmed'].includes(v.kind))
+  const ruNodes = report?.vantage?.ru_nodes || []
+  const ruProbes = (report?.targets ?? []).flatMap(target => Object.entries(target.ru ?? {})
+    .filter(([channel]) => !isControlChannel(channel)).map(([, probe]) => probe))
+  const returnedRuNodes = new Set(ruProbes.flatMap(probe => (probe.nodes ?? [])
+    .filter(node => node.ok || !isIncompleteMeasurement(node.error_kind)).map(node => node.node)))
+  const resultCount = ruNodes.filter(node => returnedRuNodes.has(node)).length
+  const showCoverage = ruNodes.length > 0 && !ruProbes.some(probe => probe.total > 0 && !probe.nodes?.length)
+  const partialCoverage = status === 'ok' && (!ruProbes.some(probe => probe.ok > 0)
+    || (showCoverage && resultCount < ruNodes.length)
+    || problems.some(v => ['unknown', 'no_vantage', 'probe_unconfirmed'].includes(v.kind)))
   const meta = servicePortOnly
     ? { ...STATUS_META.degraded, label: 'Ограничен доступ к служебному API' }
     : partialCoverage ? { ...STATUS_META.unknown, label: 'Часть проверок не подтверждена' }
     : STATUS_META[status] || STATUS_META.unknown
-  const ruNodes = report?.vantage?.ru_nodes || []
   const requestedRuNodes = report?.vantage?.requested_ru_nodes
   const running = runState?.run?.state === 'running'
-  const waiting = submitting || Boolean(requestId || runState?.running)
+  const waiting = submitting || running || Boolean(requestId || runState?.running)
+  const failed = !waiting && runState?.run?.state === 'failed'
+  const interrupted = !waiting && runState?.run?.state === 'interrupted'
   const runLabel = running ? (runState?.run?.source === 'scheduled' ? 'Плановая проверка…' : 'Проверяю…')
     : waiting ? 'В очереди…' : 'Проверить сейчас'
   const stale = report && settings && Date.now() - Date.parse(report.ts) > (settings.interval_sec * 2 + 120) * 1000
@@ -729,8 +745,11 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
       </div>
 
       <p className="text-xs text-[#aaa] mt-3">Внешние пробы проверяют IP и API. Доступность VPN по UDP требует отдельного измерения из РФ.</p>
-      {waiting && report && <p className="text-xs text-[#888] mt-2" role="status">Показан предыдущий отчёт.</p>}
-      {runState?.run?.state === 'interrupted' && !waiting && <p className="text-xs text-amber-300 mt-2" role="status">Последняя проверка прервалась.</p>}
+      {(waiting || failed || interrupted) && report && <p className="text-xs text-[#888] mt-2" role="status">Показан предыдущий отчёт.</p>}
+      {running && runState?.queued_request_id && <p className="text-xs text-[#aaa] mt-2" role="status">Ручная проверка ждёт окончания текущей.</p>}
+      {slowCheck && running && <p className="text-xs text-[#aaa] mt-2" role="status">Проверка идёт уже больше 4 минут.</p>}
+      {failed && <p className="text-xs text-amber-300 mt-2" role="status">Последняя проверка завершилась с ошибкой.</p>}
+      {interrupted && <p className="text-xs text-amber-300 mt-2" role="status">Последняя проверка прервалась.</p>}
 
       {settings && (
         <details className="mt-3 text-xs text-[#888]">
@@ -797,6 +816,7 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
               точки РФ: {requestedRuNodes === undefined ? `выбрано ${ruNodes.length}` : `${ruNodes.length} из ${requestedRuNodes} запрошенных`} ·
               запросов к Check-Host: {report.vantage?.checks ?? 0}
             </p>
+            {showCoverage && <p className="text-[11px] text-[#888] mt-1">Точек РФ с результатом: {resultCount} из {ruNodes.length} выбранных</p>}
             {report.targets.length > 0 && (
               <div className="mt-2 text-xs">
                 <p className={failureCount > 0 ? 'text-amber-300' : 'text-[#aaa]'}>

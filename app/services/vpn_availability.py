@@ -1,50 +1,24 @@
-"""Short-lived VPN checks from the provisioned Russian probe."""
+"""Network reachability from the Russian nodes in the latest Check-Host report."""
 
-import hashlib
-import json
-import secrets
-import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AppSetting, HiveCell
+from ai.availability_model import (
+    CHANNEL_AGENT_TCP, CHANNEL_API_TCP, CHANNEL_API_TLS, CHANNEL_PING,
+    ERR_HTTP, ERR_REFUSED, ERR_RESET, ERR_TIMEOUT, ERR_TLS, ERR_UNREACHABLE,
+)
+from app.models import HiveCell
+from app.services import availability_store
 from app.services.hive_slots import parse_manual_slot, slot_for_cell, slot_title
 
 
-_SERVE_STATUSES = ("active", "draining")
-_CHECKABLE_STATUSES = (*_SERVE_STATUSES, "offline", "error")
-_FRESHNESS = timedelta(minutes=30)
-AGENT_TOKEN_KEY = "vpn_availability_agent_token_sha256"
-
-
-async def agent_configured(db: AsyncSession) -> bool:
-    return await db.get(AppSetting, AGENT_TOKEN_KEY) is not None
-
-
-async def agent_token_matches(db: AsyncSession, token: str) -> bool:
-    if not 32 <= len(token) <= 128 or not token.isascii():
-        return False
-    setting = await db.get(AppSetting, AGENT_TOKEN_KEY)
-    return setting is not None and secrets.compare_digest(setting.value.encode(), hashlib.sha256(token.encode()).hexdigest().encode())
-
-
-def _key(server_id: uuid.UUID) -> str:
-    return f"vpn_availability_agent:{server_id}"
-
-
-def _endpoint(cell: HiveCell) -> str:
-    return f"{cell.public_ip.strip()}|{cell.wdtt_port}|{cell.wg_port}"
-
-
-def _checkable(cell: HiveCell) -> bool:
-    if (cell.status not in _CHECKABLE_STATUSES or not cell.public_ip.strip()
-            or not 0 < cell.wdtt_port <= 65535 or not 0 < cell.wg_port <= 65535):
-        return False
-    # Сота со сбоем первой установки ещё не имеет клиентского ключа.
-    return cell.is_queen or cell.status in _SERVE_STATUSES or bool((cell.wg_public_key or "").strip())
+_SERVICE_STATES = ("active", "draining")
+_CHECKABLE_STATES = (*_SERVICE_STATES, "offline", "error")
+_TARGET_ERRORS = {ERR_TIMEOUT, ERR_REFUSED, ERR_RESET, ERR_UNREACHABLE, ERR_TLS, ERR_HTTP}
+_CHANNEL_LABELS = {CHANNEL_AGENT_TCP: "Служебный TCP", CHANNEL_API_TCP: "API TCP",
+                   CHANNEL_API_TLS: "HTTPS API", CHANNEL_PING: "ICMP"}
 
 
 def _order(cell: HiveCell) -> tuple:
@@ -52,63 +26,59 @@ def _order(cell: HiveCell) -> tuple:
     return (slot is None, slot or 0, cell.priority, cell.name.casefold(), cell.id)
 
 
-def _server(cell: HiveCell, check: AppSetting | None, now: datetime) -> dict:
-    endpoint = _endpoint(cell)
-    slot = slot_for_cell(cell)
-    status, checked_at = "unchecked", None
-    if check is not None and check.updated_at is not None:
-        stamp = check.updated_at.replace(tzinfo=timezone.utc)
-        if timedelta(0) <= now - stamp < _FRESHNESS:
-            try:
-                proof = json.loads(check.value)
-            except (TypeError, ValueError):
-                proof = None
-            if (isinstance(proof, dict) and proof.get("endpoint") == endpoint
-                    and proof.get("result") in ("available", "failed")):
-                status, checked_at = proof["result"], stamp.isoformat()
-    return {
-        "id": str(cell.id), "name": cell.name, "slot_label": slot_title(slot) if slot else None,
-            "status": status, "checked_at": checked_at,
-    }
+def _channels(cell: HiveCell) -> tuple[str, ...]:
+    if cell.is_queen:
+        return CHANNEL_API_TLS, CHANNEL_API_TCP, CHANNEL_PING
+    if cell.ai_exit:
+        return (CHANNEL_PING,)
+    return CHANNEL_AGENT_TCP, CHANNEL_PING
 
 
-async def _cells(db: AsyncSession) -> list[HiveCell]:
-    candidates = (await db.scalars(select(HiveCell).where(HiveCell.status.in_(_CHECKABLE_STATUSES)))).all()
-    return sorted((cell for cell in candidates if _checkable(cell)), key=_order)
+def _result(target: dict, channels: tuple[str, ...]) -> tuple[str, str | None, int, int]:
+    fallback = ("unchecked", None, 0, 0)
+    for channel in channels:
+        probe = (target.get("ru") or {}).get(channel) or {}
+        nodes = probe.get("nodes") or []
+        successful = {n["node"] for n in nodes if n.get("node") and n.get("country") == "ru" and n.get("ok") is True}
+        failed = {n["node"] for n in nodes if n.get("node") and n.get("country") == "ru"
+                  and n.get("ok") is False and n.get("error_kind") in _TARGET_ERRORS} - successful
+        if successful:
+            return "available", _CHANNEL_LABELS[channel], len(successful), len(successful) + len(failed)
+        if failed and fallback[0] == "unchecked":
+            fallback = ("failed", _CHANNEL_LABELS[channel], 0, len(failed))
+    return fallback
 
 
-async def check_targets(db: AsyncSession) -> list[dict]:
-    return [{"id": str(cell.id), "slot": slot_for_cell(cell), "endpoint": _endpoint(cell)} for cell in await _cells(db)]
+def _fresh_report(report: dict, interval: int, now: datetime) -> tuple[dict, str | None]:
+    try:
+        ts = datetime.fromisoformat(report.get("ts") or "")
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return {}, None
+    if not timedelta(0) <= now - ts <= timedelta(seconds=interval * 2 + 120):
+        return {}, None
+    return {str(target.get("host")): target for target in report.get("targets") or []}, ts.isoformat()
 
 
 async def list_checks(db: AsyncSession) -> list[dict]:
-    cells = await _cells(db)
+    candidates = await db.scalars(select(HiveCell).where(HiveCell.status.in_(_CHECKABLE_STATES)))
+    cells = [cell for cell in candidates if cell.public_ip.strip() and (
+        cell.is_queen or cell.status in _SERVICE_STATES or cell.wg_public_key
+    )]
     if not cells:
         return []
-    checks = (await db.scalars(select(AppSetting).where(
-        AppSetting.key.in_([_key(cell.id) for cell in cells])
-    ))).all()
-    by_key = {check.key: check for check in checks}
-    now = datetime.now(timezone.utc)
-    return [_server(cell, by_key.get(_key(cell.id)), now) for cell in cells]
-
-
-async def record_check(db: AsyncSession, server_id: uuid.UUID, endpoint: str, result: str) -> dict:
-    # Перезапись результата и замена адреса сериализуются по записи соты.
-    cell = await db.scalar(select(HiveCell).where(HiveCell.id == server_id).with_for_update())
-    if cell is None:
-        raise HTTPException(404, "Сервер не найден")
-    if not _checkable(cell) or endpoint != _endpoint(cell):
-        raise HTTPException(409, "Сервер изменился. Обновите список и повторите проверку.")
-
-    key = _key(server_id)
-    check = await db.get(AppSetting, key)
-    if check is None:
-        check = AppSetting(key=key)
-        db.add(check)
-    now = datetime.now(timezone.utc)
-    check.value = json.dumps({"endpoint": endpoint, "result": result})
-    check.updated_at = now.replace(tzinfo=None)
-    payload = _server(cell, check, now)
-    await db.commit()
-    return payload
+    report = await availability_store.load_latest_report() or {}
+    settings = await availability_store.load_settings(db)
+    targets, stamp = _fresh_report(report, settings["interval_sec"], datetime.now(timezone.utc))
+    rows = []
+    for cell in sorted(cells, key=_order):
+        target = targets.get(cell.public_ip.strip()) or {}
+        if (target.get("wdtt_port"), target.get("wg_port")) != (cell.wdtt_port, cell.wg_port):
+            target = {}
+        status, channel, passed, completed = _result(target, _channels(cell))
+        slot = slot_for_cell(cell)
+        rows.append({"id": str(cell.id), "name": cell.name, "slot_label": slot_title(slot) if slot else None,
+                     "status": status, "channel": channel, "passed": passed, "completed": completed,
+                     "checked_at": stamp if channel else None})
+    return rows

@@ -5,8 +5,8 @@ const { chromium } = require('../admin-ui/node_modules/playwright')
 const hiveUrl = process.env.HIVE_UI_URL || 'http://127.0.0.1:3012/hive'
 const checkAt = new Date(Date.now() - 60_000).toISOString()
 const initialServers = [
-  { id: 'queen', name: 'Улей', slot_label: 'Сервер 1', endpoint: '198.51.100.10|56000|56001', status: 'available', checked_at: checkAt },
-  { id: 'west', name: 'Сота Запад', endpoint: '[2001:db8:16:17:18:192:202:808]:56000', status: 'failed', checked_at: checkAt },
+  { id: 'queen', name: 'Улей', slot_label: 'Сервер 1', endpoint: '198.51.100.10|56000|56001', status: 'available', channel: 'HTTPS API', passed: 1, completed: 2, checked_at: checkAt },
+  { id: 'west', name: 'Сота Запад', endpoint: '[2001:db8:16:17:18:192:202:808]:56000', status: 'failed', channel: 'ICMP', passed: 0, completed: 2, checked_at: checkAt },
   { id: 'east', name: 'Сота Восток', endpoint: '198.51.100.12:56000', status: 'unchecked', checked_at: null },
 ]
 
@@ -20,7 +20,6 @@ const initialServers = [
       const diagnostics = []
       let servers = initialServers.map(server => ({ ...server }))
       let rejectLoad = true
-      let agentConfigured = false
       let agentReadCount = 0
 
       page.on('pageerror', error => errors.push(error.message))
@@ -33,7 +32,7 @@ const initialServers = [
           assert.equal(request.method(), 'GET', 'The admin UI reads agent results')
           agentReadCount += 1
           return rejectLoad ? route.fulfill({ status: 503, json: {} })
-            : route.fulfill({ json: { servers, agent_configured: agentConfigured } })
+            : route.fulfill({ json: { servers } })
         }
         if (path.includes('/availability')) {
           diagnostics.push(path)
@@ -56,7 +55,7 @@ const initialServers = [
       assert.equal(await list.count(), 0, 'An unavailable API cannot supply a VPN status')
       rejectLoad = false
       await panel.getByRole('button', { name: 'Повторить', exact: true }).click()
-      const available = list.getByText('Доступен из РФ', { exact: true })
+      const available = list.getByText('Отвечает из РФ', { exact: true })
       const unchecked = list.getByText('Нет свежей проверки из РФ', { exact: true })
       await available.waitFor()
       assert.equal(await available.count(), 1)
@@ -66,17 +65,17 @@ const initialServers = [
       for (const { name } of initialServers) assert.ok(await list.getByText(name, { exact: true }).isVisible(), name)
       assert.ok(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 1
         && element.getBoundingClientRect().right <= innerWidth), 'VPN status list overflows')
-      assert.equal(await panel.getByText(/Карта замеров|По точкам|Проверить из города|Check-Host|Globalping|Cheburcheck/).count(), 0)
+      assert.equal(await panel.getByText(/Карта замеров|По точкам|Проверить из города|Globalping|Cheburcheck/).count(), 0)
 
-      await panel.getByText('Пробник в сети РФ пока не подключён.', { exact: true }).waitFor()
+      await panel.getByText(/Автоматические сетевые замеры с российских точек Check-Host/).waitFor()
+      assert.ok(await list.getByText('HTTPS API · 1/2', { exact: true }).isVisible())
+      assert.ok(await list.getByText('ICMP · 0/2', { exact: true }).isVisible())
       assert.equal(await panel.getByText('Записать результат проверки', { exact: true }).count(), 0)
 
       const initialReads = agentReadCount
-      agentConfigured = true
       servers[2] = { ...servers[2], status: 'available', checked_at: checkAt }
       await page.clock.fastForward(21_000)
       await available.nth(1).waitFor()
-      await panel.getByText(/Автоматические проверки VPN из РФ/).waitFor()
       assert.equal(await unchecked.count(), 0)
       assert.ok(agentReadCount > initialReads, 'The agent status refreshes without manual input')
 
@@ -87,6 +86,6 @@ const initialServers = [
       assert.deepEqual(errors, [])
       await page.close()
     }
-    console.log('PASS: VPN connection status, agent polling/retry, no manual input or legacy probes, 1280/390')
+    console.log('PASS: VPN connection status, automatic Check-Host report refresh/retry, no manual input or legacy probes, 1280/390')
   } finally { await browser.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })

@@ -9,7 +9,6 @@ from datetime import datetime
 
 from app.database import get_db
 from app.models import User, Device, AppSetting
-from app.schemas.hive import HiveVpnAvailabilityCheck
 from app.schemas.vpn import (
     DeviceRegisterRequest,
     BootstrapConfigRequest,
@@ -58,30 +57,6 @@ from app.services.theme_settings import load_theme
 from app.config import settings
 
 router = APIRouter(prefix="/vpn", tags=["vpn"])
-
-
-async def require_availability_agent(
-    x_vpn_availability_token: str = Header(default=""),
-    db: AsyncSession = Depends(get_db),
-) -> None:
-    from app.services.vpn_availability import agent_token_matches
-
-    if not await agent_token_matches(db, x_vpn_availability_token):
-        raise HTTPException(status_code=403, detail="forbidden")
-
-
-@router.get("/availability-agent", dependencies=[Depends(require_availability_agent)])
-async def availability_agent_targets(db: AsyncSession = Depends(get_db)):
-    from app.services.vpn_availability import check_targets
-
-    return {"servers": await check_targets(db)}
-
-
-@router.post("/availability-agent", dependencies=[Depends(require_availability_agent)])
-async def availability_agent_result(req: HiveVpnAvailabilityCheck, db: AsyncSession = Depends(get_db)):
-    from app.services.vpn_availability import record_check
-
-    return {"server": await record_check(db, req.server_id, req.endpoint, req.result)}
 
 
 @router.get("/routing-policy")

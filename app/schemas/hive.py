@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -82,12 +82,6 @@ class HiveAvailabilitySettings(BaseModel):
     interval_sec: Optional[int] = Field(default=None, ge=120, le=21600)
     ru_nodes: Optional[int] = Field(default=None, ge=1, le=12)
     world_nodes: Optional[int] = Field(default=None, ge=0, le=6)
-
-
-class HiveVpnAvailabilityCheck(BaseModel):
-    server_id: uuid.UUID
-    endpoint: str = Field(min_length=1, max_length=280)
-    result: Literal["available", "failed", "unchecked"]
 
 
 class HiveCellResponse(BaseModel):

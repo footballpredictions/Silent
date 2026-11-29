@@ -581,10 +581,10 @@ async def hive_vpn_availability(
     _: bool = Depends(get_admin_credentials),
     db: AsyncSession = Depends(get_db),
 ):
-    """Последние результаты проверок VPN с клиентского устройства из РФ."""
-    from app.services.vpn_availability import agent_configured, list_checks
+    """Сводка последних сетевых замеров с российских нод Check-Host."""
+    from app.services.vpn_availability import list_checks
 
-    return {"servers": await list_checks(db), "agent_configured": await agent_configured(db)}
+    return {"servers": await list_checks(db)}
 
 
 @router.get("/availability")

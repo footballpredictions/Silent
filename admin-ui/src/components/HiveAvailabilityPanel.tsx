@@ -5,12 +5,15 @@ type Server = {
   name: string
   slot_label?: string | null
   status: 'available' | 'failed' | 'unchecked'
+  channel: string | null
+  passed: number
+  completed: number
   checked_at: string | null
 }
 
 const api = '/api/admin/hive/vpn-availability'
 const statuses = {
-  available: { label: 'Доступен из РФ', tone: 'text-emerald-300' },
+  available: { label: 'Отвечает из РФ', tone: 'text-emerald-300' },
   failed: { label: 'Проверка из РФ не прошла', tone: 'text-rose-300' },
   unchecked: { label: 'Нет свежей проверки из РФ', tone: 'text-slate-400' },
 }
@@ -19,7 +22,6 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
   const [servers, setServers] = useState<Server[] | null>(null)
   const [loadError, setLoadError] = useState(false)
   const [refresh, setRefresh] = useState(0)
-  const [agentConfigured, setAgentConfigured] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -36,7 +38,6 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
         if (!Array.isArray(data.servers)) throw new Error('Missing server availability')
         if (controller.signal.aborted) return
         setServers(data.servers)
-        setAgentConfigured(data.agent_configured === true)
         setLoadError(false)
       } catch {
         if (!controller.signal.aborted) setLoadError(true)
@@ -63,7 +64,7 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
       ) : (
         <>
           <p className="mb-2 text-xs text-slate-400">
-            {agentConfigured ? 'Автоматические проверки VPN из РФ за последние 30 минут.' : 'Пробник в сети РФ пока не подключён.'}
+            Автоматические сетевые замеры с российских точек Check-Host. Для проверки VPN нужен ответ через туннель.
           </p>
           <ul aria-label="Подключение из РФ" className="divide-y divide-[#272727] border-y border-[#272727]">
             {servers.map(item => {
@@ -76,6 +77,7 @@ export default function HiveAvailabilityPanel({ token }: { token: string }) {
                   </span>
                   <div className="min-w-0 text-left sm:text-right">
                     <span className={status.tone}>{status.label}</span>
+                    {item.channel && <span className="ml-2 text-xs text-slate-400" title="Успешные замеры из завершённых">{item.channel} · {item.passed}/{item.completed}</span>}
                     {item.checked_at && (
                       <time dateTime={item.checked_at} className="ml-2 text-xs tabular-nums text-slate-400" title={new Date(item.checked_at).toLocaleString('ru-RU')}>
                         {new Date(item.checked_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}

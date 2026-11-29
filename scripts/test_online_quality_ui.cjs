@@ -56,7 +56,7 @@ const root = path.resolve(__dirname, '../..')
           if (route === 'hive') {
             await page.getByText('Доступность серверов', { exact: true }).click()
             await page.getByText('Нет свежей проверки из РФ', { exact: true }).waitFor()
-            assert.equal(await page.getByText('Доступен из РФ', { exact: true }).count(), 0)
+            assert.equal(await page.getByText('Отвечает из РФ', { exact: true }).count(), 0)
           }
           assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${route}/${state}/${width} overflows`)
           if (['stale', 'unknown'].includes(state)) await page.screenshot({ path: path.join(root, `.playwright-mcp/online-quality-${route}-${state}-${width}.png`), fullPage: true })

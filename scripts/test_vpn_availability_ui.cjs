@@ -21,6 +21,9 @@ const initialServers = [
       let servers = initialServers.map(server => ({ ...server }))
       let rejectLoad = true
       let agentReadCount = 0
+      let requested = 0
+      let phase = 'idle'
+      const requestId = 'fixture-check'
 
       page.on('pageerror', error => errors.push(error.message))
       await page.addInitScript(() => localStorage.setItem('admin_token', 'fixture'))
@@ -33,6 +36,22 @@ const initialServers = [
           agentReadCount += 1
           return rejectLoad ? route.fulfill({ status: 503, json: {} })
             : route.fulfill({ json: { servers } })
+        }
+        if (path.endsWith('/availability/run')) {
+          assert.equal(request.method(), 'POST')
+          requested += 1
+          if (phase === 'running') return route.fulfill({ status: 409, json: { detail: 'Проверка уже выполняется' } })
+          phase = 'queued'
+          return route.fulfill({ json: { request_id: requestId, running: true } })
+        }
+        if (path.endsWith('/availability') && new URL(request.url()).searchParams.has('status_only')) {
+          const active = { id: requestId, source: 'manual', state: phase }
+          return route.fulfill({ json: {
+            running: phase === 'queued' || phase === 'running',
+            queued_request_id: phase === 'queued' ? requestId : null,
+            run: phase === 'running' ? active : null,
+            last_manual_run: phase === 'completed' || phase === 'failed' ? active : null,
+          } })
         }
         if (path.includes('/availability')) {
           diagnostics.push(path)
@@ -47,6 +66,9 @@ const initialServers = [
 
       await page.clock.install()
       await page.goto(hiveUrl)
+      const pageRefresh = page.getByRole('button', { name: 'Обновить серверы', exact: true })
+      await pageRefresh.click()
+      assert.equal(requested, 0, 'Refreshing the cards alone must not schedule an external check')
       const caption = page.getByText('Доступность серверов', { exact: true })
       await caption.click()
       const panel = caption.locator('..')
@@ -72,7 +94,39 @@ const initialServers = [
       assert.ok(await list.getByText('ICMP · 0/2', { exact: true }).isVisible())
       assert.equal(await panel.getByText('Записать результат проверки', { exact: true }).count(), 0)
 
+      await pageRefresh.click()
+      await panel.getByText('Проверка в очереди…', { exact: true }).waitFor()
+      assert.equal(requested, 1)
+      assert.ok(await available.isVisible())
+      phase = 'running'
+      await page.clock.fastForward(340_000)
+      await panel.getByText('Идёт проверка из РФ…', { exact: true }).waitFor()
+      assert.equal(requested, 1)
+      await pageRefresh.click()
+      assert.equal(requested, 1)
+      servers[0] = { ...servers[0], status: 'failed', passed: 0 }
+      phase = 'completed'
+      await page.clock.fastForward(3_000)
+      await panel.getByText('Замеры обновлены.', { exact: true }).waitFor()
+      assert.equal(await available.count(), 0)
+
+      await panel.getByRole('button', { name: 'Проверить сейчас', exact: true }).click()
+      await panel.getByText('Проверка в очереди…', { exact: true }).waitFor()
+      phase = 'failed'
+      await page.clock.fastForward(3_000)
+      await panel.getByText('Проверка завершилась с ошибкой. Показаны предыдущие замеры.', { exact: true }).waitFor()
+      assert.equal(requested, 2)
+
+      phase = 'running'
+      await panel.getByRole('button', { name: 'Проверить сейчас', exact: true }).click()
+      await panel.getByText('Идёт проверка из РФ…', { exact: true }).waitFor()
+      assert.equal(requested, 3)
+      phase = 'completed'
+      await page.clock.fastForward(3_000)
+      await panel.getByText('Замеры обновлены.', { exact: true }).waitFor()
+
       const initialReads = agentReadCount
+      servers[0] = { ...servers[0], status: 'available', passed: 1 }
       servers[2] = { ...servers[2], status: 'available', checked_at: checkAt }
       await page.clock.fastForward(21_000)
       await available.nth(1).waitFor()
@@ -86,6 +140,6 @@ const initialServers = [
       assert.deepEqual(errors, [])
       await page.close()
     }
-    console.log('PASS: VPN connection status, automatic Check-Host report refresh/retry, no manual input or legacy probes, 1280/390')
+    console.log('PASS: Check-Host refresh, long queue, existing check, failure and automatic updates at 1280/390')
   } finally { await browser.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })

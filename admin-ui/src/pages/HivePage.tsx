@@ -335,6 +335,7 @@ export default function HivePage({ token }: { token: string }) {
   const [egressBusy, setEgressBusy] = useState<string | null>(null)
   const [addOpen, setAddOpen] = useState(false)
   const [availabilityOpen, setAvailabilityOpen] = useState(false)
+  const [availabilityRefresh, setAvailabilityRefresh] = useState(0)
   const [incidentsOpen, setIncidentsOpen] = useState(false)
   const [form, setForm] = useState({ host: '', password: '', name: '' })
   const [metricsAt, setMetricsAt] = useState<Date | null>(null)
@@ -588,7 +589,10 @@ export default function HivePage({ token }: { token: string }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold flex items-center gap-2"><Hexagon className="w-7 h-7" /> Улей</h1>
         <div className="flex items-center gap-2">
-          <button type="button" onClick={() => { void load() }} aria-label="Обновить серверы"
+          <button type="button" onClick={() => {
+            void load()
+            if (availabilityOpen) setAvailabilityRefresh(value => value + 1)
+          }} aria-label="Обновить серверы" title="Обновить серверы"
             className="p-2.5 rounded-lg border border-[#333] text-[#aaa] hover:text-white hover:bg-[#1a1a1a]">
             <RefreshCw className="w-4 h-4" />
           </button>
@@ -717,7 +721,7 @@ export default function HivePage({ token }: { token: string }) {
 
       <details className="bg-[#111] border border-[#222] rounded-xl" onToggle={e => setAvailabilityOpen(e.currentTarget.open)}>
         <summary className="p-4 text-sm font-medium cursor-pointer hover:text-[#ccc]">Доступность серверов</summary>
-        {availabilityOpen && <HiveAvailabilityPanel token={token} />}
+        {availabilityOpen && <HiveAvailabilityPanel token={token} refreshRequest={availabilityRefresh} />}
       </details>
       <details className="bg-[#111] border border-[#222] rounded-xl" onToggle={e => setIncidentsOpen(e.currentTarget.open)}>
         <summary className="p-4 text-sm font-medium cursor-pointer hover:text-[#ccc]">Инциденты <span className={incidentErrors ? 'text-red-400 ml-2' : 'text-[#888] ml-2'}>{incidentsLoaded ? `${incidents.length} событий · ${incidentErrors} ошибок` : ''}</span></summary>

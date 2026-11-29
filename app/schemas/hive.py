@@ -87,7 +87,7 @@ class HiveAvailabilitySettings(BaseModel):
 class HiveVpnAvailabilityCheck(BaseModel):
     server_id: uuid.UUID
     endpoint: str = Field(min_length=1, max_length=280)
-    result: Literal["available", "failed"]
+    result: Literal["available", "failed", "unchecked"]
 
 
 class HiveCellResponse(BaseModel):

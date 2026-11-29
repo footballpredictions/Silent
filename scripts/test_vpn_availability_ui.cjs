@@ -18,11 +18,10 @@ const initialServers = [
       page.setDefaultTimeout(7500)
       const errors = []
       const diagnostics = []
-      const submissions = []
       let servers = initialServers.map(server => ({ ...server }))
       let rejectLoad = true
-      let rejectSave = true
-      let rotateOnSave = false
+      let agentConfigured = false
+      let agentReadCount = 0
 
       page.on('pageerror', error => errors.push(error.message))
       await page.addInitScript(() => localStorage.setItem('admin_token', 'fixture'))
@@ -31,23 +30,10 @@ const initialServers = [
         const path = new URL(request.url()).pathname
         if (path.endsWith('/vpn-availability')) {
           assert.equal(request.headers().authorization, 'Bearer fixture')
-          if (request.method() === 'GET') return rejectLoad
-            ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: { servers } })
-          assert.equal(request.method(), 'POST')
-          const payload = request.postDataJSON()
-          submissions.push(payload)
-          if (rejectSave) return route.fulfill({ status: 503, json: { detail: 'Временно недоступно' } })
-          if (rotateOnSave) {
-            servers = servers.map(item => item.id === 'west'
-              ? { ...item, endpoint: '[2001:db8::2]:56000', status: 'unchecked', checked_at: null } : item)
-            rotateOnSave = false
-          }
-
-          const server = servers.find(row => row.id === payload.server_id && row.endpoint === payload.endpoint)
-          if (!server) return route.fulfill({ status: 409, json: {} })
-          server.status = payload.result
-          server.checked_at = new Date().toISOString()
-          return route.fulfill({ json: { server } })
+          assert.equal(request.method(), 'GET', 'The admin UI reads agent results')
+          agentReadCount += 1
+          return rejectLoad ? route.fulfill({ status: 503, json: {} })
+            : route.fulfill({ json: { servers, agent_configured: agentConfigured } })
         }
         if (path.includes('/availability')) {
           diagnostics.push(path)
@@ -60,6 +46,7 @@ const initialServers = [
         return route.abort()
       })
 
+      await page.clock.install()
       await page.goto(hiveUrl)
       const caption = page.getByText('Доступность серверов', { exact: true })
       await caption.click()
@@ -81,36 +68,17 @@ const initialServers = [
         && element.getBoundingClientRect().right <= innerWidth), 'VPN status list overflows')
       assert.equal(await panel.getByText(/Карта замеров|По точкам|Проверить из города|Check-Host|Globalping|Cheburcheck/).count(), 0)
 
-      await panel.getByText('Записать результат проверки', { exact: true }).click()
-      const server = panel.getByRole('combobox', { name: /^Сервер/ })
-      const result = panel.getByRole('combobox', { name: /^Результат/ })
-      const save = panel.getByRole('button', { name: 'Сохранить результат', exact: true })
-      assert.equal(await server.getByRole('option', { name: 'Сервер 1', exact: true }).getAttribute('value'), 'queen')
-      await server.selectOption('east')
-      assert.equal(await save.isEnabled(), false, 'An outcome must be deliberately selected')
-      assert.deepEqual(submissions, [])
-      await result.selectOption('available')
-      await save.click()
-      await panel.getByText(/Не удалось сохранить|Временно недоступно/).waitFor()
-      assert.ok(await unchecked.isVisible())
-      assert.equal(await available.count(), 1)
-      assert.equal(await save.isEnabled(), true, 'A failed save should be retryable')
+      await panel.getByText('Пробник в сети РФ пока не подключён.', { exact: true }).waitFor()
+      assert.equal(await panel.getByText('Записать результат проверки', { exact: true }).count(), 0)
 
-      rejectSave = false
-      await save.click()
+      const initialReads = agentReadCount
+      agentConfigured = true
+      servers[2] = { ...servers[2], status: 'available', checked_at: checkAt }
+      await page.clock.fastForward(21_000)
       await available.nth(1).waitFor()
+      await panel.getByText(/Автоматические проверки VPN из РФ/).waitFor()
       assert.equal(await unchecked.count(), 0)
-      const expected = { server_id: 'east', endpoint: initialServers[2].endpoint, result: 'available' }
-      assert.deepEqual(submissions, [expected, expected])
-
-      await server.selectOption('west')
-      await result.selectOption('available')
-      rotateOnSave = true
-      await save.click()
-      await panel.getByText(/Сервер изменился.*Повторите проверку/).waitFor()
-      assert.equal(await save.isEnabled(), false, 'A stale endpoint must require a new explicit check')
-      await unchecked.waitFor()
-      assert.deepEqual(submissions[2], { server_id: 'west', endpoint: initialServers[1].endpoint, result: 'available' })
+      assert.ok(agentReadCount > initialReads, 'The agent status refreshes without manual input')
 
       await page.reload()
       await caption.click()
@@ -119,6 +87,6 @@ const initialServers = [
       assert.deepEqual(errors, [])
       await page.close()
     }
-    console.log('PASS: VPN connection status, manual recording/retry, no legacy probes, 1280/390')
+    console.log('PASS: VPN connection status, agent polling/retry, no manual input or legacy probes, 1280/390')
   } finally { await browser.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })

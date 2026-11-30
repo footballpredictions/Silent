@@ -86,9 +86,8 @@ final class VpnManager: ObservableObject {
         proto.providerBundleIdentifier = AppIdentity.tunnelBundleId
         proto.serverAddress = config.serverIP
         proto.disconnectOnSleep = false
-        // The provider selects full or API-only routes for checkout. Enforced
-        // routing is reserved for the registration/Mail tunnel.
-        proto.enforceRoutes = config.registrationRouting == true
+        // iOS enforces full-tunnel default routes through includeAllNetworks.
+        proto.includeAllNetworks = config.registrationRouting == true
         mgr.protocolConfiguration = proto
         mgr.localizedDescription = "Silent VPN"
         mgr.isEnabled = true
@@ -188,21 +187,6 @@ final class VpnManager: ObservableObject {
                 }
             } catch { continuation.resume(returning: nil) }
         }
-    }
-
-    func enableRegistrationInternet() async -> Date? {
-        guard let mgr = try? await load(), mgr.connection.status == .connected,
-              let session = mgr.connection as? NETunnelProviderSession else { return nil }
-        let deadline: Date? = await withCheckedContinuation { continuation in
-            do {
-                try session.sendProviderMessage(RegistrationTunnelRoute.request) { data in
-                    let deadline = data.flatMap { try? JSONDecoder().decode(Date.self, from: $0) }
-                    continuation.resume(returning: deadline)
-                }
-            } catch { continuation.resume(returning: nil) }
-        }
-        guard session.status == .connected, let deadline, deadline > Date() else { return nil }
-        return deadline
     }
 
     @discardableResult

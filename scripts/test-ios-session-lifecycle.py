@@ -22,6 +22,7 @@ binding_start = source.index("\tgo func() {", source.index("// Keepalive gorouti
 binding_end = source.index("\n\t// Relay ↔ Pipe proxy", binding_start)
 binding_loop = source[binding_start:binding_end].replace("10 * time.Second", "5 * time.Millisecond")
 binding_loop = binding_loop.replace("runIOSBindingChecks(", "runTestIOSBindingChecks(")
+maintenance = root.parent / "android/app/wdtt-go/relay_maintenance.go"
 with tempfile.TemporaryDirectory(prefix="silent-session-") as directory:
     target = Path(directory)
     (target / "go.mod").write_text("module session-lifecycle\n\ngo 1.26\n\nrequire github.com/pion/logging v0.2.4\n", encoding="utf-8")
@@ -73,7 +74,7 @@ func (*bindingQuality) observe(time.Duration,error,time.Time) {}
 func runTestIOSBindingChecks(ctx context.Context, id int, probe func()(net.Addr,error), cancel context.CancelFunc, activity *iosSessionActivity, resume func() error) {
     timer := time.NewTicker(5*time.Millisecond)
     defer timer.Stop()
-    runIOSBindingLoop(ctx,id,probe,cancel,timer.C,&iosPathEvents,activity,resume)
+    runIOSBindingLoop(ctx,id,probe,cancel,timer.C,&iosPathEvents,activity,resume,nil)
 }
 func launchBinding(parent context.Context, tc *testTURNConnection) (context.Context,context.CancelFunc,<-chan struct{}) {
     sessCtx,sessCancel := context.WithCancel(parent)
@@ -101,6 +102,7 @@ func launchBinding(parent context.Context, tc *testTURNConnection) (context.Cont
     wrapper += registration + '\nclose(ready)\n<-hold\n}\n'
     (target / "registration.go").write_text(wrapper, encoding="utf-8")
     shutil.copyfile(root / "engine/network_lifecycle.go", target / "network_lifecycle.go")
+    shutil.copyfile(maintenance, target / maintenance.name)
     logger_start = source.index("type NullLoggerFactory struct{}")
     logger_end = source.index("// connectedUDPConn", logger_start)
     factory = "&NullLoggerFactory{}"

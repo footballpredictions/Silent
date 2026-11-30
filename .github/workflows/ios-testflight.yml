@@ -28,6 +28,7 @@ jobs:
           python3 scripts/test-vpn-log-session.py
           python3 scripts/test-logout-handoff.py
           python3 scripts/test-login-expiration.py
+          python3 scripts/test-registration-tunnel.py
 
   build:
     needs: startup-regression
@@ -35,7 +36,7 @@ jobs:
     timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      IOS_ANDROID_SHA: 4a9bea240113230f820fe7cf33bc96c0274f49a6
+      IOS_ANDROID_SHA: 2a646dd85b58182c9fea46a23f0a315f6ab59952
     steps:
       - name: Check out iOS
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -71,6 +72,10 @@ jobs:
         with:
           go-version: '1.26.5'
           cache: false
+
+      - name: Verify direct DNS fallback through the VPN
+        working-directory: ios
+        run: python3 -B scripts/test-routing-engine.py
 
       - name: Generate Xcode project with the VPN engine
         working-directory: ios

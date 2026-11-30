@@ -34,7 +34,8 @@ func (c *fixtureWallClock) advance(d time.Duration) { c.unix.Add(int64(d)) }
 // advancing WALL time; Darwin monotonic time need not advance during sleep.
 type fixtureTicker struct{ C <-chan time.Time }
 
-func (*fixtureTicker) Stop() {}
+func (*fixtureTicker) Stop()    {}
+func (*fixtureTicker) advance() {}
 
 type fixtureTicks struct {
 	ping, access chan time.Time
@@ -241,7 +242,7 @@ func TestSleepingPeerExpiresAndFreshDTLSRestoresTwoWayData(t *testing.T) {
 		probed <- struct{}{}
 		return &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 41000}, nil
 	},
-		func() { t.Error("successful STUN/Refresh unexpectedly retired the session") }, make(chan time.Time), events, &iosSessionActivity{}, func() error { renewed <- struct{}{}; return nil })
+		func() { t.Error("successful STUN/Refresh unexpectedly retired the session") }, make(chan time.Time), events, &iosSessionActivity{}, func() error { renewed <- struct{}{}; return nil }, nil)
 	<-probed
 	events.notify(false)
 	select {

@@ -27,7 +27,7 @@ func TestWakeRenewsExistingTURNAndRetriesOneTransientFailure(t *testing.T) {
 					return errors.New("fixture renewal failure")
 				}
 				return nil
-			})
+			}, nil)
 		}()
 		<-probes
 		ticks <- time.Now()
@@ -84,7 +84,7 @@ func TestWakeDoesNotLeaveAnUnreachableLTEAllocationActive(t *testing.T) {
 				return &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 1000}, nil
 			}
 			return nil, errors.New("LTE binding no longer answers")
-		}, cancel, nil, events, nil, nil)
+		}, cancel, nil, events, nil, nil, nil)
 	}()
 	<-ready
 	events.notify(false)
@@ -118,7 +118,7 @@ func TestWakeKeepsTransientSTUNFailureAndLiveDTLSTraffic(t *testing.T) {
 					return nil, errors.New("one missed STUN response")
 				}
 				return &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 1000}, nil
-			}, cancel, nil, events, activity, nil)
+			}, cancel, nil, events, activity, nil, nil)
 		}()
 		<-checked
 		events.notify(false)
@@ -154,7 +154,7 @@ func TestReboundNATCannotRemainRegisteredAsTheOldAllocation(t *testing.T) {
 			calls++
 			ready <- struct{}{}
 			return &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 1000 + calls}, nil
-		}, cancel, ticks, &iosNetworkEvents{}, nil, nil)
+		}, cancel, ticks, &iosNetworkEvents{}, nil, nil, nil)
 	}()
 	<-ready
 	ticks <- time.Now()
@@ -179,7 +179,7 @@ func TestWakePreservesHealthyMappingsAndNetworkChangeInvalidatesOldSockets(t *te
 		runIOSBindingLoop(ctx, 1, func() (net.Addr, error) {
 			ready <- struct{}{}
 			return &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 1000}, nil
-		}, cancel, nil, events, nil, nil)
+		}, cancel, nil, events, nil, nil, nil)
 	}()
 	<-ready
 	events.notify(false)
@@ -214,7 +214,7 @@ func TestNewSessionDoesNotInheritAnOldNetworkChange(t *testing.T) {
 		runIOSBindingLoop(ctx, 1, func() (net.Addr, error) {
 			ready <- struct{}{}
 			return &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 1000}, nil
-		}, cancel, ticks, events, nil, nil)
+		}, cancel, ticks, events, nil, nil, nil)
 	}()
 	<-ready
 	ticks <- time.Now()

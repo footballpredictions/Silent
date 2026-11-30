@@ -637,17 +637,18 @@ type russianFlow struct {
 }
 
 type flowTUN struct {
-	routes  map[flow]russianFlow
-	ctx     context.Context
-	cancel  context.CancelFunc
-	routeMu sync.RWMutex
-	russian *russianRouter
-	direct  *directStack
-	mtu     int
-	in      chan []byte
-	events  chan tun.Event
-	closed  chan struct{}
-	once    sync.Once
+	routes      map[flow]russianFlow
+	ctx         context.Context
+	cancel      context.CancelFunc
+	routeMu     sync.RWMutex
+	russian     *russianRouter
+	direct      *directStack
+	mtu         int
+	in          chan []byte
+	dnsFallback chan []byte
+	events      chan tun.Event
+	closed      chan struct{}
+	once        sync.Once
 }
 
 func newFlowTUN(mtu int) *flowTUN {
@@ -655,10 +656,11 @@ func newFlowTUN(mtu int) *flowTUN {
 	t := &flowTUN{
 		mtu: mtu,
 		ctx: ctx, cancel: cancel, russian: newRussianRouter(russianConfig{}),
-		routes: make(map[flow]russianFlow),
-		in:     make(chan []byte, 128),
-		events: make(chan tun.Event, 2),
-		closed: make(chan struct{}),
+		routes:      make(map[flow]russianFlow),
+		in:          make(chan []byte, 128),
+		dnsFallback: make(chan []byte, 32),
+		events:      make(chan tun.Event, 2),
+		closed:      make(chan struct{}),
 	}
 	t.events <- tun.EventUp
 	return t
@@ -672,11 +674,14 @@ func (t *flowTUN) BatchSize() int           { return 1 }
 
 func (t *flowTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 	for {
+		var pkt []byte
 		select {
 		case <-t.closed:
 			return 0, os.ErrClosed
-		case pkt := <-t.in:
-			if t.russian.handleDNS(t.ctx, pkt, t.output) {
+		case pkt = <-t.dnsFallback:
+			// This original DNS query already failed on the physical network.
+		case pkt = <-t.in:
+			if t.russian.handleDNS(t.ctx, pkt, t.output, t.dnsFallback) {
 				continue
 			}
 			if f, dst, ok := packetFlow(pkt); ok && t.russian.enabled() {
@@ -710,15 +715,15 @@ func (t *flowTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 					}
 				}
 			}
-			if len(bufs) == 0 {
-				return 0, nil
-			}
-			n := copy(bufs[0][offset:], pkt)
-			if len(sizes) > 0 {
-				sizes[0] = n
-			}
-			return 1, nil
 		}
+		if len(bufs) == 0 {
+			return 0, nil
+		}
+		n := copy(bufs[0][offset:], pkt)
+		if len(sizes) > 0 {
+			sizes[0] = n
+		}
+		return 1, nil
 	}
 }
 
@@ -742,7 +747,7 @@ func (t *flowTUN) Write(bufs [][]byte, offset int) (int, error) {
 			continue
 		}
 		packet := buf[offset:]
-		t.russian.observe(packet)
+		t.russian.observe(packet, true)
 		if err := t.output(packet); err != nil {
 			return i, err
 		}

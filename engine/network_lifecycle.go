@@ -141,17 +141,17 @@ func (a *iosSessionActivity) markReceived() { a.received.Add(1) }
 func (a *iosSessionActivity) markReady()    { a.ready.Store(true) }
 
 // DTLS already sends a packet every 15s. Separate STUN binding requests every
-// 10s per worker were redundant; keep the NAT identity check at a lower rate,
-// and run it immediately on wake. A physical interface change invalidates the
-// UDP socket itself, not the WireGuard device or iOS VPN profile.
+// 10s per worker were redundant. Run periodic NAT identity checks in the
+// same window as DTLS, and check immediately on wake. A physical interface
+// change invalidates the UDP socket but leaves the WireGuard device running.
 func runIOSBindingChecks(ctx context.Context, id int, probe func() (net.Addr, error), cancel context.CancelFunc, activity *iosSessionActivity, resume func() error) {
-	ticker := time.NewTicker(time.Duration(30+id%7) * time.Second)
+	ticker := newRelayMaintenanceTicker(30*time.Second, id)
 	defer ticker.Stop()
-	runIOSBindingLoop(ctx, id, probe, cancel, ticker.C, &iosPathEvents, activity, resume)
+	runIOSBindingLoop(ctx, id, probe, cancel, ticker.C, &iosPathEvents, activity, resume, ticker.advance)
 }
 
 func runIOSBindingLoop(ctx context.Context, id int, probe func() (net.Addr, error), cancel context.CancelFunc,
-	ticks <-chan time.Time, events *iosNetworkEvents, activity *iosSessionActivity, resume func() error) {
+	ticks <-chan time.Time, events *iosNetworkEvents, activity *iosSessionActivity, resume func() error, advanceTick func()) {
 	snapshot := events.snapshot()
 	var mapped string
 	var previousReceive uint64
@@ -211,6 +211,9 @@ func runIOSBindingLoop(ctx context.Context, id int, probe func() (net.Addr, erro
 		case <-ctx.Done():
 			return
 		case <-ticks:
+			if advanceTick != nil {
+				advanceTick()
+			}
 			if !verify() {
 				return
 			}

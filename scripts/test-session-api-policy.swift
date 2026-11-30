@@ -120,24 +120,13 @@ struct SessionsApiPolicyTest {
                      payment?.bootstrapRoutesInternet == true)
         let restoredMail = try JSONDecoder().decode(TunnelConfig.self, from: JSONEncoder().encode(mail))
         precondition(restoredMail.bootstrapRoutesInternet && restoredMail.paymentRouting == nil)
-        if let local {
-            var running = local
-            running.address = "10.66.66.8/32"
-            guard let promoted = RegistrationTunnelRoute.enable(on: running) else {
-                preconditionFailure("The login tunnel should be able to add a route for Mail")
-            }
-            precondition(promoted.registrationRouting == true && promoted.bootstrapRoutesInternet)
-            precondition(promoted.address == running.address && promoted.deviceId == running.deviceId)
-            precondition(promoted.serverIP == running.serverIP && promoted.serverPort == running.serverPort)
-            precondition(promoted.workers == running.workers && promoted.hashes == running.hashes)
-            precondition(promoted.password == running.password && promoted.mtu == running.mtu)
-            precondition(promoted.dns == mail.dns && promoted.bootstrapDuration == mail.bootstrapDuration)
-            running.bootstrapDuration = nil
-            precondition(RegistrationTunnelRoute.enable(on: running) == nil)
-        } else {
+        guard let local else {
             preconditionFailure("Expected the login VPN configuration")
         }
-        if let payment { precondition(RegistrationTunnelRoute.enable(on: payment) == nil) }
+        precondition(mail.deviceId == local.deviceId && mail.hashes == local.hashes)
+        precondition(mail.serverIP == local.serverIP && mail.serverPort == local.serverPort)
+        precondition(mail.russian == nil && mail.excludeCIDRs.isEmpty)
+        precondition(local.registrationRouting == nil && payment?.registrationRouting == nil)
         var attempts: [Int] = []
         var stops = 0
         let picked = try await PaymentRoute.choose([1, 2, 3], start: { attempts.append($0) }, probe: {

@@ -13,7 +13,7 @@ root = Path(__file__).resolve().parents[2]
 native = root / "android/app/site-router"
 target = root / ".playwright-mcp/ios-routing-engine-test"
 target.mkdir(parents=True, exist_ok=True)
-for name in ("go.mod", "go.sum", "packet.go", "russian.go", "russian_test.go"):
+for name in ("go.mod", "go.sum", "control.go", "packet.go", "policy.go", "russian.go", "russian_test.go"):
     shutil.copyfile(native / name, target / name)
 direct = (native / "direct.go").read_text(encoding="utf-8")
 (target / "direct.go").write_text(direct.split("\n", 1)[1], encoding="utf-8")
@@ -37,7 +37,7 @@ func TestIOSFlowInterceptsRussianDNSAndKeepsForeignPacketInWireGuard(t *testing.
     outputCb = func(p []byte) { replies <- append([]byte(nil), p...) }
     defer func() { outputCb = nil }()
     ip := [4]byte{203, 0, 113, 8}
-    flow.russian.update(russianConfig{Enabled:true, Direct:[]string{"ru"}})
+    flow.russian.update(russianConfig{Enabled:true, Direct:[]string{"shop.ru"}})
     flow.russian.exchange = func(context.Context, []byte) ([]byte,error) { return ruFixture("shop.ru",true,ip)[28:],nil }
     foreign := ruFixture("example.com",false,ip)
     flow.in <- ruFixture("shop.ru",false,ip)
@@ -52,15 +52,42 @@ func TestIOSFlowInterceptsRussianDNSAndKeepsForeignPacketInWireGuard(t *testing.
     case <-time.After(time.Second): t.Fatal("No RU DNS response")
     }
 }
-func TestIOSWireGuardResponseWarmsRussianCacheBeforeDelivery(t *testing.T) {
+func TestIOSWireGuardResponseProtectsItsAddressBeforeDelivery(t *testing.T) {
     flow := newFlowTUN(1200)
     defer flow.Close()
     ip := [4]byte{203,0,113,9}
-    flow.russian.update(russianConfig{Enabled:true, Direct:[]string{"ru"}})
-    outputCb = func([]byte) { if !flow.russian.direct(netip.AddrFrom4(ip)) { t.Error("Unlearned response delivered") } }
+    flow.russian.update(russianConfig{Enabled:true, Direct:[]string{"shop.ru"}})
+    flow.russian.observe(ruFixture("shop.ru",true,ip),false)
+    outputCb = func([]byte) { if flow.russian.direct(netip.AddrFrom4(ip)) { t.Error("Shared CDN still bypassed WG") } }
     defer func() { outputCb = nil }()
+    response := ruFixture("checkout-provider.com",true,ip)
+    if _,err := flow.Write([][]byte{response},0); err != nil { t.Fatal(err) }
+}
+func TestIOSFailedDirectDNSReturnsToWireGuard(t *testing.T) {
+    flow := newFlowTUN(1200)
+    defer flow.Close()
+    flow.russian.update(russianConfig{Enabled:true, Direct:[]string{"shop.ru"}})
+    flow.russian.exchange = func(context.Context, []byte) ([]byte,error) { return nil,context.DeadlineExceeded }
+    ip := [4]byte{203,0,113,10}
+    original := ruFixture("shop.ru",false,ip)
+    flow.in <- original
+    read := make(chan []byte,1)
+    go func() {
+        buf := make([]byte,65535)
+        sizes := make([]int,1)
+        n,err := flow.Read([][]byte{buf},sizes,0)
+        if err != nil || n != 1 { read <- nil; return }
+        read <- buf[:sizes[0]]
+    }()
+    select {
+    case forwarded := <-read:
+        if !bytes.Equal(forwarded,original) { t.Fatal("Failed physical DNS changed the original query") }
+    case <-time.After(time.Second):
+        t.Fatal("Failed physical DNS did not retry the original query via WG")
+    }
     response := ruFixture("shop.ru",true,ip)
     if _,err := flow.Write([][]byte{response},0); err != nil { t.Fatal(err) }
+    if flow.russian.direct(netip.AddrFrom4(ip)) { t.Fatal("A WG fallback reply was incorrectly labeled DIRECT") }
 }
 ''', encoding="utf-8")
 environment = dict(os.environ, CGO_ENABLED="0")

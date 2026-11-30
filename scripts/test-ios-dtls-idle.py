@@ -35,6 +35,8 @@ server = server.replace("90 * time.Second", "90 * time.Millisecond")
 keepalive = source[source.index("\tgo func() {", source.index("// DTLS Keepalive + periodic GETCONF")):source.index("\n\t// Writer: dispatcher")]
 keepalive = keepalive.replace("time.NewTicker(keepaliveInterval)", "ticks.pingTicker()")
 keepalive = keepalive.replace("time.NewTicker(accessCheckInterval)", "ticks.accessTicker()")
+keepalive = keepalive.replace("newRelayMaintenanceTicker(keepaliveInterval, sessionID)", "ticks.pingTicker()")
+keepalive = keepalive.replace("newRelayMaintenanceTicker(accessCheckInterval, sessionID)", "ticks.accessTicker()")
 writer = source[source.index("\tgo func() {", source.index("// Writer: dispatcher")):source.index("\n\t// Reader: DTLS")]
 reader = source[source.index("\tgo func() {", source.index("// Reader: DTLS")):source.index("\n\tproxyWg.Wait()")]
 registration = source[source.index("\td.Register(slot)"):source.index("\n\t// Proxy DTLS")]
@@ -95,6 +97,7 @@ require (
     (target / "client_actual.go").write_text(prefix + installation + suffix, encoding="utf-8")
     (target / "server_actual.go").write_text(server, encoding="utf-8")
     shutil.copyfile(root / "engine/network_lifecycle.go", target / "network_lifecycle.go")
+    shutil.copyfile(root.parent / "android/app/wdtt-go/relay_maintenance.go", target / "relay_maintenance.go")
     shutil.copyfile(root.parent / "android/app/wdtt-go/protocol.go", target / "protocol.go")
     shutil.copyfile(fixture / "dtls_idle_test.go", target / "dtls_idle_test.go")
     helper_tests = fixture / "dtls_send_test.go"

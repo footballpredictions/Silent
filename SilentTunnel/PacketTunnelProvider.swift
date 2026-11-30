@@ -322,10 +322,6 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             switchPaymentExit(request.host, completionHandler: completionHandler)
             return
         }
-        if messageData == RegistrationTunnelRoute.request {
-            enableRegistrationInternet(completionHandler)
-            return
-        }
         if messageData == Data("policy-received".utf8) {
             completionHandler?(receivedPolicy.map { Data($0.utf8) })
             return
@@ -433,28 +429,6 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         free(address)
         guard applyRussianPolicy(config.russian) else { throw tunnelError("Не удалось применить маршруты выхода") }
         return config
-    }
-
-    private func enableRegistrationInternet(_ completionHandler: ((Data?) -> Void)?) {
-        guard reading, let active = activeConfig, let deadline = bootstrapDeadline, deadline > Date(),
-              let updated = RegistrationTunnelRoute.enable(on: active) else {
-            completionHandler?(nil)
-            return
-        }
-        if active.registrationRouting == true {
-            completionHandler?(try? JSONEncoder().encode(deadline))
-            return
-        }
-        setTunnelNetworkSettings(makeSettings(updated)) { [weak self] error in
-            guard let self, error == nil, self.reading, self.bootstrapDeadline == deadline else {
-                completionHandler?(nil)
-                return
-            }
-            self.activeConfig = updated
-            self.scheduleBootstrapExpiry(updated.bootstrapDuration, payment: false)
-            self.log("Маршрут для почты добавлен к временному VPN", level: .success)
-            completionHandler?(self.bootstrapDeadline.flatMap { try? JSONEncoder().encode($0) })
-        }
     }
 
     private func applyRussianPolicy(_ policy: RussianRoutingPolicy?) -> Bool {

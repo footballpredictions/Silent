@@ -450,21 +450,22 @@ final class MainViewModel: ObservableObject {
                 bootstrapFailed = true
                 return
             }
+            if bootstrapMailReady { return }
+            // includeAllNetworks belongs to the profile used to start the
+            // connection. Stop the API-only profile before launching Mail.
+            let previousDeadline = bootstrapDeadline
+            bootstrapDeadline = nil
             bootstrapStarting = true
-            let deadline = await vpn.enableRegistrationInternet()
-            if deadline == nil { await vpn.refresh() }
+            let stopped = await vpn.disconnect()
             bootstrapStarting = false
-            guard discardCount == vpn.sceneDiscardCount, !bootstrapExpired else { return }
-            if let deadline, vpn.state == .connected {
-                bootstrapDeadline = deadline
-                bootstrapMailReady = true
-                bootstrapFailed = false
+            guard discardCount == vpn.sceneDiscardCount, !bootstrapExpired,
+                  registrationEmail != nil else { return }
+            guard stopped else {
+                bootstrapDeadline = previousDeadline
+                bootstrapFailed = true
+                logConnection("Не удалось переключить временный VPN для почты", level: .error)
                 return
             }
-            bootstrapMailReady = false
-            bootstrapFailed = true
-            logConnection("Не удалось включить маршрут для почты", level: .error)
-            guard vpn.state == .disconnected else { return }
         }
         bootstrapActive = false
         bootstrapDeadline = nil

@@ -277,6 +277,7 @@ sv_ru_write_dns() {
 	while read -r d || [ -n "$d" ]; do
 		d="${d%"$cr"}"
 		case "$d" in ''|\#*) continue ;; esac
+		case "$d" in *.*) ;; *) continue ;; esac
 		uci add_list "dhcp.silent_ru.domain=$d" || return 1
 	done < "$SV_RU_LIST"
 	uci -q delete dhcp.silent_ru_vpn || true

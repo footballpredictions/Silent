@@ -83,7 +83,7 @@ def import_geosite(data: bytes) -> dict:
             'included_files': sorted(used)}
 
 
-def merge_russian_policy(current: dict, snapshot: dict, *, include_country_zones: bool = False) -> tuple[dict, dict]:
+def merge_russian_policy(current: dict, snapshot: dict) -> tuple[dict, dict]:
     original = build_policy(current['direct_domains'], current['vpn_domains'])
     direct, vpn = set(original['direct_domains']), original['vpn_domains']
     skipped = set()
@@ -95,9 +95,8 @@ def merge_russian_policy(current: dict, snapshot: dict, *, include_country_zones
     domains = normalize_domains(snapshot['domains'])
     for domain in sorted(domains, key=lambda value: (value.count('.'), len(value), value)):
         if domain in RUSSIAN_DOMAIN_ZONES:
-            if not include_country_zones:
-                continue
-        elif domain in SHARED_SUFFIXES:
+            continue
+        if domain in SHARED_SUFFIXES:
             skipped.add(domain)
             continue
         if not matches(domain, direct) and not matches(domain, vpn):

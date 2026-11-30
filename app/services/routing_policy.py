@@ -50,8 +50,12 @@ def normalize_domains(values: list[str]) -> list[str]:
     return sorted(result)
 
 
-def build_policy(direct_domains: list[str], vpn_domains: list[str]) -> dict:
-    payload = {"schema_version": 1, "direct_domains": normalize_domains(direct_domains),
+def build_policy(direct_domains: list[str], vpn_domains: list[str], *,
+                 allow_legacy_direct_zones: bool = False) -> dict:
+    direct = normalize_domains(direct_domains)
+    if not allow_legacy_direct_zones:
+        direct = [domain for domain in direct if domain not in RUSSIAN_DOMAIN_ZONES]
+    payload = {"schema_version": 1, "direct_domains": direct,
                "vpn_domains": normalize_domains(vpn_domains)}
     payload["revision"] = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     payload["refresh_seconds"] = 300

@@ -22,7 +22,6 @@ def main():
     parser.add_argument('--current', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--report', required=True, type=Path)
-    parser.add_argument('--include-country-zones', action='store_true')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-f]{40}', args.source_commit):
         parser.error('Expected a pinned source commit')
@@ -34,12 +33,12 @@ def main():
     current = json.loads(args.current.read_text(encoding='utf-8'))
     if current.get('schema_version') != 1 or current.get('profile'):
         parser.error('Expected the normal production routing policy')
-    normalized = build_policy(current['direct_domains'], current['vpn_domains'])
+    # Verify snapshots taken before whole-zone direct routing was removed.
+    normalized = build_policy(current['direct_domains'], current['vpn_domains'], allow_legacy_direct_zones=True)
     if normalized['revision'] != current.get('revision'):
         parser.error('Current policy revision does not match its content')
     data = args.archive.read_bytes()
-    candidate, report = merge_russian_policy(current, import_geosite(data),
-        include_country_zones=args.include_country_zones)
+    candidate, report = merge_russian_policy(current, import_geosite(data))
     report.update({'source': 'https://github.com/v2fly/domain-list-community',
         'source_commit': args.source_commit, 'source_license': 'MIT',
         'source_archive_sha256': hashlib.sha256(data).hexdigest(),

@@ -22,6 +22,13 @@ def archive(files):
 
 
 class RussianImportTests(unittest.TestCase):
+    def test_legacy_whole_zones_only_removed_from_direct_policy(self):
+        old = ['ru', 'su', 'РФ', 'moscow', 'yandex', 'bank.ru', 'assets.bank-cdn.net']
+        result = build_policy(old, ['private.bank.ru', 'tatar'])
+        self.assertEqual(result['direct_domains'], ['assets.bank-cdn.net', 'bank.ru'])
+        self.assertEqual(result['vpn_domains'], ['private.bank.ru', 'tatar'])
+        self.assertEqual(result, build_policy(['bank.ru', 'assets.bank-cdn.net'], result['vpn_domains']))
+
     def test_russian_country_zones_supported_but_arbitrary_tlds_rejected(self):
         self.assertEqual(normalize_domains(['МОСКВА', 'рус', 'moscow', 'tatar']),
                          ['moscow', 'tatar', 'xn--80adxhks', 'xn--p1acf'])
@@ -44,19 +51,17 @@ class RussianImportTests(unittest.TestCase):
         snapshot = import_geosite(archive({'category-ru':
             'full:one.shared.net\nregexp:.*\\.example\\.com$\nyandexcloud.net\nngenix.net\ngdz.ru\napi.gdz.ru\nservice.ru\n'}))
         policy, report = merge_russian_policy(build_policy(['ru'], ['gdz.ru']), snapshot)
-        self.assertEqual(policy['direct_domains'], ['ru'])
+        self.assertEqual(policy['direct_domains'], ['service.ru'])
         self.assertEqual(policy['vpn_domains'], ['gdz.ru'])
         self.assertEqual(report['exact_rules_not_promoted'], ['one.shared.net'])
         self.assertEqual(report['regex_rules_skipped'], 1)
         self.assertEqual(report['shared_suffixes_skipped'], ['ngenix.net','yandexcloud.net'])
 
-    def test_attributes_includes_and_country_zone_opt_in(self):
+    def test_attributes_includes_and_no_whole_country_zones(self):
         snapshot = import_geosite(archive({'category-ru':'include:company @ru\nmoscow\n',
                                           'company':'service.net @ru\nforeign.net @cn\n'}))
         policy, _ = merge_russian_policy(build_policy(['ru'], []), snapshot)
-        self.assertEqual(policy['direct_domains'], ['ru','service.net'])
-        expanded, _ = merge_russian_policy(policy, snapshot, include_country_zones=True)
-        self.assertIn('moscow', expanded['direct_domains'])
+        self.assertEqual(policy['direct_domains'], ['service.net'])
 
     def test_cycles_unknown_directives_and_missing_includes_fail_closed(self):
         for files in ({'category-ru':'include:missing'}, {'category-ru':'include:cycle','cycle':'include:category-ru'},

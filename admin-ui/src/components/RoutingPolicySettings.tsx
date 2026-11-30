@@ -50,11 +50,12 @@ export default function RoutingPolicySettings({ token }: { token: string }) {
 
   return <section className="rounded-xl border border-[#222] bg-[#111] p-5 space-y-4" aria-labelledby="routing-title">
     <h2 id="routing-title" className="text-sm font-medium text-white">Российские сервисы мимо VPN</h2>
-    <p className="text-sm text-[#aaa]">Домен или ссылка, по одному на строку. Поддомены включены. Роутеры получают изменения автоматически.</p>
+    <p className="text-sm text-[#aaa]">Домен или ссылка, по одному на строку. Правила включают поддомены. Без правила сайт открывается через VPN.</p>
     {loading ? <p className="text-sm text-[#aaa]" role="status">Загрузка списка…</p> : <>
       <label className="block text-sm text-[#ccc]" htmlFor="routing-direct">Мимо VPN</label>
+      <p className="text-sm text-[#aaa]" id="routing-direct-description">Указывайте конкретные сервисы, например yandex.ru. Доменные зоны вроде .ru и .рф пропускаются при сохранении.</p>
       <textarea id="routing-direct" value={direct} onChange={event => { setDirect(event.target.value); setSaved(false) }}
-        disabled={saving || !loaded} rows={9} spellCheck={false}
+        aria-describedby="routing-direct-description" disabled={saving || !loaded} rows={9} spellCheck={false}
         className="w-full rounded-lg border border-[#444] bg-[#181818] p-3 text-sm text-white focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:opacity-50" />
       <label className="block text-sm text-[#ccc]" htmlFor="routing-vpn">Всегда через VPN</label>
       <textarea id="routing-vpn" value={vpn} onChange={event => { setVpn(event.target.value); setSaved(false) }}

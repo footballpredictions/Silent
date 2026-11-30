@@ -212,7 +212,7 @@ while True:
 		}
 	}
 	policy := func(enabled bool) {
-		payload, _ := json.Marshal(policyConfig{Russian: russianConfig{Enabled: enabled, Direct: []string{"ru"}, VPN: []string{"protected.ru"}}, DNS: []string{"9.9.9.9"}})
+		payload, _ := json.Marshal(policyConfig{Russian: russianConfig{Enabled: enabled, Direct: []string{"shop.ru"}, VPN: []string{"protected.ru"}}, DNS: []string{"9.9.9.9"}})
 		run("python3", helper, "russian-policy", string(payload))
 	}
 	check(connect(lookup("shop.ru")), "VPN")
@@ -232,7 +232,7 @@ while True:
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, _ := json.Marshal(policyConfig{Excluded: []string{python}, Russian: russianConfig{Enabled: true, Direct: []string{"ru"}, VPN: []string{"protected.ru"}}, DNS: []string{"9.9.9.9"}})
+	payload, _ := json.Marshal(policyConfig{Excluded: []string{python}, Russian: russianConfig{Enabled: true, Direct: []string{"shop.ru"}, VPN: []string{"protected.ru"}}, DNS: []string{"9.9.9.9"}})
 	run("python3", helper, "russian-policy", string(payload))
 	check(connect("198.18.0.3"), "VPN")
 	response := run(python, "-c", "import socket; s=socket.create_connection(('198.18.0.3',18080),5); s.sendall(b'ping'); print(s.recv(4).decode().strip()); s.close()")

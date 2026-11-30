@@ -47,7 +47,7 @@ func TestRussianModeIsGlobalAndVPNOverrideWinsSharedIP(t *testing.T) {
 	}
 }
 func TestRussianToggleRetainsLearnedDNSWhileDisablingRouting(t *testing.T) {
-	c := russianConfig{Direct: []string{"ru"}}
+	c := russianConfig{Direct: []string{"shop.ru"}}
 	r := newRussianRouter(c)
 	ip := [4]byte{203, 0, 113, 3}
 	r.observe(ruFixture("shop.ru", true, ip))
@@ -66,7 +66,7 @@ func TestRussianToggleRetainsLearnedDNSWhileDisablingRouting(t *testing.T) {
 	}
 }
 func TestRussianDNSUsesWANAndLearnsBeforeReply(t *testing.T) {
-	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"ru"}, VPN: []string{"protected.ru"}})
+	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"shop.ru"}, VPN: []string{"protected.ru"}})
 	ip := [4]byte{203, 0, 113, 4}
 	r.exchange = func(_ context.Context, query []byte) ([]byte, error) { return ruFixture("shop.ru", true, ip)[28:], nil }
 	replies := make(chan []byte, 1)
@@ -96,15 +96,49 @@ func TestRussianDNSUsesWANAndLearnsBeforeReply(t *testing.T) {
 	}
 }
 
+func TestRussianModeIgnoresLegacyZoneBypass(t *testing.T) {
+	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"ru", "bank.ru"}, VPN: []string{"su"}})
+	unknownIP := [4]byte{203, 0, 113, 6}
+	r.exchange = func(_ context.Context, _ []byte) ([]byte, error) {
+		return ruFixture("unlisted.ru", true, unknownIP)[28:], nil
+	}
+	if r.handleDNS(context.Background(), ruFixture("unlisted.ru", false, unknownIP), func([]byte) error { return nil }) {
+		t.Fatal("legacy whole-zone policy intercepted unlisted DNS")
+	}
+	r.observe(ruFixture("unlisted.ru", true, unknownIP))
+	if r.direct(netip.AddrFrom4(unknownIP)) {
+		t.Fatal("unlisted .ru site bypassed VPN")
+	}
+	bankIP := [4]byte{203, 0, 113, 7}
+	r.observe(ruFixture("app.bank.ru", true, bankIP))
+	if !r.direct(netip.AddrFrom4(bankIP)) {
+		t.Fatal("explicit Russian service lost bypass")
+	}
+	r.observe(ruFixture("example.su", true, bankIP))
+	if r.direct(netip.AddrFrom4(bankIP)) {
+		t.Fatal("forced VPN rule lost priority")
+	}
+}
+
+func TestRussianTunnelDNSPreventsDirectOnSharedAddress(t *testing.T) {
+	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"bank.ru"}})
+	ip := [4]byte{203, 0, 113, 8}
+	r.observe(ruFixture("app.bank.ru", true, ip))
+	r.observeTunnel(ruFixture("api.unlisted.ru", true, ip))
+	if r.direct(netip.AddrFrom4(ip)) {
+		t.Fatal("a new connection to a shared VPN address bypassed the tunnel")
+	}
+}
+
 func TestRussianPolicyUpdateKeepsAnswersAndProtectsServiceNetwork(t *testing.T) {
-	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"ru"}})
+	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"protected.ru", "internal.ru"}})
 	ip := [4]byte{203, 0, 113, 5}
 	r.observe(ruFixture("protected.ru", true, ip))
-	r.update(russianConfig{Enabled: true, Direct: []string{"ru"}, VPN: []string{"protected.ru"}})
+	r.update(russianConfig{Enabled: true, Direct: []string{"protected.ru", "internal.ru"}, VPN: []string{"protected.ru"}})
 	if r.direct(netip.AddrFrom4(ip)) {
 		t.Fatal("Updated VPN override was ignored")
 	}
-	r.update(russianConfig{Enabled: true, Direct: []string{"ru"}})
+	r.update(russianConfig{Enabled: true, Direct: []string{"protected.ru", "internal.ru"}})
 	if !r.direct(netip.AddrFrom4(ip)) {
 		t.Fatal("Policy refresh lost a live DNS answer")
 	}
@@ -118,7 +152,7 @@ func TestRussianPolicyUpdateKeepsAnswersAndProtectsServiceNetwork(t *testing.T) 
 }
 
 func TestRussianIPv6AndHTTPSHintsFallBackToIPv4(t *testing.T) {
-	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"ru"}})
+	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"shop.ru"}})
 	r.exchange = func(context.Context, []byte) ([]byte, error) {
 		t.Error("Address hints went to a resolver")
 		return nil, nil

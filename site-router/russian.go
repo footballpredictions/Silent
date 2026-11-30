@@ -32,13 +32,18 @@ type russianRouter struct {
 	config     russianConfig
 	generation uint64
 	answers    map[netip.Addr]*russianAnswer
+	tunnelIPs  map[netip.Addr]time.Time
+	nextSweep  time.Time
 	slots      chan struct{}
 	dial       func(context.Context, string, string) (net.Conn, error)
 	exchange   func(context.Context, []byte) ([]byte, error)
 }
 
 func newRussianRouter(c russianConfig) *russianRouter {
-	r := &russianRouter{answers: make(map[netip.Addr]*russianAnswer), slots: make(chan struct{}, 32)}
+	r := &russianRouter{
+		answers: make(map[netip.Addr]*russianAnswer), tunnelIPs: make(map[netip.Addr]time.Time),
+		slots: make(chan struct{}, 32),
+	}
 	r.dial = (&net.Dialer{Timeout: 1500 * time.Millisecond}).DialContext
 	r.exchange = r.lookup
 	r.update(c)
@@ -54,10 +59,17 @@ func russianDomain(name string, rules []string) bool {
 	return false
 }
 func (r *russianRouter) update(c russianConfig) {
+	wholeZone := func(rule string) bool { return !strings.Contains(rule, ".") }
+	if slices.ContainsFunc(c.Direct, wholeZone) {
+		c.Direct = slices.DeleteFunc(slices.Clone(c.Direct), wholeZone)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.config.Enabled != c.Enabled || !slices.Equal(r.config.Direct, c.Direct) || !slices.Equal(r.config.VPN, c.VPN) {
 		r.generation++
+	}
+	if !c.Enabled {
+		clear(r.tunnelIPs)
 	}
 	r.config = c
 	now := time.Now()
@@ -117,7 +129,7 @@ func (r *russianRouter) direct(ip netip.Addr) bool {
 	}
 	a := r.answers[ip]
 	now := time.Now()
-	return a != nil && !now.Before(a.vpn) && now.Before(a.direct)
+	return a != nil && !now.Before(a.vpn) && !now.Before(r.tunnelIPs[ip]) && now.Before(a.direct)
 }
 
 // Only ordinary, complete IPv4 DNS datagrams are interpreted. Other traffic,
@@ -148,6 +160,14 @@ func russianDNS(packet []byte, response bool) (dnsmessage.Message, int, bool) {
 	return message, h, true
 }
 func (r *russianRouter) observe(packet []byte) {
+	r.observeDNS(packet, false)
+}
+
+func (r *russianRouter) observeTunnel(packet []byte) {
+	r.observeDNS(packet, true)
+}
+
+func (r *russianRouter) observeDNS(packet []byte, throughTunnel bool) {
 	if r == nil {
 		return
 	}
@@ -159,16 +179,36 @@ func (r *russianRouter) observe(packet []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	vpn := russianDomain(name, r.config.VPN)
-	if !vpn && !russianDomain(name, r.config.Direct) {
+	if throughTunnel && !r.config.Enabled || !throughTunnel && !vpn && !russianDomain(name, r.config.Direct) {
 		return
 	}
 	now := time.Now()
+	if throughTunnel && !now.Before(r.nextSweep) {
+		for ip, until := range r.tunnelIPs {
+			if !now.Before(until) {
+				delete(r.tunnelIPs, ip)
+			}
+		}
+		r.nextSweep = now.Add(time.Minute)
+	}
 	for _, answer := range message.Answers {
 		body, ok := answer.Body.(*dnsmessage.AResource)
 		if !ok || answer.Header.Class != dnsmessage.ClassINET {
 			continue
 		}
 		ip := netip.AddrFrom4(body.A)
+		until := now.Add(min(max(time.Duration(answer.Header.TTL)*time.Second, time.Second), 24*time.Hour))
+		if throughTunnel {
+			// A new connection to an address shared with a VPN destination
+			// must stay in the tunnel.
+			previous := r.tunnelIPs[ip]
+			if until.After(previous) && (!previous.IsZero() || len(r.tunnelIPs) < 8192) {
+				r.tunnelIPs[ip] = until
+			}
+			if !vpn {
+				continue
+			}
+		}
 		if r.answers[ip] == nil {
 			if len(r.answers) >= 8192 {
 				for old, a := range r.answers {
@@ -204,7 +244,6 @@ func (r *russianRouter) observe(packet []byte) {
 				delete(a.names, oldest)
 			}
 		}
-		until := now.Add(min(max(time.Duration(answer.Header.TTL)*time.Second, time.Second), 24*time.Hour))
 		a.names[name] = until
 		if vpn {
 			if until.After(a.vpn) {

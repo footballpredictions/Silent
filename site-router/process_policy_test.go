@@ -9,7 +9,7 @@ import (
 func TestRussianModeCombinesManualAppsAndDomainRules(t *testing.T) {
 	for _, dns := range [][]string{nil, {"1.1.1.1", "8.8.8.8"}} {
 		cfg := policyConfig{Whitelist: true, Excluded: []string{"game.exe"}, DNS: dns,
-			Targets: []string{"198.51.100.2/32"}, Russian: russianConfig{Enabled: true, Direct: []string{"ru"}}}
+			Targets: []string{"198.51.100.2/32"}, Russian: russianConfig{Enabled: true, Direct: []string{"shop.ru"}}}
 		p := newProcessPolicy(cfg)
 		ip := [4]byte{203, 0, 113, 7}
 		p.russian.observe(ruFixture("shop.ru", true, ip))

@@ -231,7 +231,7 @@ func TestIdleBrowserConnectionClosesOnModeChangeWhenSetTCPEntryFails(t *testing.
 }
 
 func TestRussianIdenticalPolicyDoesNotExpireActiveDirectTCP(t *testing.T) {
-	cfg := policyConfig{Russian: russianConfig{Enabled: true, Direct: []string{"ru"}}}
+	cfg := policyConfig{Russian: russianConfig{Enabled: true, Direct: []string{"shop.ru"}}}
 	adapter := &routedTun{routes: make(map[flow]cachedRoute), owner: func(flow) string { t.Fatal("Global mode requested process owner"); return "" }}
 	adapter.policy.Store(newProcessPolicy(cfg))
 	f := flow{6, "10.66.66.2:50000", "203.0.113.9:443"}

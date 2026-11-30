@@ -238,7 +238,7 @@ func (t *routedTun) Read(buffers [][]byte, sizes []int, offset int) (int, error)
 }
 func (t *routedTun) Write(buffers [][]byte, offset int) (int, error) {
 	for _, packet := range buffers {
-		t.policy.Load().russian.observe(packet[offset:])
+		t.policy.Load().russian.observeTunnel(packet[offset:])
 		t.dnsProxy.inbound(packet[offset:])
 	}
 	t.writeMu.Lock()

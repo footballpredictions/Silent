@@ -11,6 +11,22 @@ class PolicyRuntimeTests(unittest.TestCase):
         return runtime.RouterRuntimeTests.run_shell(
             self, 'touch "$SV_RUN/path.up"\n' + script, library)
 
+    def test_stale_cache_does_not_add_country_wide_direct_dns(self):
+        lines = self.run_shell(r'''
+SV_RU_LIST="$SV_RUN/direct"
+SV_RU_VPN_LIST="$SV_RUN/force-vpn"
+printf 'ru\r\nsu\r\nxn--p1ai\r\nshop.ru\r\n' > "$SV_RU_LIST"
+printf 'force.shop.ru\n' > "$SV_RU_VPN_LIST"
+sv_catalog_dns_selected() { return 1; }
+sv_catalog_dns_stop() { :; }
+uci() {
+  case "$2" in *".domain="*) echo "$2";; esac
+}
+sv_ru_write_dns || exit 1
+''', library='ru-direct.sh')
+        self.assertEqual(lines, ['dhcp.silent_ru.domain=shop.ru',
+                                 'dhcp.silent_ru_vpn.domain=force.shop.ru'])
+
     def test_reconnect_restores_cached_destinations_before_reporting_ready(self):
         # A reconnect reloads fw4; the browser still holds its DNS answers.
         lines = self.run_shell(r'''

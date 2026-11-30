@@ -6,7 +6,7 @@ DOMAINS = ROOT / "files" / "usr" / "lib" / "silent-vpn" / "ru-direct.domains"
 
 
 class RuDirectListTests(unittest.TestCase):
-    def test_gdz_requires_vpn_despite_ru_suffix(self):
+    def test_gdz_remains_explicitly_routed_via_vpn(self):
         exceptions = DOMAINS.with_name("ru-vpn.domains").read_text(encoding="utf-8").splitlines()
         self.assertIn("gdz-raketa.ru", exceptions)
 
@@ -19,12 +19,12 @@ class RuDirectListTests(unittest.TestCase):
         self.assertGreaterEqual(len(rows), 20)
         for must in ("yandex.ru", "vk.com", "gosuslugi.ru", "sberbank.ru", "ozon.ru",
                      "ozone.ru", "wbbasket.ru", "wb.ru", "wbstatic.net", "wbcontent.net",
-                     "max.ru", "oneme.ru", "mycdn.me", "okcdn.ru", "yastatic.net",
-                     "ru", "su", "xn--p1ai"):
+                     "max.ru", "oneme.ru", "mycdn.me", "okcdn.ru", "yastatic.net"):
             self.assertIn(must, rows)
         for row in rows:
             self.assertFalse(row.startswith("www."))
             self.assertNotIn(" ", row)
+            self.assertIn(".", row)
 
 
 if __name__ == "__main__":

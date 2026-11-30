@@ -19,12 +19,10 @@ class SilentGoBackendVpnService : GoBackend.VpnService() {
         /** Дыры 0.0.0.0/0 (IP/CIDR) — задаёт WireGuardHelper перед establish(). */
         @Volatile var vpnExcludeRouteCidrs: List<String> = emptyList()
 
-        /** Bootstrap: blocking TUN file descriptor. */
-        @Volatile var blockUnderlyingNetwork: Boolean = false
-        @Volatile var ipv4OnlyCheckout: Boolean = false
+        @Volatile var ipv4OnlyBootstrap: Boolean = false
     }
 
-    override fun getBuilder(): Builder = SiteBypassVpnBuilder(ipv4OnlyCheckout)
+    override fun getBuilder(): Builder = SiteBypassVpnBuilder(ipv4OnlyBootstrap)
 
     override fun onRevoke() {
         DebugLog.w("GoBackendVpn", "VPN revoked by system (another VPN connected)")
@@ -37,16 +35,16 @@ class SilentGoBackendVpnService : GoBackend.VpnService() {
         )
     }
 
-    private inner class SiteBypassVpnBuilder(private val checkout: Boolean) : Builder() {
+    private inner class SiteBypassVpnBuilder(private val ipv4OnlyBootstrap: Boolean) : Builder() {
         override fun allowFamily(family: Int): Builder {
             // TURN route exclusions make GoBackend call allowFamily(AF_INET6).
             // This tunnel carries IPv4 only, so leave IPv6 blocked by Android.
-            if (checkout && family == OsConstants.AF_INET6) return this
+            if (ipv4OnlyBootstrap && family == OsConstants.AF_INET6) return this
             return super.allowFamily(family)
         }
 
         override fun establish(): ParcelFileDescriptor? {
-            if (blockUnderlyingNetwork) {
+            if (ipv4OnlyBootstrap) {
                 setBlocking(true)
                 DebugLog.i("GoBackendVpn", "blocking TUN file descriptor")
             }

@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"golang.org/x/net/dns/dnsmessage"
 	"net"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // Same contract on Android, Windows and the iOS packet engine. Manual app/site
@@ -33,6 +34,8 @@ type russianRouter struct {
 	config     russianConfig
 	generation uint64
 	answers    map[netip.Addr]*russianAnswer
+	tunnelIPs  map[netip.Addr]time.Time
+	nextSweep  time.Time
 	resolvers  []string
 	slots      chan struct{}
 	dial       func(context.Context, string, string) (net.Conn, error)
@@ -40,7 +43,11 @@ type russianRouter struct {
 }
 
 func newRussianRouter(c russianConfig) *russianRouter {
-	r := &russianRouter{answers: make(map[netip.Addr]*russianAnswer), slots: make(chan struct{}, 32)}
+	r := &russianRouter{
+		answers:   make(map[netip.Addr]*russianAnswer),
+		tunnelIPs: make(map[netip.Addr]time.Time),
+		slots:     make(chan struct{}, 32),
+	}
 	r.dial = (&net.Dialer{Timeout: 1500 * time.Millisecond}).DialContext
 	r.exchange = r.lookup
 	r.updateDNS(nil)
@@ -83,15 +90,26 @@ func russianDomain(name string, rules []string) bool {
 	}
 	return false
 }
+
+func wholeZone(rule string) bool { return !strings.Contains(rule, ".") }
+
 func (c russianConfig) matchesDirect(name string) bool {
 	name = strings.TrimSuffix(strings.ToLower(name), ".")
 	return slices.Contains(c.DirectExact, name) || russianDomain(name, c.Direct)
 }
 func (r *russianRouter) update(c russianConfig) {
+	// A stale or bundled policy may still contain country-wide DIRECT rules.
+	// Keep explicit service domains and leave unlisted sites in the tunnel.
+	if slices.ContainsFunc(c.Direct, wholeZone) {
+		c.Direct = slices.DeleteFunc(slices.Clone(c.Direct), wholeZone)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.config.Enabled != c.Enabled || !slices.Equal(r.config.Direct, c.Direct) || !slices.Equal(r.config.DirectExact, c.DirectExact) || !slices.Equal(r.config.VPN, c.VPN) {
 		r.generation++
+	}
+	if !c.Enabled {
+		clear(r.tunnelIPs)
 	}
 	r.config = c
 	now := time.Now()
@@ -151,7 +169,7 @@ func (r *russianRouter) direct(ip netip.Addr) bool {
 	}
 	a := r.answers[ip]
 	now := time.Now()
-	return a != nil && !now.Before(a.vpn) && now.Before(a.direct)
+	return a != nil && !now.Before(a.vpn) && !now.Before(r.tunnelIPs[ip]) && now.Before(a.direct)
 }
 
 // Only ordinary, complete IPv4 DNS datagrams are interpreted. Other traffic,
@@ -181,7 +199,7 @@ func russianDNS(packet []byte, response bool) (dnsmessage.Message, int, bool) {
 	}
 	return message, h, true
 }
-func (r *russianRouter) observe(packet []byte) {
+func (r *russianRouter) observe(packet []byte, throughTunnel bool) {
 	if r == nil {
 		return
 	}
@@ -193,16 +211,36 @@ func (r *russianRouter) observe(packet []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	vpn := russianDomain(name, r.config.VPN)
-	if !vpn && !r.config.matchesDirect(name) {
+	if throughTunnel && !r.config.Enabled || !throughTunnel && !vpn && !r.config.matchesDirect(name) {
 		return
 	}
 	now := time.Now()
+	if throughTunnel && !now.Before(r.nextSweep) {
+		for ip, until := range r.tunnelIPs {
+			if !now.Before(until) {
+				delete(r.tunnelIPs, ip)
+			}
+		}
+		r.nextSweep = now.Add(time.Minute)
+	}
 	for _, answer := range message.Answers {
 		body, ok := answer.Body.(*dnsmessage.AResource)
 		if !ok || answer.Header.Class != dnsmessage.ClassINET {
 			continue
 		}
 		ip := netip.AddrFrom4(body.A)
+		until := now.Add(min(max(time.Duration(answer.Header.TTL)*time.Second, time.Second), 24*time.Hour))
+		if throughTunnel {
+			// New connections to a shared address must stay in WireGuard.
+			// Retain only its expiry and never learn a DIRECT route here.
+			previous := r.tunnelIPs[ip]
+			if until.After(previous) && (!previous.IsZero() || len(r.tunnelIPs) < 8192) {
+				r.tunnelIPs[ip] = until
+			}
+			if !vpn {
+				continue
+			}
+		}
 		if r.answers[ip] == nil {
 			if len(r.answers) >= 8192 {
 				for old, a := range r.answers {
@@ -238,7 +276,6 @@ func (r *russianRouter) observe(packet []byte) {
 				delete(a.names, oldest)
 			}
 		}
-		until := now.Add(min(max(time.Duration(answer.Header.TTL)*time.Second, time.Second), 24*time.Hour))
 		a.names[name] = until
 		if vpn {
 			if until.After(a.vpn) {
@@ -306,7 +343,7 @@ func russianReply(query []byte, h int, payload []byte) []byte {
 	binary.BigEndian.PutUint16(out[10:12], ^uint16(sum))
 	return out
 }
-func (r *russianRouter) handleDNS(ctx context.Context, packet []byte, write func([]byte) error) bool {
+func (r *russianRouter) handleDNS(ctx context.Context, packet []byte, write func([]byte) error, tunnel chan<- []byte) bool {
 	if r == nil {
 		return false
 	}
@@ -317,6 +354,7 @@ func (r *russianRouter) handleDNS(ctx context.Context, packet []byte, write func
 	name := message.Questions[0].Name.String()
 	r.mu.RLock()
 	direct := r.config.Enabled && r.config.matchesDirect(name) && !russianDomain(name, r.config.VPN)
+	generation := r.generation
 	r.mu.RUnlock()
 	if !direct {
 		return false
@@ -337,6 +375,10 @@ func (r *russianRouter) handleDNS(ctx context.Context, packet []byte, write func
 	select {
 	case r.slots <- struct{}{}:
 	default:
+		if tunnel != nil {
+			// The reader can forward the original question immediately.
+			return false
+		}
 		message.Response = true
 		message.RCode = dnsmessage.RCodeServerFailure
 		answer, _ := message.Pack()
@@ -347,13 +389,31 @@ func (r *russianRouter) handleDNS(ctx context.Context, packet []byte, write func
 	networkContext := ctx
 	go func() {
 		defer func() { <-r.slots }()
-		ctx, cancel := context.WithTimeout(networkContext, 12*time.Second)
+		ctx, cancel := context.WithTimeout(networkContext, 3*time.Second)
 		defer cancel()
 		query, _ := message.Pack()
 		answer, err := r.exchange(ctx, query)
 		var parsed dnsmessage.Message
-		if err != nil || parsed.Unpack(answer) != nil || !parsed.Response || parsed.ID != message.ID ||
-			len(parsed.Questions) != 1 || parsed.Questions[0] != message.Questions[0] {
+		if networkContext.Err() != nil {
+			return
+		}
+		valid := err == nil && parsed.Unpack(answer) == nil && parsed.Response && parsed.ID == message.ID &&
+			len(parsed.Questions) == 1 && parsed.Questions[0] == message.Questions[0]
+		usable := valid && !parsed.Truncated && parsed.RCode == dnsmessage.RCodeSuccess
+		if usable && message.Questions[0].Type == dnsmessage.TypeA {
+			usable = slices.ContainsFunc(parsed.Answers, func(answer dnsmessage.Resource) bool {
+				_, ok := answer.Body.(*dnsmessage.AResource)
+				return ok && answer.Header.Class == dnsmessage.ClassINET
+			})
+		}
+		if !usable || generation != r.epoch() {
+			select {
+			case tunnel <- packet:
+				return
+			default:
+			}
+		}
+		if !valid {
 			message.Response = true
 			message.RCode = dnsmessage.RCodeServerFailure
 			answer, _ = message.Pack()
@@ -364,7 +424,7 @@ func (r *russianRouter) handleDNS(ctx context.Context, packet []byte, write func
 		if networkContext.Err() != nil {
 			return
 		}
-		r.observe(reply) // Install the route before the first application TCP/UDP packet.
+		r.observe(reply, false) // Install the route before the first application TCP/UDP packet.
 		_ = write(reply)
 	}()
 	return true

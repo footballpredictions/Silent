@@ -164,13 +164,21 @@ func RunSession(
 	sessionWg.Add(1)
 	go func() {
 		defer sessionWg.Done()
-		t := time.NewTicker(10 * time.Second)
+		// DTLS keepalive and application data also refresh the UDP NAT
+		// mapping. Keep periodic STUN, but align it with DTLS on the
+		// normal path. The opt-in quality sampler retains its cadence.
+		bindingInterval := 30 * time.Second
+		if quality != nil {
+			bindingInterval = 10 * time.Second
+		}
+		t := newRelayMaintenanceTicker(bindingInterval, sessionID)
 		defer t.Stop()
 		for {
 			select {
 			case <-sessCtx.Done():
 				return
 			case <-t.C:
+				t.advance()
 				if quality == nil {
 					tc.SendBindingRequest()
 				} else {
@@ -356,10 +364,10 @@ func RunSession(
 	// DTLS Keepalive + periodic GETCONF (LTE: HTTP overlay cannot revoke access)
 	go func() {
 		defer proxyWg.Done()
-		t := time.NewTicker(keepaliveInterval)
+		t := newRelayMaintenanceTicker(keepaliveInterval, sessionID)
 		defer t.Stop()
 		ping := []byte{keepaliveByte}
-		access := time.NewTicker(accessCheckInterval)
+		access := newRelayMaintenanceTicker(accessCheckInterval, sessionID)
 		defer access.Stop()
 		if !getConfig || deviceID == "" {
 			access.Stop()
@@ -369,6 +377,7 @@ func RunSession(
 			case <-sessCtx.Done():
 				return
 			case <-t.C:
+				t.advance()
 				_ = dtlsConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 				if _, err := dtlsConn.Write(ping); err != nil {
 					return
@@ -377,6 +386,7 @@ func RunSession(
 				if !getConfig || deviceID == "" {
 					continue
 				}
+				access.advance()
 				log.Printf("[ВОРКЕР #%d] GETCONF access-check", sessionID)
 				_ = dtlsConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 				if _, err := dtlsConn.Write(getconfPayload(localPort, deviceID, password)); err != nil {

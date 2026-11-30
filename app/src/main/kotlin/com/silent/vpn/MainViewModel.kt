@@ -3613,11 +3613,10 @@ class MainViewModel @Inject constructor(
                         } else {
                             _regEmail.value = email
                             _regDone.value = true
-                            refreshBootstrapCountdownNow()
+                            startBootstrapSessionTimeout(appContext, forceNewDeadline = true)
                         }
                     }
                 }
-                // Таймер не перезапускаем — те же 2 мин с шага 1, потом VPN отключится.
             } catch (e: Exception) {
                 _authError.value = e.message ?: "Ошибка регистрации"
                 restartBootstrapTimerIfNeeded()

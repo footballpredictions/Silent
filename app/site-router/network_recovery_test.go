@@ -35,7 +35,11 @@ func TestNetworkRecoveryWorker(t *testing.T) {
 	if path == "" {
 		t.Skip("subprocess fixture")
 	}
-	if err := run(path); err != nil {
+	dnsEndpoint := os.Getenv("SILENT_RECOVERY_TEST_DNS")
+	dialer := &net.Dialer{}
+	if err := run(path, func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, network, dnsEndpoint)
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -57,6 +61,33 @@ func TestPhysicalHandoverClosesStaleDirectWithoutReplacingVPN(t *testing.T) {
 	if physical == nil {
 		t.Fatal("physical IPv4 required")
 	}
+	physicalDNS, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer physicalDNS.Close()
+	go func() {
+		buffer := make([]byte, 512)
+		for {
+			n, address, err := physicalDNS.ReadFromUDP(buffer)
+			if err != nil {
+				return
+			}
+			var question dnsmessage.Message
+			if question.Unpack(buffer[:n]) != nil || len(question.Questions) != 1 {
+				continue
+			}
+			name := strings.TrimSuffix(question.Questions[0].Name.String(), ".")
+			response := ruFixture(name, true, [4]byte(physical))[28:]
+			if name == "fallback.probe.ru" {
+				question.Response = true
+				question.RCode = dnsmessage.RCodeNameError
+				response, _ = question.Pack()
+			}
+			copy(response[:2], buffer[:2])
+			_, _ = physicalDNS.WriteToUDP(response, address)
+		}
+	}()
 	listener, err := net.Listen("tcp4", "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +171,7 @@ func TestPhysicalHandoverClosesStaleDirectWithoutReplacingVPN(t *testing.T) {
 				continue
 			}
 			name := strings.TrimSuffix(question.Questions[0].Name.String(), ".")
-			answer := ruFixture(name, true, [4]byte(physical))[28:]
+			answer := ruFixture(name, true, [4]byte{203, 0, 113, 11})[28:]
 			copy(answer[:2], buffer[:min(n, 2)])
 			dns.WriteTo(answer, address)
 		}
@@ -182,7 +213,7 @@ func TestPhysicalHandoverClosesStaleDirectWithoutReplacingVPN(t *testing.T) {
 	}
 	defer control.Close()
 	control.SetDeadline(time.Now().Add(5 * time.Second))
-	cfg := configuration{Socket: name, MTU: 1200, Russian: russianConfig{Direct: []string{"ru"}}, Wireguard: fmt.Sprintf("private_key=%s\npublic_key=%s\nendpoint=127.0.0.1:%s\nallowed_ip=0.0.0.0/0\n", hex.EncodeToString(a), hex.EncodeToString(pubB), port)}
+	cfg := configuration{Socket: name, MTU: 1200, PhysicalDNS: []string{physical.String()}, Wireguard: fmt.Sprintf("private_key=%s\npublic_key=%s\nendpoint=127.0.0.1:%s\nallowed_ip=0.0.0.0/0\n", hex.EncodeToString(a), hex.EncodeToString(pubB), port)}
 	raw, _ := json.Marshal(cfg)
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, raw, 0600); err != nil {
@@ -190,7 +221,7 @@ func TestPhysicalHandoverClosesStaleDirectWithoutReplacingVPN(t *testing.T) {
 	}
 	executable, _ := os.Executable()
 	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestNetworkRecoveryWorker$")
-	cmd.Env = append(os.Environ(), "SILENT_RECOVERY_TEST_CONFIG="+path)
+	cmd.Env = append(os.Environ(), "SILENT_RECOVERY_TEST_CONFIG="+path, "SILENT_RECOVERY_TEST_DNS="+physicalDNS.LocalAddr().String())
 	stdin, _ := cmd.StdinPipe()
 	stdout, _ := cmd.StdoutPipe()
 	var stderr bytes.Buffer
@@ -243,9 +274,11 @@ func TestPhysicalHandoverClosesStaleDirectWithoutReplacingVPN(t *testing.T) {
 			t.Fatalf("encrypted WG DNS unavailable: %v", e)
 		}
 	}
-	query("probe.ru") // Confirm the encrypted VPN path before resetting physical sockets.
-	io.WriteString(stdin, "{\"revision\":1,\"russian\":{\"enabled\":true,\"direct_domains\":[\"ru\"]}}\n")
+	query("foreign.test") // Confirm the encrypted VPN path before resetting physical sockets.
+	io.WriteString(stdin, "{\"revision\":1,\"russian\":{\"enabled\":true,\"direct_domains\":[\"probe.ru\"]}}\n")
 	wait("POLICY_READY:1")
+	query("probe.ru")          // Learn the local address from the physical DNS reply.
+	query("fallback.probe.ru") // Its physical NXDOMAIN must fall back to the encrypted DNS path.
 	address := &net.TCPAddr{IP: physical, Port: listener.Addr().(*net.TCPAddr).Port}
 	dial := func() net.Conn {
 		t.Helper()

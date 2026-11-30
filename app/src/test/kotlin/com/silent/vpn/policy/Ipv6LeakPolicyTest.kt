@@ -22,21 +22,21 @@ class Ipv6LeakPolicyTest {
     @Test
     fun bootstrapBlocksUnderlaySoGmailCannotLeakIpv6() {
         assertTrue(
-            Ipv6LeakPolicy.shouldBlockUnderlyingNetwork(
+            Ipv6LeakPolicy.useIpv4OnlyBootstrap(
                 isBootstrap = true,
                 apiOverlayMode = false,
                 includeAppOverlay = false,
             ),
         )
         assertFalse(
-            Ipv6LeakPolicy.shouldBlockUnderlyingNetwork(
+            Ipv6LeakPolicy.useIpv4OnlyBootstrap(
                 isBootstrap = true,
                 apiOverlayMode = true,
                 includeAppOverlay = false,
             ),
         )
         assertFalse(
-            Ipv6LeakPolicy.shouldBlockUnderlyingNetwork(
+            Ipv6LeakPolicy.useIpv4OnlyBootstrap(
                 isBootstrap = false,
                 apiOverlayMode = false,
                 includeAppOverlay = false,

@@ -105,8 +105,7 @@ class WireGuardHelper(context: Context) {
             lastAppliedSemanticKey = null
             lastExcludeRouteKey = null
             SilentGoBackendVpnService.vpnExcludeRouteCidrs = emptyList()
-            SilentGoBackendVpnService.blockUnderlyingNetwork = false
-            SilentGoBackendVpnService.ipv4OnlyCheckout = false
+            SilentGoBackendVpnService.ipv4OnlyBootstrap = false
         }
     }
 
@@ -157,15 +156,12 @@ class WireGuardHelper(context: Context) {
                     emptyList()
                 }
             SilentGoBackendVpnService.vpnExcludeRouteCidrs = excludeRouteCidrs
-            SilentGoBackendVpnService.blockUnderlyingNetwork =
-                Ipv6LeakPolicy.shouldBlockUnderlyingNetwork(
-                    isBootstrap = isBootstrap,
-                    apiOverlayMode = apiOverlayMode,
-                    includeAppOverlay = includeAppOverlay,
-                )
-            val ipv4OnlyCheckout = SilentGoBackendVpnService.blockUnderlyingNetwork &&
-                excludeIPs.isNotEmpty() && WdttTunnelManager.lastParams()?.payment == true
-            SilentGoBackendVpnService.ipv4OnlyCheckout = ipv4OnlyCheckout
+            val ipv4OnlyBootstrap = Ipv6LeakPolicy.useIpv4OnlyBootstrap(
+                isBootstrap = isBootstrap,
+                apiOverlayMode = apiOverlayMode,
+                includeAppOverlay = includeAppOverlay,
+            )
+            SilentGoBackendVpnService.ipv4OnlyBootstrap = ipv4OnlyBootstrap
             val excludeRouteKey = excludeRouteCidrs.sorted().joinToString(",")
             val excludeRouteChanged = excludeRouteKey != lastExcludeRouteKey
 
@@ -272,8 +268,8 @@ class WireGuardHelper(context: Context) {
             }
 
             val semanticKey =
-                wgSemanticKey(configToApply) + "|ex=$excludeKey|apps=$appPolicyKey|ov=$apiOverlayMode|appin=$includeAppOverlay|blk=${SilentGoBackendVpnService.blockUnderlyingNetwork}" +
-                    "|routes=$excludeRouteKey|browser=$browserSites|sites=$siteWhitelist:${siteTargets.sorted().joinToString(",")}|domains=${siteDomains.sorted().joinToString(",")}|ru=$ruDirect:${russian.getString("revision")}|mtu=$profileMtu|checkout4=$ipv4OnlyCheckout"
+                wgSemanticKey(configToApply) + "|ex=$excludeKey|apps=$appPolicyKey|ov=$apiOverlayMode|appin=$includeAppOverlay|bootstrap4=$ipv4OnlyBootstrap" +
+                    "|routes=$excludeRouteKey|browser=$browserSites|sites=$siteWhitelist:${siteTargets.sorted().joinToString(",")}|domains=${siteDomains.sorted().joinToString(",")}|ru=$ruDirect:${russian.getString("revision")}|mtu=$profileMtu"
 
             if (sharedTunnel != null && semanticKey.isNotBlank() && semanticKey == lastAppliedSemanticKey) {
 
@@ -289,7 +285,7 @@ class WireGuardHelper(context: Context) {
             val ifaceBuilder = Interface.Builder()
 
                 .parseAddresses(parsed.`interface`.addresses
-                    .filter { !ipv4OnlyCheckout || it.address.address.size == 4 }
+                    .filter { !ipv4OnlyBootstrap || it.address.address.size == 4 }
                     .joinToString(", ") { it.toString() })
 
             // Bootstrap идёт через отдельную соту и не наследует игровой MTU main-слота.
@@ -354,7 +350,8 @@ class WireGuardHelper(context: Context) {
 
             }
 
-            val allowedIps = parsed.peers.firstOrNull()?.allowedIps?.takeIf { it.isNotEmpty() }
+            val allowedIps = peer.allowedIps.filter { !ipv4OnlyBootstrap || it.address.address.size == 4 }
+                .takeIf { it.isNotEmpty() }
                 ?.joinToString(", ") { it.toString() }
                 ?: "0.0.0.0/0"
 
@@ -364,7 +361,7 @@ class WireGuardHelper(context: Context) {
 
 
 
-            val dnsServers = parsed.`interface`.dnsServers.filter { !ipv4OnlyCheckout || it.address.size == 4 }
+            val dnsServers = parsed.`interface`.dnsServers.filter { !ipv4OnlyBootstrap || it.address.size == 4 }
             ifaceBuilder.parseDnsServers(
                 dnsServers.joinToString(", ") { it.hostAddress ?: "" }.ifBlank { DnsPreset.FALLBACK.servers },
             )
@@ -619,8 +616,7 @@ class WireGuardHelper(context: Context) {
                 lastAppliedSemanticKey = null
                 lastExcludeRouteKey = null
                 SilentGoBackendVpnService.vpnExcludeRouteCidrs = emptyList()
-                SilentGoBackendVpnService.blockUnderlyingNetwork = false
-                SilentGoBackendVpnService.ipv4OnlyCheckout = false
+                SilentGoBackendVpnService.ipv4OnlyBootstrap = false
 
             }
 

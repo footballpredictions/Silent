@@ -39,8 +39,8 @@ func TestWireGuardDNSReplyUpdatesBrowserPolicyBeforeDelivery(t *testing.T) {
 }
 
 func TestRussianModeRoutesAllAppsWithoutOwnerLookup(t *testing.T) {
-	russian := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"ru"}})
-	russian.observe(ruFixture("shop.ru", true, [4]byte{203, 0, 113, 9}))
+	russian := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"shop.ru"}})
+	russian.observe(ruFixture("shop.ru", true, [4]byte{203, 0, 113, 9}), false)
 	adapter := &routedTun{russian: russian, policy: newPolicy(true, nil, []int{10001}), routes: make(map[flow]cachedRoute)}
 	// No control socket: a UID lookup here would panic. The mode is global.
 	packet := make([]byte, 40)
@@ -55,10 +55,10 @@ func TestRussianModeRoutesAllAppsWithoutOwnerLookup(t *testing.T) {
 }
 
 func TestRussianActiveFlowSurvivesDNSExpiryButHonorsRemovedRule(t *testing.T) {
-	cfg := russianConfig{Enabled: true, Direct: []string{"ru"}}
+	cfg := russianConfig{Enabled: true, Direct: []string{"shop.ru"}}
 	r := newRussianRouter(cfg)
 	ip := [4]byte{203, 0, 113, 9}
-	r.observe(ruFixture("shop.ru", true, ip))
+	r.observe(ruFixture("shop.ru", true, ip), false)
 	adapter := &routedTun{russian: r, policy: newPolicy(false, nil, nil), routes: make(map[flow]cachedRoute)}
 	f := flow{6, "10.66.66.2:50000", "203.0.113.9:443"}
 	packet := make([]byte, 40)

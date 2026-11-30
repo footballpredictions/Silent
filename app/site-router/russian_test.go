@@ -21,7 +21,7 @@ func TestCatalogExactRulesDoNotIncludeSubdomains(t *testing.T) {
 	}
 	router := newRussianRouter(config)
 	ip := netip.MustParseAddr("203.0.113.9")
-	router.observe(ruFixture("exact.ru", true, ip.As4()))
+	router.observe(ruFixture("exact.ru", true, ip.As4()), false)
 	if !router.direct(ip) {
 		t.Fatal("exact host was not learned as DIRECT")
 	}
@@ -31,17 +31,52 @@ func TestCatalogExactRulesDoNotIncludeSubdomains(t *testing.T) {
 	if router.epoch() == epoch || router.direct(ip) {
 		t.Fatal("exact rule update did not invalidate learned route")
 	}
-	router.observe(ruFixture("sub.exact.ru", true, ip.As4()))
+	router.observe(ruFixture("sub.exact.ru", true, ip.As4()), false)
 	if router.direct(ip) {
 		t.Fatal("exact rule leaked into a subdomain")
 	}
-	router.observe(ruFixture("sub.suffix.ru", true, ip.As4()))
-	router.observe(ruFixture("blocked.suffix.ru", true, ip.As4()))
+	router.observe(ruFixture("sub.suffix.ru", true, ip.As4()), false)
+	router.observe(ruFixture("blocked.suffix.ru", true, ip.As4()), true)
 	if router.direct(ip) || !router.mustVPN(ip) {
 		t.Fatal("VPN override lost priority on a shared IP")
 	}
-	if router.handleDNS(context.Background(), ruFixture("blocked.suffix.ru", false, [4]byte{}), func([]byte) error { return nil }) {
+	if router.handleDNS(context.Background(), ruFixture("blocked.suffix.ru", false, [4]byte{}), func([]byte) error { return nil }, nil) {
 		t.Fatal("VPN override query escaped to physical DNS")
+	}
+}
+
+func TestRussianCachedTopLevelRulesDoNotBypassUnlistedSites(t *testing.T) {
+	r := newRussianRouter(russianConfig{
+		Enabled: true,
+		Direct:  []string{"ru", "su", "xn--p1ai", "moscow", "shop.ru"},
+		VPN:     []string{"protected.shop.ru"},
+	})
+	ip := [4]byte{203, 0, 113, 11}
+	for _, name := range []string{"article.ru", "account.su", "app.xn--p1ai", "portal.moscow", "protected.shop.ru"} {
+		if r.handleDNS(context.Background(), ruFixture(name, false, ip), func([]byte) error { return nil }, nil) {
+			t.Errorf("unlisted query %s escaped to physical DNS", name)
+		}
+		r.observe(ruFixture(name, true, ip), false)
+		if r.direct(netip.AddrFrom4(ip)) {
+			t.Errorf("unlisted address of %s bypassed WireGuard", name)
+		}
+	}
+}
+
+func TestRussianSharedAddressWithUnlistedDomainUsesVPN(t *testing.T) {
+	for _, knownFirst := range []bool{true, false} {
+		r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"shop.ru"}})
+		ip := [4]byte{203, 0, 113, 11}
+		if knownFirst {
+			r.observe(ruFixture("shop.ru", true, ip), false)
+			r.observe(ruFixture("checkout-provider.com", true, ip), true)
+		} else {
+			r.observe(ruFixture("checkout-provider.com", true, ip), true)
+			r.observe(ruFixture("shop.ru", true, ip), false)
+		}
+		if r.direct(netip.AddrFrom4(ip)) {
+			t.Errorf("unlisted checkout inherited the DIRECT route for its CDN address, known first: %v", knownFirst)
+		}
 	}
 }
 
@@ -73,7 +108,7 @@ func TestRussianDNSTimeoutReturnsFailureInsteadOfSilence(t *testing.T) {
 	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"flashscore.com"}})
 	r.exchange = func(ctx context.Context, _ []byte) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() }
 	replies := make(chan []byte, 1)
-	r.handleDNS(context.Background(), ruFixture("flashscore.com", false, [4]byte{}), func(p []byte) error { replies <- p; return nil })
+	r.handleDNS(context.Background(), ruFixture("flashscore.com", false, [4]byte{}), func(p []byte) error { replies <- p; return nil }, nil)
 	select {
 	case reply := <-replies:
 		answer, _, ok := russianDNS(reply, true)
@@ -92,7 +127,7 @@ func TestRussianDNSBusyQueueReturnsFailureInsteadOfSilence(t *testing.T) {
 	r.exchange = func(ctx context.Context, _ []byte) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() }
 	replies := make(chan []byte, 1)
 	for i := 0; i < 33; i++ {
-		r.handleDNS(ctx, ruFixture("flashscore.com", false, [4]byte{}), func(p []byte) error { replies <- p; return nil })
+		r.handleDNS(ctx, ruFixture("flashscore.com", false, [4]byte{}), func(p []byte) error { replies <- p; return nil }, nil)
 	}
 	select {
 	case reply := <-replies:
@@ -108,7 +143,7 @@ func TestRussianDNSBusyQueueReturnsFailureInsteadOfSilence(t *testing.T) {
 func TestRussianDNSReadStopsWithLostPhysicalNetwork(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"ru"}})
+	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"shop.ru"}})
 	started := make(chan struct{}, 1)
 	r.dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
 		if err := ctx.Err(); err != nil {
@@ -158,7 +193,7 @@ func TestRussianDNSAcceptsDelayedMobileReply(t *testing.T) {
 		return client, nil
 	}
 	replies := make(chan []byte, 1)
-	r.handleDNS(context.Background(), ruFixture("flashscore.com", false, ip), func(p []byte) error { replies <- p; return nil })
+	r.handleDNS(context.Background(), ruFixture("flashscore.com", false, ip), func(p []byte) error { replies <- p; return nil }, nil)
 	select {
 	case reply := <-replies:
 		answer, _, ok := russianDNS(reply, true)
@@ -193,25 +228,25 @@ func ruFixture(name string, response bool, ip [4]byte) []byte {
 	return packet
 }
 func TestRussianModeIsGlobalAndVPNOverrideWinsSharedIP(t *testing.T) {
-	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"ru", "vk.com"}, VPN: []string{"protected.ru"}})
+	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"vk.com"}, VPN: []string{"protected.ru"}})
 	ip := [4]byte{203, 0, 113, 2}
-	r.observe(ruFixture("video.vk.com", true, ip))
+	r.observe(ruFixture("video.vk.com", true, ip), false)
 	if !r.direct(netip.AddrFrom4(ip)) {
 		t.Fatal("Russian application destination did not bypass VPN")
 	}
 	if r.direct(netip.MustParseAddr("198.51.100.1")) {
 		t.Fatal("Unknown destination left VPN")
 	}
-	r.observe(ruFixture("protected.ru", true, ip))
+	r.observe(ruFixture("protected.ru", true, ip), true)
 	if r.direct(netip.AddrFrom4(ip)) {
 		t.Fatal("VPN override lost to a shared Russian CDN address")
 	}
 }
 func TestRussianToggleRetainsLearnedDNSWhileDisablingRouting(t *testing.T) {
-	c := russianConfig{Direct: []string{"ru"}}
+	c := russianConfig{Direct: []string{"shop.ru"}}
 	r := newRussianRouter(c)
 	ip := [4]byte{203, 0, 113, 3}
-	r.observe(ruFixture("shop.ru", true, ip))
+	r.observe(ruFixture("shop.ru", true, ip), false)
 	if r.direct(netip.AddrFrom4(ip)) {
 		t.Fatal("Disabled mode changed routing")
 	}
@@ -227,7 +262,7 @@ func TestRussianToggleRetainsLearnedDNSWhileDisablingRouting(t *testing.T) {
 	}
 }
 func TestRussianDNSUsesWANAndLearnsBeforeReply(t *testing.T) {
-	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"ru"}, VPN: []string{"protected.ru"}})
+	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"shop.ru"}, VPN: []string{"protected.shop.ru"}})
 	ip := [4]byte{203, 0, 113, 4}
 	r.exchange = func(_ context.Context, query []byte) ([]byte, error) { return ruFixture("shop.ru", true, ip)[28:], nil }
 	replies := make(chan []byte, 1)
@@ -238,7 +273,7 @@ func TestRussianDNSUsesWANAndLearnsBeforeReply(t *testing.T) {
 		replies <- packet
 		return nil
 	}
-	if !r.handleDNS(context.Background(), ruFixture("shop.ru", false, ip), write) {
+	if !r.handleDNS(context.Background(), ruFixture("shop.ru", false, ip), write, nil) {
 		t.Fatal("Russian DNS was sent through WG")
 	}
 	select {
@@ -249,27 +284,27 @@ func TestRussianDNSUsesWANAndLearnsBeforeReply(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("No DNS reply")
 	}
-	if r.handleDNS(context.Background(), ruFixture("protected.ru", false, ip), write) {
+	if r.handleDNS(context.Background(), ruFixture("protected.shop.ru", false, ip), write, nil) {
 		t.Fatal("Protected DNS bypassed VPN")
 	}
-	if r.handleDNS(context.Background(), ruFixture("example.com", false, ip), write) {
+	if r.handleDNS(context.Background(), ruFixture("example.com", false, ip), write, nil) {
 		t.Fatal("Foreign DNS bypassed VPN")
 	}
 }
 
 func TestRussianPolicyUpdateKeepsAnswersAndProtectsServiceNetwork(t *testing.T) {
-	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"ru"}})
+	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"shop.ru"}})
 	ip := [4]byte{203, 0, 113, 5}
-	r.observe(ruFixture("protected.ru", true, ip))
-	r.update(russianConfig{Enabled: true, Direct: []string{"ru"}, VPN: []string{"protected.ru"}})
+	r.observe(ruFixture("protected.shop.ru", true, ip), false)
+	r.update(russianConfig{Enabled: true, Direct: []string{"shop.ru"}, VPN: []string{"protected.shop.ru"}})
 	if r.direct(netip.AddrFrom4(ip)) {
 		t.Fatal("Updated VPN override was ignored")
 	}
-	r.update(russianConfig{Enabled: true, Direct: []string{"ru"}})
+	r.update(russianConfig{Enabled: true, Direct: []string{"shop.ru"}})
 	if !r.direct(netip.AddrFrom4(ip)) {
 		t.Fatal("Policy refresh lost a live DNS answer")
 	}
-	r.observe(ruFixture("internal.ru", true, [4]byte{10, 66, 66, 1}))
+	r.observe(ruFixture("internal.shop.ru", true, [4]byte{10, 66, 66, 1}), false)
 	if r.direct(netip.MustParseAddr("10.66.66.1")) {
 		t.Fatal("Service API left WG")
 	}
@@ -279,7 +314,7 @@ func TestRussianPolicyUpdateKeepsAnswersAndProtectsServiceNetwork(t *testing.T) 
 }
 
 func TestRussianIPv6AndHTTPSHintsFallBackToIPv4(t *testing.T) {
-	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"ru"}})
+	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"shop.ru"}})
 	r.exchange = func(context.Context, []byte) ([]byte, error) {
 		t.Error("Address hints went to a resolver")
 		return nil, nil
@@ -298,7 +333,7 @@ func TestRussianIPv6AndHTTPSHintsFallBackToIPv4(t *testing.T) {
 			}
 			replies++
 			return nil
-		}) || replies != 1 {
+		}, nil) || replies != 1 {
 			t.Fatal("IPv4 fallback was not returned")
 		}
 	}

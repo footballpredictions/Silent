@@ -17,13 +17,11 @@ object Ipv6LeakPolicy {
     }
 
     /**
-     * Gmail/Chrome на IPv6 уходят мимо WG (`0.0.0.0/0` не ловит ::).
-     * На LTE с ТСПУ это «письмо не приходит». ::/0 в WG-конфиг нельзя —
-     * режем underlay через VpnService.setBlocking на полном bootstrap.
-     * Overlay-brief (узкий AllowedIPs) не блокируем: иначе почта останется
-     * только с 10.66.66.0/24.
+     * Full bootstrap carries IPv4. Omitting allowFamily(AF_INET6) and all IPv6
+     * addresses, routes and DNS lets Android block IPv6 underlay access.
+     * Brief API overlays allow other traffic to use the physical network.
      */
-    fun shouldBlockUnderlyingNetwork(
+    fun useIpv4OnlyBootstrap(
         isBootstrap: Boolean,
         apiOverlayMode: Boolean,
         includeAppOverlay: Boolean,

@@ -65,6 +65,7 @@ type routedTun struct {
 	debug        bool
 	ota          *otaStack
 	packets      chan []byte
+	dnsFallback  chan []byte
 	packetErrors chan error
 	packetPool   *sync.Pool
 	pathSent     atomic.Uint64
@@ -179,6 +180,10 @@ func (t *routedTun) Read(buffers [][]byte, sizes []int, offset int) (int, error)
 			n, err = t.file.Read(buffers[0][offset:])
 		} else {
 			select {
+			case query := <-t.dnsFallback:
+				sizes[0] = copy(buffers[0][offset:], query)
+				t.pathSent.Add(1)
+				return 1, nil
 			case packet := <-t.packets:
 				n = copy(buffers[0][offset:], packet)
 				if t.packetPool != nil && cap(packet) == 65535 {
@@ -195,7 +200,7 @@ func (t *routedTun) Read(buffers [][]byte, sizes []int, offset int) (int, error)
 		if t.direct != nil {
 			dnsContext = t.direct.networkContext()
 		}
-		if t.russian.handleDNS(dnsContext, packet, t.writePacket) {
+		if t.russian.handleDNS(dnsContext, packet, t.writePacket, t.dnsFallback) {
 			continue
 		}
 		// Userspace API packets bypass browser policy but remain inside WG.
@@ -233,7 +238,7 @@ func (t *routedTun) Read(buffers [][]byte, sizes []int, offset int) (int, error)
 }
 func (t *routedTun) Write(buffers [][]byte, offset int) (int, error) {
 	for i, b := range buffers {
-		t.russian.observe(b[offset:])
+		t.russian.observe(b[offset:], true)
 		t.pathReceived.Add(1)
 		if t.ota.receive(b[offset:]) {
 			continue
@@ -265,7 +270,7 @@ func receiveTun(c *net.UnixConn) (*os.File, error) {
 	}
 	return nil, errors.New("TUN descriptor missing")
 }
-func run(path string) error {
+func run(path string, physicalDNSDial func(context.Context, string, string) (net.Conn, error)) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -292,34 +297,38 @@ func run(path string) error {
 	adapter := &routedTun{file: file, events: make(chan tun.Event, 1), policy: newPolicy(cfg.Whitelist, cfg.Targets, cfg.Browsers), control: control, reader: bufio.NewReader(control), routes: make(map[flow]cachedRoute), fragments: make(map[fragmentKey]cachedRoute), mtu: cfg.MTU, debug: cfg.Debug}
 	adapter.policy.domains = cfg.Domains
 	adapter.russian = newRussianRouter(cfg.Russian)
+	if physicalDNSDial != nil {
+		adapter.russian.dial = physicalDNSDial
+	}
 	adapter.russian.updateDNS(cfg.PhysicalDNS)
 	adapter.ctx = ctx
 	adapter.direct = newDirectStack(ctx, cfg.MTU, adapter.writePacket)
-	if cfg.OTAPort > 0 {
-		adapter.packets = make(chan []byte, 32)
-		adapter.packetErrors = make(chan error, 1)
-		// Reuse physical TUN buffers; do not allocate 64KB for every application packet.
-		adapter.packetPool = &sync.Pool{New: func() any { return make([]byte, 65535) }}
-		go func() {
-			for {
-				packet := adapter.packetPool.Get().([]byte)
-				n, readErr := file.Read(packet)
-				if readErr != nil {
-					adapter.packetPool.Put(packet)
-					select {
-					case adapter.packetErrors <- readErr:
-					case <-ctx.Done():
-					}
-					return
-				}
+	adapter.packets = make(chan []byte, 32)
+	adapter.dnsFallback = make(chan []byte, 32)
+	adapter.packetErrors = make(chan error, 1)
+	// Reuse physical TUN buffers; do not allocate 64KB for every application packet.
+	adapter.packetPool = &sync.Pool{New: func() any { return make([]byte, 65535) }}
+	go func() {
+		for {
+			packet := adapter.packetPool.Get().([]byte)
+			n, readErr := file.Read(packet)
+			if readErr != nil {
+				adapter.packetPool.Put(packet)
 				select {
-				case adapter.packets <- packet[:n]:
+				case adapter.packetErrors <- readErr:
 				case <-ctx.Done():
-					adapter.packetPool.Put(packet)
-					return
 				}
+				return
 			}
-		}()
+			select {
+			case adapter.packets <- packet[:n]:
+			case <-ctx.Done():
+				adapter.packetPool.Put(packet)
+				return
+			}
+		}
+	}()
+	if cfg.OTAPort > 0 {
 		adapter.ota, err = newOTAStack(ctx, cfg.OTAAddress, cfg.MTU, func(packet []byte) error {
 			select {
 			case adapter.packets <- packet:
@@ -361,7 +370,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "configuration path required")
 		os.Exit(2)
 	}
-	if err := run(os.Args[1]); err != nil {
+	if err := run(os.Args[1], nil); err != nil {
 		fmt.Fprintln(os.Stderr, "router stopped:", err)
 		os.Exit(1)
 	}

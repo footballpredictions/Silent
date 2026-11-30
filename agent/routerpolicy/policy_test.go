@@ -35,3 +35,18 @@ func TestOptionalExactRulesAndLegacyPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRemovesLegacyDirectZonesAndKeepsVPNRules(t *testing.T) {
+	p := Policy{Schema: 1, Revision: strings.Repeat("a", 64),
+		Direct: []string{"ru", "yandex", "service.ru"}, VPN: []string{"su", "private.service.ru"}}
+	raw, _ := json.Marshal(p)
+	parsed, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Direct) != 1 || parsed.Match("unlisted.ru") != Default ||
+		parsed.Match("cdn.service.ru") != Direct || parsed.Match("private.service.ru") != VPN ||
+		parsed.Match("example.su") != VPN {
+		t.Fatalf("unexpected legacy policy projection: %+v", parsed)
+	}
+}

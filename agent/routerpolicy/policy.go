@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 )
 
@@ -43,7 +44,13 @@ func ValidDomain(s string) bool {
 			}
 		}
 	}
-	return strings.Contains(s, ".") || s == "ru" || s == "su" || s == "xn--p1ai"
+	switch s {
+	case "ru", "su", "xn--p1ai", "moscow", "tatar", "xn--80adxhks", "xn--80asehdb",
+		"xn--80aswg", "xn--c1avg", "xn--d1acj3b", "xn--p1acf", "yandex":
+		return true
+	default:
+		return strings.Contains(s, ".")
+	}
 }
 func Parse(raw []byte) (Policy, error) {
 	var p Policy
@@ -69,6 +76,7 @@ func Parse(raw []byte) (Policy, error) {
 			}
 		}
 	}
+	p.Direct = slices.DeleteFunc(p.Direct, func(rule string) bool { return !strings.Contains(rule, ".") })
 	return p, nil
 }
 func Suffix(name string, domains []string) bool {

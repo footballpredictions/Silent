@@ -28,7 +28,8 @@ while depth:
     depth += (source[end] == '{') - (source[end] == '}')
     end += 1
 method = source[start:end].replace('URLSession(configuration:', 'PolicyHTTP(configuration:')
-parser = transport[transport.index('enum PolicyHTTPResponse'):]
+parser = transport[transport.index('private enum PolicyEndpointError'):]
+paths = '\n'.join(line for line in source.splitlines() if line.startswith(('    static let policyPath ', '    static let legacyPolicyPath ')))
 fixture = r'''import Foundation
 MODEL
 PARSER
@@ -46,6 +47,7 @@ PARSER
 }
 @MainActor enum RussianServices {
     static var cacheURL:URL? = nil
+PATHS
 METHOD
 }
 @main struct PolicyRouteTest {
@@ -97,7 +99,7 @@ METHOD
         print("PASS: provider through-tunnel gateway; success/offline/fallback/cancellation/cache/HTTP bounds")
     }
 }
-'''.replace('MODEL', model).replace('METHOD', method).replace('PARSER', parser)
+'''.replace('MODEL', model).replace('METHOD', method).replace('PARSER', parser).replace('PATHS', paths)
 with tempfile.TemporaryDirectory(prefix='silent-policy-route-') as directory:
     path = Path(directory)
     swift = path / 'Policy.swift'
@@ -136,6 +138,7 @@ final class NWTCPConnection: NSObject {
     }
     func cancel(){events.lock();cancels += 1;events.unlock()}
     func writes()->Int{events.lock();defer{events.unlock()};return requests.count}
+    func requestLine()->String{events.lock();defer{events.unlock()};return String(decoding: requests[0],as:UTF8.self).components(separatedBy:"\r\n")[0]}
     func cancellationCount()->Int{events.lock();defer{events.unlock()};return cancels}
     func deliverLate(){
         events.lock();let callback=lateRead;lateRead=nil;events.unlock()
@@ -143,11 +146,11 @@ final class NWTCPConnection: NSObject {
     }
 }
 final class NEPacketTunnelProvider {
-    let connection:NWTCPConnection
-    init(_ connection:NWTCPConnection){self.connection=connection}
+    var connections:[NWTCPConnection]
+    init(_ connections:NWTCPConnection...){self.connections=connections}
     func createTCPConnectionThroughTunnel(to endpoint:NWHostEndpoint,enableTLS:Bool,tlsParameters:Any?,delegate:Any?)->NWTCPConnection {
         precondition(endpoint.hostname == "10.66.66.1" && endpoint.port == "8000" && !enableTLS)
-        return connection
+        return connections.removeFirst()
     }
 }
 @main struct PolicyTransferTest {
@@ -156,6 +159,13 @@ final class NEPacketTunnelProvider {
         good.chunks=[Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{".utf8),Data("}".utf8)]
         let bytes=try await PolicyTunnelHTTP.fetch(through:NEPacketTunnelProvider(good))
         precondition(bytes == Data("{}".utf8) && good.writes() == 1 && good.cancellationCount() == 1)
+        precondition(good.requestLine() == "GET /api/vpn/routing-policy?profile=unified HTTP/1.0")
+        let unsupported=NWTCPConnection()
+        unsupported.chunks=[Data("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".utf8)]
+        let fallback=NWTCPConnection()
+        fallback.chunks=[Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".utf8)]
+        let legacy=try await PolicyTunnelHTTP.fetch(through:NEPacketTunnelProvider(unsupported,fallback))
+        precondition(legacy == Data("{}".utf8) && fallback.requestLine() == "GET /api/vpn/routing-policy HTTP/1.0")
         let closeDelimited=NWTCPConnection()
         closeDelimited.chunks=[Data("HTTP/1.0 200 OK\r\n\r\n{}".utf8)]
         let closed=try await PolicyTunnelHTTP.fetch(through:NEPacketTunnelProvider(closeDelimited))
@@ -183,7 +193,8 @@ final class NEPacketTunnelProvider {
 with tempfile.TemporaryDirectory(prefix='silent-policy-transfer-') as directory:
     path = Path(directory)
     swift = path / 'Transfer.swift'
-    swift.write_text(transport.replace('import NetworkExtension', '') + connection_fixture, encoding='utf-8')
+    swift.write_text(transport.replace('import NetworkExtension', '') + '\nenum RussianServices {\n'
+                     + paths + '\n}\n' + connection_fixture, encoding='utf-8')
     binary = path / 'transfer-test'
     subprocess.run([shutil.which('swiftc') or 'swiftc', '-parse-as-library', str(swift), '-o', str(binary)], check=True, timeout=60)
     subprocess.run([str(binary)], check=True, timeout=10)

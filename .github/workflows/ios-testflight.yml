@@ -75,7 +75,9 @@ jobs:
 
       - name: Verify direct DNS fallback through the VPN
         working-directory: ios
-        run: python3 -B scripts/test-routing-engine.py
+        run: |
+          python3 -B scripts/test-routing-engine.py
+          python3 -B scripts/test-russian-policy-route.py
 
       - name: Generate Xcode project with the VPN engine
         working-directory: ios

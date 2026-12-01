@@ -3,14 +3,16 @@ import Foundation
 struct RussianRoutingPolicy: Codable {
     var schema_version: Int
     var revision: String
+    var profile: String? = nil
     var direct_domains: [String]
+    var direct_exact_domains: [String]? = nil
     var vpn_domains: [String]
     var enabled: Bool? = nil
 
     var valid: Bool {
         guard schema_version == 1, revision.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { return false }
-        return [direct_domains, vpn_domains].allSatisfy { domains in
-            domains.count <= 2000 && domains.allSatisfy { domain in
+        return [direct_domains, direct_exact_domains ?? [], vpn_domains].allSatisfy { domains in
+            domains.count <= (profile == "unified" ? 4096 : 2000) && domains.allSatisfy { domain in
                 !domain.isEmpty && domain.utf8.count <= 253 && domain.split(separator: ".", omittingEmptySubsequences: false).allSatisfy {
                     $0.range(of: "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", options: .regularExpression) != nil
                 }
@@ -20,6 +22,9 @@ struct RussianRoutingPolicy: Codable {
 }
 
 enum RussianServices {
+    static let legacyPolicyPath = "/api/vpn/routing-policy"
+    static let policyPath = legacyPolicyPath + "?profile=unified"
+
     static var enabled: Bool {
         get { UserDefaults.standard.bool(forKey: "ru_direct") }
         set { UserDefaults.standard.set(newValue, forKey: "ru_direct") }
@@ -65,7 +70,10 @@ enum RussianServices {
         for base in bases {
             if Task.isCancelled { return nil }
             do {
-                let (data, response) = try await session.data(from: URL(string: base + "/api/vpn/routing-policy")!)
+                var (data, response) = try await session.data(from: URL(string: base + policyPath)!)
+                if let status = (response as? HTTPURLResponse)?.statusCode, status == 400 || status == 404 {
+                    (data, response) = try await session.data(from: URL(string: base + legacyPolicyPath)!)
+                }
                 guard !Task.isCancelled else { return nil }
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { continue }
                 if let value = try validated(data) { return value }

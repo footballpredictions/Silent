@@ -59,6 +59,8 @@ sed '1s/!android || !arm/(!android || !arm) \&\& !ios/' "$SRC/platform_limits_de
 # packet queue bounded independently in the smaller iOS extension process.
 python3 "$ROOT/scripts/adapt-ios-session.py" "$SRC/session.go" "$TMP/session.go"
 python3 "$ROOT/scripts/test-ios-session-lifecycle.py" "$TMP/session.go"
+python3 "$ROOT/scripts/adapt-ios-relay-credentials.py" "$SRC" "$TMP"
+python3 "$ROOT/scripts/test-ios-relay-credentials.py" "$TMP/group.go" -race
 # Shared domain policy and userspace DIRECT transport, same as Android.
 cp "$MONO/android/app/site-router/russian.go" "$TMP/russian.go"
 cp "$MONO/android/app/site-router/packet.go" "$TMP/russian_packet.go"

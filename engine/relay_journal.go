@@ -80,6 +80,8 @@ func relayJournalEvent(line string) (message string, level int) {
 	switch event := m[3]; {
 	case strings.HasPrefix(event, "Креды OK, TURN:"):
 		return "[VK] Параметры TURN получены", 1
+	case event == "Параметры TURN обновлены перед новым выделением канала":
+		return prefix + event, 1
 	case strings.HasPrefix(event, "TURN UDP ("):
 		return "[TURN] Подключение по UDP", 0
 	case strings.HasPrefix(event, "Relay: "):

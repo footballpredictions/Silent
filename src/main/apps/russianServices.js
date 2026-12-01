@@ -9,16 +9,23 @@ const ENDPOINTS = ['https://89-125-188-100.nip.io', 'http://87.58.213.193:9100',
 const DELIVERY = { WAITING: 'waiting', LOADING: 'loading', RECEIVED: 'received', FAILED: 'failed' }
 
 function validPolicy(value) {
-  const domains = list => Array.isArray(list) && list.length <= 2000 && list.every(s =>
+  const limit = value?.profile === 'unified' ? 4096 : 2000
+  const domains = list => Array.isArray(list) && list.length <= limit && list.every(s =>
     typeof s === 'string' && s.length <= 253 && s.split('.').every(label =>
       /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))
   return value?.schema_version === 1 && /^[a-f0-9]{64}$/.test(value.revision) &&
-    domains(value.direct_domains) && domains(value.vpn_domains)
+    domains(value.direct_domains) && domains(value.vpn_domains) &&
+    (value.profile === 'unified' ? domains(value.direct_exact_domains) :
+      value.profile === undefined && value.direct_exact_domains === undefined)
 }
 function download(url) {
   return new Promise((resolve, reject) => {
     const request = (url.startsWith('https:') ? https : http).get(url, response => {
-      if (response.statusCode !== 200) { response.resume(); reject(new Error(`HTTP ${response.statusCode}`)); return }
+      if (response.statusCode !== 200) {
+        response.resume()
+        reject(Object.assign(new Error(`HTTP ${response.statusCode}`), { statusCode: response.statusCode }))
+        return
+      }
       const chunks = []; let length = 0
       response.on('data', chunk => {
         length += chunk.length
@@ -88,7 +95,11 @@ class RussianServices {
     try {
       for (const base of ENDPOINTS) {
         try {
-          const policy = await this.fetchPolicy(base + '/api/vpn/routing-policy')
+          const url = base + '/api/vpn/routing-policy'
+          const policy = await this.fetchPolicy(url + '?profile=unified').catch(error => {
+            if (error.statusCode === 400 || error.statusCode === 404) return this.fetchPolicy(url)
+            throw error
+          })
           if (!validPolicy(policy)) continue
           const previousRevision = this.policy.revision
           if (policy.revision !== previousRevision) {

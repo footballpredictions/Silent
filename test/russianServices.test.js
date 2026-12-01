@@ -47,6 +47,27 @@ test('delivery becomes failed when every public endpoint rejects', async () => {
     assert.equal(store.deliveryStatus(), 'failed')
   } finally { f.close() }
 })
+test('full policy keeps exact domains and supports an older server', async () => {
+  const full = { ...bundled, profile: 'unified', direct_exact_domains: ['api.example.ru'],
+    direct_domains: Array.from({ length: 2072 }, (_, i) => `site${i}.ru`) }
+  assert.equal(russian.validPolicy(full), true)
+  assert.equal(russian.validPolicy({ ...bundled, direct_domains: full.direct_domains }), false)
+  const f = fixture()
+  try {
+    const requests = []
+    const store = new russian.RussianServices(f.dir, async url => {
+      requests.push(url)
+      if (url.endsWith('?profile=unified')) throw Object.assign(new Error('old server'), { statusCode: 400 })
+      return bundled
+    })
+    store.setEnabled(true)
+    await store.refresh()
+    store.markApplied()
+    assert.equal(store.deliveryStatus(), 'received')
+    assert.equal(requests.length, 2)
+    assert.equal(requests[0], requests[1] + '?profile=unified')
+  } finally { f.close() }
+})
 test('invalid schema, suffixes and server errors retain the last validated cache', async () => {
   const f = fixture()
   try {

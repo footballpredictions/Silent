@@ -130,6 +130,21 @@ func TestRussianTunnelDNSPreventsDirectOnSharedAddress(t *testing.T) {
 	}
 }
 
+func TestRussianExactFromUnifiedPolicyDoesNotMatchSubdomains(t *testing.T) {
+	r := newRussianRouter(russianConfig{Enabled: true, DirectExact: []string{"api.example.ru"},
+		VPN: []string{"blocked.example.ru"}})
+	first, child := [4]byte{203, 0, 113, 14}, [4]byte{203, 0, 113, 15}
+	r.observe(ruFixture("api.example.ru", true, first))
+	r.observe(ruFixture("other.api.example.ru", true, child))
+	if !r.direct(netip.AddrFrom4(first)) || r.direct(netip.AddrFrom4(child)) {
+		t.Fatal("exact rule lost or widened")
+	}
+	r.observeTunnel(ruFixture("blocked.example.ru", true, first))
+	if r.direct(netip.AddrFrom4(first)) {
+		t.Fatal("VPN override lost to exact rule")
+	}
+}
+
 func TestRussianPolicyUpdateKeepsAnswersAndProtectsServiceNetwork(t *testing.T) {
 	r := newRussianRouter(russianConfig{Enabled: true, Direct: []string{"protected.ru", "internal.ru"}})
 	ip := [4]byte{203, 0, 113, 5}

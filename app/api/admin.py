@@ -704,6 +704,12 @@ async def delete_all_user_devices_endpoint(
 class RoutingPolicyRequest(BaseModel):
     direct_domains: list[str]
     vpn_domains: list[str]
+    direct_exact_domains: list[str] | None = None
+    expected_revision: str | None = None
+
+
+class ImportRoutingCatalogRequest(BaseModel):
+    expected_revision: str
 
 
 @router.get("/settings/routing-policy")
@@ -722,10 +728,30 @@ async def get_routing_policy_sources(_: bool = Depends(get_admin_credentials)):
 @router.post("/settings/routing-policy")
 async def set_routing_policy(req: RoutingPolicyRequest, _: bool = Depends(get_admin_credentials),
                              db: AsyncSession = Depends(get_db)):
-    from app.services.routing_policy import save_policy
+    from app.services.routing_policy import PolicyChanged, save_policy
     try:
-        return await save_policy(db, req.direct_domains, req.vpn_domains)
+        return await save_policy(db, req.direct_domains, req.vpn_domains,
+                                 direct_exact_domains=req.direct_exact_domains,
+                                 expected_revision=req.expected_revision)
+    except PolicyChanged as exc:
+        raise HTTPException(status_code=409, detail="Список изменился. Обновите страницу.") from exc
     except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/settings/routing-policy/import-catalog")
+async def import_routing_catalog(req: ImportRoutingCatalogRequest, _: bool = Depends(get_admin_credentials),
+                                 db: AsyncSession = Depends(get_db)):
+    from app.services.routing_policy import PolicyChanged, save_policy
+    from app.services.whitelist_catalog import load_catalog
+    try:
+        catalog = load_catalog()
+        if not catalog:
+            raise HTTPException(status_code=503, detail="Снимок каталога недоступен")
+        return await save_policy(db, catalog=catalog, expected_revision=req.expected_revision)
+    except PolicyChanged as exc:
+        raise HTTPException(status_code=409, detail="Список изменился. Обновите страницу.") from exc
+    except (KeyError, TypeError, ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 

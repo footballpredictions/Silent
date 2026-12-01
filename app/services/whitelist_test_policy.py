@@ -1,8 +1,7 @@
 """Read-only opt-in projection of source candidates for isolated Android testing."""
-import hashlib
 import json
 
-from app.services.routing_policy import RUSSIAN_DOMAIN_ZONES, normalize_domains
+from app.services.routing_policy import MAX_EDITOR_DOMAINS, RUSSIAN_DOMAIN_ZONES, client_policy, normalize_domains
 from app.services.whitelist_catalog import AGGREGATE_SUFFIXES
 
 
@@ -18,17 +17,14 @@ def build_catalog_test_policy(catalog: dict, active_policy: dict) -> dict:
             suffix.add(domain)
         else:
             raise ValueError('InvalidCatalogRule')
-    suffix.update(domain for domain in normalize_domains(active_policy['direct_domains'])
+    suffix.update(domain for domain in normalize_domains(active_policy['direct_domains'], limit=MAX_EDITOR_DOMAINS)
                   if domain not in RUSSIAN_DOMAIN_ZONES)
-    payload = {
-        'schema_version': 1,
-        'profile': 'catalog-test',
-        'direct_domains': normalize_domains(sorted(suffix)),
+    payload = client_policy({
+        'direct_domains': normalize_domains(sorted(suffix), limit=MAX_EDITOR_DOMAINS),
         'direct_exact_domains': normalize_domains(sorted(exact)),
         'vpn_domains': normalize_domains(active_policy['vpn_domains']),
-    }
-    payload['revision'] = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    payload['refresh_seconds'] = 300
+        'legacy_direct_domains': client_policy(active_policy)['direct_domains'],
+    }, 'catalog-test')
     payload['catalog_revision'] = catalog['revision']
     payload['reachability'] = 'not_measured'
     if len(json.dumps(payload)) > 240000:

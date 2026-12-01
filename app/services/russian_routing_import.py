@@ -102,6 +102,7 @@ def merge_russian_policy(current: dict, snapshot: dict) -> tuple[dict, dict]:
         if not matches(domain, direct) and not matches(domain, vpn):
             direct.add(domain)
     policy = build_policy(sorted(direct), vpn)
+    normalize_domains(policy['direct_domains'])
     return policy, {'added_domains': sorted(direct-set(original['direct_domains'])),
                     'shared_suffixes_skipped': sorted(skipped),
                     'exact_rules_not_promoted': snapshot['exact_domains'],

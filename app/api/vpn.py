@@ -62,12 +62,16 @@ router = APIRouter(prefix="/vpn", tags=["vpn"])
 @router.get("/routing-policy")
 async def get_routing_policy(profile: str | None = None, db: AsyncSession = Depends(get_db)):
     """Non-secret shared policy; also available through cell public failover."""
-    from app.services.routing_policy import load_policy
+    from app.services.routing_policy import client_policy, load_policy
     policy = await load_policy(db)
     if profile is None:
-        return policy
+        return client_policy(policy)
+    if profile == "unified":
+        return client_policy(policy, profile)
     if profile != 'catalog-test':
         raise HTTPException(status_code=400, detail='Unknown routing profile')
+    if policy.get("catalog_imported"):
+        return client_policy(policy, profile)
     from app.services.whitelist_catalog import load_catalog
     from app.services.whitelist_test_policy import build_catalog_test_policy
     try:

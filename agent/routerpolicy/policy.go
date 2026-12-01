@@ -12,6 +12,7 @@ import (
 
 const MaxSize = 262144
 const Catalog = "catalog-test"
+const Unified = "unified"
 
 type Route int
 
@@ -63,11 +64,16 @@ func Parse(raw []byte) (Policy, error) {
 		return p, errors.New("exact domains must be an array")
 	}
 	hash, err := hex.DecodeString(p.Revision)
-	if p.Schema != 1 || err != nil || len(hash) != 32 || p.Revision != strings.ToLower(p.Revision) || p.Direct == nil || p.VPN == nil || (p.Profile != "" && p.Profile != Catalog) {
+	if p.Schema != 1 || err != nil || len(hash) != 32 || p.Revision != strings.ToLower(p.Revision) || p.Direct == nil || p.VPN == nil ||
+		(p.Profile != "" && p.Profile != Catalog && p.Profile != Unified) {
 		return p, errors.New("invalid routing policy")
 	}
+	limit := 2000
+	if p.Profile == Unified {
+		limit = 4096
+	}
 	for _, list := range [][]string{p.Direct, p.Exact, p.VPN} {
-		if len(list) > 2000 {
+		if len(list) > limit {
 			return p, errors.New("too many routing rules")
 		}
 		for _, d := range list {

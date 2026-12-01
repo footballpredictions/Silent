@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -21,7 +22,7 @@ func (a *Agent) routingPolicyPath() string {
 	if profile == "standard" {
 		return "/api/vpn/routing-policy"
 	}
-	return "/api/vpn/routing-policy?profile=catalog-test"
+	return "/api/vpn/routing-policy?profile=unified"
 }
 
 func validDomain(s string) bool                     { return routerpolicy.ValidDomain(s) }
@@ -68,8 +69,13 @@ func (a *Agent) refreshPolicy(ctx context.Context) {
 		return
 	}
 	a.lastPolicy = time.Now()
+	path := a.routingPolicyPath()
 	for _, base := range a.apiBases() {
-		raw, err := a.callBases(ctx, []string{base}, "GET", a.routingPolicyPath(), nil)
+		raw, err := a.callBases(ctx, []string{base}, "GET", path, nil)
+		var response *apiError
+		if strings.Contains(path, "?") && errors.As(err, &response) && (response.Code == 400 || response.Code == 404) {
+			raw, err = a.callBases(ctx, []string{base}, "GET", "/api/vpn/routing-policy", nil)
+		}
 		if err != nil {
 			continue
 		}

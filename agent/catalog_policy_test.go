@@ -15,10 +15,10 @@ func TestCatalogPolicyRefreshPreservesExactNamesThroughCache(t *testing.T) {
 	a := testAgent(t)
 	a.cfg.Direct = true
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("profile") != "catalog-test" {
+		if r.URL.Query().Get("profile") != "unified" {
 			t.Error("merged profile not requested")
 		}
-		_, _ = w.Write([]byte(`{"schema_version":1,"profile":"catalog-test","revision":"` + strings.Repeat("a", 64) + `","direct_domains":["service.ru"],"direct_exact_domains":["exact.test"],"vpn_domains":["force.service.ru"]}`))
+		_, _ = w.Write([]byte(`{"schema_version":1,"profile":"unified","revision":"` + strings.Repeat("a", 64) + `","direct_domains":["service.ru"],"direct_exact_domains":["exact.test"],"vpn_domains":["force.service.ru"]}`))
 	}))
 	defer server.Close()
 	a.bases = []string{server.URL}

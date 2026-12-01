@@ -4,7 +4,7 @@ SV_CATALOG_SERVICE="${SV_CATALOG_SERVICE:-/etc/init.d/silent-vpn-dns}"
 sv_catalog_dns_selected() {
 	case "$(uci -q get silent-vpn.main.routing_profile 2>/dev/null)" in
 		standard) return 1 ;;
-		catalog-test) return 0 ;;
+		catalog-test|unified) [ -x "$SV_LIB/silent-dns" ] ;;
 		'') [ -x "$SV_LIB/silent-dns" ] ;;
 		*) return 1 ;;
 	esac

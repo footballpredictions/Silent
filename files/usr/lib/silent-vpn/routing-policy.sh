@@ -13,23 +13,23 @@ sv_policy_bases() {
 }
 
 sv_policy_domains_valid() {
-	awk '
+	awk -v limit="${2:-2000}" '
 	length($0) > 253 || /[^a-z0-9.-]/ || /^\./ || /\.$/ || /\.\./ { exit 1 }
 	{ n=split($0,a,"."); for(i=1;i<=n;i++) if(length(a[i])>63 || a[i]=="" || a[i] ~ /^-/ || a[i] ~ /-$/) exit 1 }
-	END { if(NR>2000) exit 1 }
+	END { if(NR>limit) exit 1 }
 	' "$1"
 }
 
 sv_policy_validate() {
-	local file="$1" rev dir profile
+	local file="$1" rev dir profile limit=2000
 	[ "$(wc -c < "$file")" -le 262144 ] || return 1
 	[ "$(jsonfilter -i "$file" -e '@.schema_version' 2>/dev/null)" = 1 ] || return 1
 	rev="$(jsonfilter -i "$file" -e '@.revision' 2>/dev/null)"
 	[ "${#rev}" = 64 ] || return 1
 	case "$rev" in *[!0-9a-f]*) return 1 ;; esac
 	profile="$(jsonfilter -i "$file" -e '@.profile' 2>/dev/null)"
-	case "$profile" in ''|catalog-test) ;; *) return 1 ;; esac
-	if [ "$profile" = catalog-test ]; then
+	case "$profile" in ''|catalog-test) ;; unified) limit=4096 ;; *) return 1 ;; esac
+	if [ -n "$profile" ]; then
 		[ -x "$SV_LIB/silent-dns" ] || return 1
 	fi
 	# jsonfilter must see arrays (an empty list is a valid administrator choice).
@@ -42,7 +42,7 @@ sv_policy_validate() {
 		grep -q '^\[' "$dir/exact.raw" || { rm -rf "$dir"; return 1; }
 	fi
 	jsonfilter -i "$file" -e '@.direct_exact_domains[*]' > "$dir/exact" 2>/dev/null || true
-	if sv_policy_domains_valid "$dir/direct" && sv_policy_domains_valid "$dir/vpn" && sv_policy_domains_valid "$dir/exact"; then
+	if sv_policy_domains_valid "$dir/direct" "$limit" && sv_policy_domains_valid "$dir/vpn" && sv_policy_domains_valid "$dir/exact" "$limit"; then
 		rm -rf "$dir"
 		return 0
 	fi
@@ -87,9 +87,9 @@ sv_policy_fetch() {
 	tmp="$(mktemp "$SV_RUN/policy-download.XXXXXX")" || return 1
 	for base in $(sv_policy_bases); do
 		queries='standard'
-		if sv_catalog_dns_selected; then queries='catalog standard'; fi
+		if sv_catalog_dns_selected; then queries='unified standard'; fi
 		for query in $queries; do
-			case "$query" in catalog) query='?profile=catalog-test' ;; *) query='' ;; esac
+			case "$query" in unified) query='?profile=unified' ;; *) query='' ;; esac
 		: > "$tmp"
 		# Policy has no credentials; error JSON/HTML must not stop cell fallback.
 		if wget -q -O "$tmp" --timeout="$(sv_hive_timeout_for "$base")" \

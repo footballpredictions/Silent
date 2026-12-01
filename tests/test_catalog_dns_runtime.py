@@ -68,13 +68,13 @@ sv_policy_bases() { echo http://fixture; }
 sv_policy_validate() { return 0; }
 wget() {
  printf '%s\n' "$*" >> "$SV_RUN/fetches"
- case "$*" in *'?profile=catalog-test'*) return 1 ;; esac
+ case "$*" in *'?profile=unified'*) return 1 ;; esac
  while [ "$1" != -O ]; do shift; done
  echo valid > "$2"
 }
 sv_policy_fetch || exit 1
 test "$(wc -l < "$SV_RUN/fetches")" = 2 || exit 1
-head -n 1 "$SV_RUN/fetches" | grep -q '?profile=catalog-test' || exit 1
+head -n 1 "$SV_RUN/fetches" | grep -q '?profile=unified' || exit 1
 tail -n 1 "$SV_RUN/fetches" | grep -q '/api/vpn/routing-policy$' || exit 1
 echo compatible
 ''',library='routing-policy.sh')

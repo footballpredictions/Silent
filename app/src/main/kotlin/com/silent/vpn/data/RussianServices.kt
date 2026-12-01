@@ -57,12 +57,14 @@ object RussianServices {
         require(policy.getInt("schema_version") == 1)
         require(policy.getString("revision").matches(Regex("[0-9a-f]{64}")))
         if (BuildConfig.WHITELIST_CATALOG_TEST) require(policy.getString("profile") == "catalog-test")
-        else require(!policy.has("profile") && !policy.has("direct_exact_domains"))
-        val keys = if (BuildConfig.WHITELIST_CATALOG_TEST) listOf("direct_domains", "direct_exact_domains", "vpn_domains")
+        else require(policy.optString("profile") == "unified" ||
+            (!policy.has("profile") && !policy.has("direct_exact_domains")))
+        val keys = if (policy.has("profile")) listOf("direct_domains", "direct_exact_domains", "vpn_domains")
             else listOf("direct_domains", "vpn_domains")
+        val limit = if (policy.optString("profile") == "unified") 4096 else 2000
         for (key in keys) {
             val domains = policy.getJSONArray(key)
-            require(domains.length() <= 2000)
+            require(domains.length() <= limit)
             for (index in 0 until domains.length()) {
                 val domain = domains.get(index) as String
                 require(domain.length in 1..253 && domain == domain.lowercase())
@@ -108,8 +110,10 @@ object RussianServices {
         }
     }
 
-    private fun downloadPolicy(): JSONObject? {
-        val query = if (BuildConfig.WHITELIST_CATALOG_TEST) "?profile=catalog-test" else ""
+    private fun downloadPolicy(): JSONObject? =
+        downloadPolicy(if (BuildConfig.WHITELIST_CATALOG_TEST) "?profile=catalog-test" else "?profile=unified")
+
+    private fun downloadPolicy(query: String): JSONObject? {
         val connection = URL("${BrowserScopedTunnel.OTA_BASE_URL}/api/vpn/routing-policy$query")
             .openConnection(Proxy.NO_PROXY) as HttpURLConnection
         return try {
@@ -117,7 +121,13 @@ object RussianServices {
             connection.readTimeout = 5_000
             connection.useCaches = false
             connection.instanceFollowRedirects = false
-            if (connection.responseCode != 200 || connection.getHeaderField("X-Silent-Upstream") != "1") return null
+            val status = connection.responseCode
+            if (connection.getHeaderField("X-Silent-Upstream") != "1") return null
+            if (query == "?profile=unified" && (status == 400 || status == 404)) {
+                connection.disconnect()
+                return downloadPolicy("")
+            }
+            if (status != 200) return null
             val deadline = SystemClock.elapsedRealtime() + 5_000
             val bytes = connection.inputStream.use { input ->
                 val output = java.io.ByteArrayOutputStream()

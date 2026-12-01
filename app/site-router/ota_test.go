@@ -155,6 +155,10 @@ func TestOTAOverExistingEncryptedWireGuardKeepsApplicationTCP(t *testing.T) {
 		case "/api/updates/check":
 			io.WriteString(w, `{"available":true,"version":"1.0.999"}`)
 		case "/api/vpn/routing-policy":
+			if r.URL.Query().Get("profile") != "unified" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			io.WriteString(w, `{"schema_version":1,"revision":"policy-through-existing-wg"}`)
 		case "/api/users/me", "/api/users/devices/fixture-device", "/api/auth/refresh", "/api/payments/preview", "/api/payments/init", "/api/payments/status/fixture-label":
 			if r.Header.Get("Authorization") != "Bearer fixture" {
@@ -227,7 +231,7 @@ func TestOTAOverExistingEncryptedWireGuardKeepsApplicationTCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstConnection := <-applicationConnections
-	resp, err = client.Get(local.URL + "/api/vpn/routing-policy")
+	resp, err = client.Get(local.URL + "/api/vpn/routing-policy?profile=unified")
 	if err != nil {
 		t.Fatal(err)
 	}

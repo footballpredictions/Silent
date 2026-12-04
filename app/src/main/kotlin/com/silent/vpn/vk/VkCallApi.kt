@@ -28,6 +28,7 @@ object VkCallApi {
         val callId: String,
         val hash: String,
         val joinLink: String,
+        val okJoinLink: String = "",
     )
 
     fun formFields(extra: Map<String, String> = emptyMap()): List<Pair<String, String>> =
@@ -45,12 +46,11 @@ object VkCallApi {
             val response = body.getJSONObject("response")
             val callId = response.optString("call_id")
             val joinLink = response.optString("join_link")
-            val hash = HashParser.hashFromStartedCall(
-                response.optString("ok_join_link"),
-                joinLink,
-            ) ?: throw IllegalStateException("join_link без хеша")
+            val okJoinLink = response.optString("ok_join_link")
+            val hash = HashParser.hashFromStartedCall(okJoinLink, joinLink)
+                ?: throw IllegalStateException("join_link без хеша")
             if (callId.isBlank()) throw IllegalStateException("пустой call_id")
-            StartedCall(callId = callId, hash = hash, joinLink = joinLink)
+            StartedCall(callId = callId, hash = hash, joinLink = joinLink, okJoinLink = okJoinLink)
         }.onFailure { DebugLog.e(TAG, "createCall failed", it) }
     }
 
@@ -58,6 +58,7 @@ object VkCallApi {
         withContext(Dispatchers.IO) {
             runCatching {
                 require(count > 0)
+                closeOpenCalls(accessToken)
                 val hashes = ArrayList<String>(count)
                 var attempts = 0
                 val maxAttempts = count + 4
@@ -68,6 +69,9 @@ object VkCallApi {
                         DebugLog.w(TAG, "createCall ${hashes.size + 1}/$count: ${err.message}")
                         null
                     } ?: continue
+                    VkCallLeave.leaveCreatedCall(accessToken, call).onFailure {
+                        DebugLog.w(TAG, "leave after create: ${it.message}")
+                    }
                     if (hashes.none { it == call.hash }) {
                         hashes.add(call.hash)
                         DebugLog.i(TAG, "created call ${hashes.size}/$count")
@@ -96,7 +100,7 @@ object VkCallApi {
         }.onFailure { DebugLog.e(TAG, "resolveUserId failed", it) }
     }
 
-    private fun vkApiPost(method: String, token: String, extra: Map<String, String> = emptyMap()): JSONObject {
+    internal fun vkApiPost(method: String, token: String, extra: Map<String, String> = emptyMap()): JSONObject {
         var last: JSONObject? = null
         repeat(MAX_ATTEMPTS) { attempt ->
             val form = FormBody.Builder()
@@ -119,5 +123,54 @@ object VkCallApi {
             Thread.sleep(1000)
         }
         return last ?: throw IllegalStateException("Пустой ответ VK API")
+    }
+
+    fun parseCurrentCallIds(body: JSONObject): List<String> {
+        val root = body.optJSONObject("response") ?: body
+        val items = root.optJSONArray("items") ?: return emptyList()
+        val ids = ArrayList<String>()
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            val call = item.optJSONObject("active_call") ?: item
+            val id = sequenceOf(
+                call.optString("call_id"),
+                call.optString("id"),
+                item.optString("call_id"),
+            ).map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+            if (id.isNotBlank()) ids.add(id)
+        }
+        return ids.distinct()
+    }
+
+    suspend fun listCurrentCallIds(accessToken: String): List<String> = withContext(Dispatchers.IO) {
+        val body = vkApiPost("messages.getCurrentCalls", accessToken)
+        if (body.has("error")) return@withContext emptyList()
+        parseCurrentCallIds(body)
+    }
+
+    suspend fun forceFinishCall(accessToken: String, callId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val id = callId.trim()
+            require(id.isNotBlank())
+            val body = vkApiPost("calls.forceFinish", accessToken, mapOf("call_id" to id))
+            if (body.has("error")) {
+                val err = body.getJSONObject("error")
+                throw IllegalStateException(err.optString("error_msg", "forceFinish"))
+            }
+        }
+    }
+
+    suspend fun closeOpenCalls(accessToken: String) {
+        val ids = listCurrentCallIds(accessToken)
+        if (ids.isEmpty()) return
+        DebugLog.i(TAG, "closing ${ids.size} open calls before create")
+        VkCallLeave.hangupOwnedCalls(accessToken, ids)
+        val leftover = listCurrentCallIds(accessToken)
+        leftover.forEachIndexed { index, id ->
+            if (index > 0) delay(80)
+            forceFinishCall(accessToken, id).onFailure {
+                DebugLog.w(TAG, "forceFinish leftover $id: ${it.message}")
+            }
+        }
     }
 }

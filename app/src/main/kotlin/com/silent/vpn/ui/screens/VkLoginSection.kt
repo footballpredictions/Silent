@@ -1,10 +1,18 @@
 package com.silent.vpn.ui.screens
 
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.silent.vpn.ui.theme.LoginUi
@@ -13,34 +21,38 @@ import com.silent.vpn.ui.tv.TvPrimaryButton
 @Composable
 fun VkLoginSection(
     ui: LoginUi,
-    vkReady: Boolean,
     vkBusy: Boolean,
-    vkUserId: Long?,
-    bootstrapHash: String?,
     vkMsg: String,
-    mainHashCount: Int = 0,
     onLinkVk: () -> Unit,
+    buttonHeight: Dp = 48.dp,
 ) {
     TvPrimaryButton(
         onClick = onLinkVk,
         enabled = !vkBusy,
-        modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(buttonHeight),
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = ui.primaryBtnBg,
+            contentColor = ui.primaryBtnFg,
+        ),
     ) {
-        Text(
-            if (vkBusy) "Вход…" else "Войти в VK",
-            fontSize = 14.sp,
-        )
+        if (vkBusy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                color = ui.primaryBtnFg,
+                strokeWidth = 2.dp,
+            )
+        } else {
+            Text("Войти", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        }
     }
-    Text(
-        "На телефоне: временный канал ${if (bootstrapHash.isNullOrBlank()) "нет" else "есть"}, основных $mainHashCount",
-        fontSize = 11.sp,
-        color = ui.hint,
-        modifier = Modifier.padding(bottom = 8.dp),
-    )
+    Spacer(modifier = Modifier.height(12.dp))
     if (vkMsg.isNotBlank()) {
         Text(
             vkMsg,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             color = ui.red,
             modifier = Modifier.padding(bottom = 12.dp),
         )

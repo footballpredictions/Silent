@@ -244,6 +244,7 @@ dependencies {
     testImplementation(libs.kotlin.test)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
+    testImplementation("org.json:json:20240303")
 
     // Instrumented tests (эмулятор или телефон по USB)
     androidTestImplementation(libs.androidx.test.ext.junit)

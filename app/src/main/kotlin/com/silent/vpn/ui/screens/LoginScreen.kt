@@ -240,28 +240,16 @@ fun LoginScreen(
                 Column {
                     VkLoginSection(
                         ui = ui,
-                        vkReady = vkReady,
                         vkBusy = vkBusy,
-                        vkUserId = vkUserId,
-                        bootstrapHash = bootstrapHash,
                         vkMsg = vkMsg,
-                        mainHashCount = vkMainHashCount,
                         onLinkVk = onLinkVk,
+                        buttonHeight = btnHeight,
                     )
                     if (!bootstrapExpired) {
                         when {
                             bootstrapReady -> {
-                                val sec = bootstrapSecondsLeft
-                                val readyText = when {
-                                    statusMsg.contains("Канал готов", ignoreCase = true) -> statusMsg
-                                    sec != null ->
-                                        "Канал готов. Осталось %d:%02d — войдите или зарегистрируйтесь"
-                                            .format(sec / 60, sec % 60)
-                                    statusMsg.isNotBlank() && !isInternalTransportStatus(statusMsg) -> statusMsg
-                                    else -> "Канал готов — войдите или зарегистрируйтесь"
-                                }
                                 Text(
-                                    readyText,
+                                    loginReadyLine(bootstrapSecondsLeft),
                                     fontSize = if (isTv) 14.sp else 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = ui.green,
@@ -275,20 +263,6 @@ fun LoginScreen(
                                     color = ui.red,
                                     modifier = Modifier.padding(bottom = 12.dp),
                                 )
-                            }
-                            else -> {
-                                val waitText = when {
-                                    vkBusy -> "Вход…"
-                                    else -> null
-                                }
-                                if (waitText != null) {
-                                    Text(
-                                        waitText,
-                                        fontSize = if (isTv) 14.sp else 12.sp,
-                                        color = ui.hint,
-                                        modifier = Modifier.padding(bottom = 12.dp),
-                                    )
-                                }
                             }
                         }
                     }

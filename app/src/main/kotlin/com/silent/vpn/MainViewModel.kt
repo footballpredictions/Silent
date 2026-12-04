@@ -445,7 +445,7 @@ class MainViewModel @Inject constructor(
         repo.saveVkAccessToken(access)
         if (userId > 0L) repo.saveVkUserId(userId)
         refreshHashState()
-        _vkMsg.value = "VK подключён. Создаю звонки…"
+        _vkMsg.value = ""
         viewModelScope.launch {
             _vkBusy.value = true
             val hashes = VkCallApi.createCallHashes(access, VkLocalCallSet.TOTAL_COUNT)
@@ -454,7 +454,7 @@ class MainViewModel @Inject constructor(
                     .onSuccess { set ->
                         repo.applyLocalCallSet(set)
                         refreshHashState()
-                        _vkMsg.value = "Готово: 1 временный канал и ${set.mainHashes.size} основных"
+                        _vkMsg.value = ""
                         reconnectBootstrapAfterVkHashes(context)
                     }
                     .onFailure {

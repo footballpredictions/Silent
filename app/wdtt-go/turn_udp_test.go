@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,7 +55,7 @@ func TestUDPRejectsStreamEndpointsAndInvalidAddresses(t *testing.T) {
 
 // Real allocation and bidirectional datagrams through the same Android adapter.
 func TestUDPActualRelayWithMobileNet(t *testing.T) {
-	_, addr := newLocalTURNServer(t)
+	_, addr := newLocalTURNServer(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	transport, _, err := dialUDPTURN(ctx, []string{"turn:" + addr + "?transport=udp"}, 0, &TurnParams{})
@@ -101,7 +103,7 @@ func TestUDPActualRelayWithMobileNet(t *testing.T) {
 	}
 }
 
-func newLocalTURNServer(t *testing.T) (*turn.Server, string) {
+func newLocalTURNServer(t *testing.T, quota turn.QuotaHandler) (*turn.Server, string) {
 	t.Helper()
 	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
@@ -111,7 +113,7 @@ func newLocalTURNServer(t *testing.T) (*turn.Server, string) {
 	addr := conn.LocalAddr().String()
 	server, err := turn.NewServer(turn.ServerConfig{Realm: "transport.test", AuthHandler: func(a *turn.RequestAttributes) (string, []byte, bool) {
 		return a.Username, turn.GenerateAuthKey(a.Username, a.Realm, "fixture-pass"), true
-	}, PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: conn, RelayAddressGenerator: &turn.RelayAddressGeneratorStatic{RelayAddress: net.ParseIP("127.0.0.1"), Address: "127.0.0.1"}}}})
+	}, QuotaHandler: quota, PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: conn, RelayAddressGenerator: &turn.RelayAddressGeneratorStatic{RelayAddress: net.ParseIP("127.0.0.1"), Address: "127.0.0.1"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +122,7 @@ func newLocalTURNServer(t *testing.T) (*turn.Server, string) {
 }
 
 func TestCancelSessionReleasesTURNAllocation(t *testing.T) {
-	server, addr := newLocalTURNServer(t)
+	server, addr := newLocalTURNServer(t, nil)
 	peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -160,5 +162,34 @@ func TestCancelSessionReleasesTURNAllocation(t *testing.T) {
 			t.Fatal("TURN still holds the allocation after the session stopped")
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+}
+
+func TestRunSessionHonorsQuotaBeforeAllocation(t *testing.T) {
+	var requests atomic.Int32
+	_, addr := newLocalTURNServer(t, func(_, _ string, _ net.Addr) bool {
+		requests.Add(1)
+		return false
+	})
+	savedGate := processAllocateGate
+	processAllocateGate = newAllocateGate()
+	t.Cleanup(func() { processAllocateGate = savedGate })
+	startSession := func(timeout time.Duration) error {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		_, err := RunSession(ctx, &TurnParams{}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9},
+			&Dispatcher{}, "", false, nil, 0,
+			&Credentials{TurnURLs: []string{"turn:" + addr + "?transport=udp"}, User: "fixture", Pass: "fixture-pass"},
+			"", "", &Stats{})
+		return err
+	}
+	if err := startSession(2 * time.Second); !isTurnQuotaError(err) {
+		t.Fatalf("expected TURN error 486 from the server, got %v", err)
+	}
+	if err := startSession(250 * time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiting for quota must honor cancellation, got %v", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("TURN received %d Allocate requests, want only the rejected one", got)
 	}
 }

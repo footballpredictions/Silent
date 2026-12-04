@@ -132,6 +132,9 @@ func RunSession(
 		return false, fmt.Errorf("TURN Listen: %w", err)
 	}
 
+	if err = waitTurnAllocate(ctx); err != nil {
+		return false, err
+	}
 	relay, err := tc.Allocate()
 	if err != nil {
 		if isTurnQuotaError(err) {
@@ -328,9 +331,6 @@ func RunSession(
 	}
 	log.Printf("[ВОРКЕР #%d] [DTLS] Соединение установлено ✓", sessionID)
 
-	stats.IncActive()
-	defer stats.DecActive()
-
 	// Запрос конфига
 	if getConfig && configCh != nil {
 		conf, confErr := RequestConfig(dtlsConn, localPort, deviceID, password)
@@ -354,8 +354,6 @@ func RunSession(
 		}
 	}
 
-	log.Printf("[ВОРКЕР #%d] [READY] Туннель готов к работе ✓", sessionID)
-
 	// Регистрация в диспетчере
 	slot := &WorkerSlot{
 		ID:      sessionID,
@@ -363,7 +361,12 @@ func RunSession(
 		quality: quality,
 	}
 	d.Register(slot)
-	defer d.Unregister(slot)
+	stats.IncActive()
+	defer func() {
+		d.Unregister(slot)
+		stats.DecActive()
+	}()
+	log.Printf("[ВОРКЕР #%d] [READY] Туннель готов к работе ✓", sessionID)
 
 	// Proxy DTLS ↔ Dispatcher
 	var proxyWg sync.WaitGroup

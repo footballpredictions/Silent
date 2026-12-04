@@ -173,7 +173,7 @@ func WorkerGroup(
 			attempt := 0
 
 			for {
-				if err := waitTurnAllocate(ctx); err != nil {
+				if ctx.Err() != nil {
 					return
 				}
 

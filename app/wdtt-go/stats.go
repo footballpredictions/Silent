@@ -20,8 +20,8 @@ func NewStats() *Stats {
 
 func (s *Stats) AddUp(n int64)   { s.totalBytesUp.Add(n) }
 func (s *Stats) AddDown(n int64) { s.totalBytesDown.Add(n) }
-func (s *Stats) IncActive()        { s.activeConnections.Add(1) }
-func (s *Stats) DecActive()        { s.activeConnections.Add(-1) }
+func (s *Stats) IncActive()      { s.activeConnections.Add(1) }
+func (s *Stats) DecActive()      { s.activeConnections.Add(-1) }
 
 func (s *Stats) RunLoop(shutdown <-chan struct{}) {
 	defer func() {
@@ -30,15 +30,21 @@ func (s *Stats) RunLoop(shutdown <-chan struct{}) {
 			log.Printf("[FATAL] panic in stats: %v", r)
 		}
 	}()
-	ticker := time.NewTicker(10 * time.Second)
+	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	lastReport := time.Now()
+	var lastActive int32
 
 	for {
 		select {
 		case <-shutdown:
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
 			active := s.activeConnections.Load()
+			if active == lastActive && now.Sub(lastReport) < 10*time.Second {
+				continue
+			}
+			lastActive, lastReport = active, now
 			up := s.totalBytesUp.Load()
 			down := s.totalBytesDown.Load()
 			totalMB := float64(up+down) / (1024.0 * 1024.0)

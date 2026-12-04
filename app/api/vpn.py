@@ -32,6 +32,7 @@ from app.schemas.vpn import (
     VpnServerInfo,
 )
 from app.core.deps import get_verified_user
+from app.services.device_owned_hashes import client_uses_device_hashes
 from app.services.vpn_service import (
     register_device,
     register_bootstrap_device,
@@ -157,7 +158,12 @@ async def device_register(
         device = result.scalar_one_or_none()
         if not device:
             raise HTTPException(status_code=500, detail="Не удалось создать устройство")
-        await _ensure_config_hashes(db, user.id, legacy_prepare=bool(req.bootstrap_hash))
+        await _ensure_config_hashes(
+            db,
+            user.id,
+            legacy_prepare=bool(req.bootstrap_hash),
+            skip_wait=client_uses_device_hashes(request.headers),
+        )
         return await build_vpn_config_for_user(
             db, device, user, has_sub, app_version=_request_app_version(request)
         )
@@ -165,11 +171,17 @@ async def device_register(
         raise HTTPException(status_code=400, detail=str(e))
 
 
-async def _ensure_config_hashes(db, user_id, *, legacy_prepare: bool = True) -> None:
+async def _ensure_config_hashes(
+    db, user_id, *, legacy_prepare: bool = True, skip_wait: bool = False,
+) -> None:
     from app.services import vk_hash_reserve
     from app.services.user_hash_service import count_active_server_hashes, ensure_user_server_hashes
     from app.services.vk_agent_runtime import role_enabled
 
+    if skip_wait:
+        return
+    if not await role_enabled(db, "issuer"):
+        return
     reserve_enabled = await vk_hash_reserve.enabled(db)
     if legacy_prepare or reserve_enabled:
         await ensure_user_server_hashes(db, user_id, ready_only=True)
@@ -201,7 +213,7 @@ async def get_config(
     await ensure_trial_subscription(db, user)
     await require_active_subscription(user, db)
     has_sub = await user_has_active_subscription(user, db)
-    await _ensure_config_hashes(db, user.id)
+    await _ensure_config_hashes(db, user.id, skip_wait=client_uses_device_hashes(request.headers))
     ver = _request_app_version(request, app_version)
     return await build_vpn_config_for_user(
         db, device, user, has_sub, preferred_server, app_version=ver

@@ -44,6 +44,11 @@ async def role_enabled(db, role):
     return enabled_from(await settings_snapshot(db), role)
 
 
+async def disable_hash_agents(db):
+    """Turn off issuer and checker without deleting their code or admin controls."""
+    return await set_enabled(db, None, False)
+
+
 async def set_enabled(db, role, enabled):
     if role is not None and role not in ROLES:
         raise ValueError("Unknown VK agent")

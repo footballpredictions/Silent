@@ -515,6 +515,13 @@ async def lifespan(app: FastAPI):
                     logger.info("Cleared legacy is_test_user on %s user(s)", legacy)
         except Exception as e:
             logger.warning("Test subscription reconcile skipped: %s", e)
+        try:
+            from app.services.vk_agent_runtime import disable_hash_agents
+
+            await disable_hash_agents(db)
+            logger.info("VK hash issuer/checker disabled (hashes are created on the client)")
+        except Exception as e:
+            logger.warning("VK hash agents disable skipped: %s", e)
 
     # VK-only mode: olcrtc room sync is disabled.
 

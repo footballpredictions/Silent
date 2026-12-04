@@ -61,7 +61,9 @@ func asCallUnavailableError(err error) (*CallUnavailableError, bool) {
 	return nil, false
 }
 
-func fatalCallError(resp map[string]interface{}) *CallUnavailableError {
+var errVKAccountRequired = errors.New("VK_ACCOUNT_REQUIRED")
+
+func fatalCallError(resp map[string]interface{}) error {
 	errObj, ok := resp["error"].(map[string]interface{})
 	if !ok {
 		return nil
@@ -69,6 +71,9 @@ func fatalCallError(resp map[string]interface{}) *CallUnavailableError {
 
 	code := vkErrorCode(errObj["error_code"])
 	msg, _ := errObj["error_msg"].(string)
+	if code == 960 || code == 9005 {
+		return fmt.Errorf("%w (error_code=%d)", errVKAccountRequired, code)
+	}
 	switch {
 	case code == 951, code == 954:
 		// VKCalls messages.*: call not found / invalid join link.
@@ -110,13 +115,20 @@ func vkCallsShouldRetry(err error) bool {
 
 // vkCallsShouldEscalateCaptcha — хост не должен уходить в n=9 из‑за outdated token.
 func vkCallsShouldEscalateCaptcha(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, errVKAccountRequired) {
+		return false
+	}
+	if hasVKUserAccessToken() {
 		return false
 	}
 	if vkCallsIsStaleAnonToken(err) || vkCallsIsFlood(err) || vkCallsIsInternalServerError(err) {
 		return false
 	}
 	if _, ok := asCallUnavailableError(err); ok {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	if strings.Contains(low, "call not found") || strings.Contains(low, "9000") {
 		return false
 	}
 	return true
@@ -426,7 +438,7 @@ func fetchVkCreds(ctx context.Context, link string, streamID int) (string, strin
 		return "", "", nil, fmt.Errorf("CAPTCHA_WAIT_REQUIRED: global lockout active")
 	}
 
-	if getVKAuthMode() == "vkcalls" {
+	if hasVKUserAccessToken() || getVKAuthMode() == "vkcalls" {
 		var lastVKCallsErr error
 		// До 5 попыток: сеть/flood/outdated token. Captcha/call — сразу стоп, без legacy.
 		for attempt := 1; attempt <= 5; attempt++ {
@@ -439,6 +451,9 @@ func fetchVkCreds(ctx context.Context, link string, streamID int) (string, strin
 				return user, pass, addrs, nil
 			}
 			lastVKCallsErr = err
+			if errors.Is(err, errVKAccountRequired) {
+				return "", "", nil, err
+			}
 			if callErr, ok := asCallUnavailableError(err); ok {
 				log.Printf("[STREAM %d] [VK Auth] VK Calls non-retryable call error — no legacy/captcha: %v", streamID, callErr)
 				return "", "", nil, callErr
@@ -493,6 +508,9 @@ func fetchVkCreds(ctx context.Context, link string, streamID int) (string, strin
 		}
 
 		lastErr = err
+		if errors.Is(err, errVKAccountRequired) {
+			return "", "", nil, err
+		}
 		log.Printf("[STREAM %d] [VK Auth] Failed with client_id=%s: %v", streamID, creds.ClientID, err)
 
 		if callErr, ok := asCallUnavailableError(err); ok {

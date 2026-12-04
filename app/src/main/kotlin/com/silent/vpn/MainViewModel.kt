@@ -66,6 +66,10 @@ import com.silent.vpn.service.VpnSessionState
 import com.silent.vpn.service.VpnTileConnect
 import com.silent.vpn.ui.screens.VpnState
 import com.silent.vpn.vk.HashParser
+import com.silent.vpn.vk.VkCallApi
+import com.silent.vpn.vk.VkLocalCallSet
+import com.silent.vpn.vk.VkOAuthActivity
+import com.silent.vpn.vk.VkOAuthUrls
 import com.silent.vpn.util.DebugLog
 import com.silent.vpn.util.DevicePlatform
 import com.silent.vpn.util.SessionTrace
@@ -188,6 +192,17 @@ class MainViewModel @Inject constructor(
 
     private val _hashReady = MutableStateFlow(isHashReady())
     val hashReady: StateFlow<Boolean> = _hashReady
+
+    private val _vkReady = MutableStateFlow(repo.usesDeviceVkHashes())
+    val vkReady: StateFlow<Boolean> = _vkReady
+    private val _vkUserId = MutableStateFlow(repo.getVkUserId().takeIf { it > 0L })
+    val vkUserId: StateFlow<Long?> = _vkUserId
+    private val _vkMsg = MutableStateFlow("")
+    val vkMsg: StateFlow<String> = _vkMsg
+    private val _vkBusy = MutableStateFlow(false)
+    val vkBusy: StateFlow<Boolean> = _vkBusy
+    private val _vkMainHashCount = MutableStateFlow(repo.mainVpnServerHashes().size)
+    val vkMainHashCount: StateFlow<Int> = _vkMainHashCount
 
     private val _statusMsg = MutableStateFlow("")
     val statusMsg: StateFlow<String> = _statusMsg
@@ -399,6 +414,57 @@ class MainViewModel @Inject constructor(
     private fun refreshHashState() {
         _bootstrapHash.value = repo.getBootstrapHash()
         _hashReady.value = isHashReady()
+        _vkReady.value = repo.usesDeviceVkHashes()
+        _vkUserId.value = repo.getVkUserId().takeIf { it > 0L }
+        _vkMainHashCount.value = repo.mainVpnServerHashes().size
+    }
+
+    fun vkLoginIntent(context: Context): Intent {
+        val state = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        DebugLog.i(
+            "MainViewModel",
+            "VK login start token=${!repo.getVkAccessToken().isNullOrBlank()} bootstrap=${!repo.getBootstrapHash().isNullOrBlank()} main=${repo.mainVpnServerHashes().size}",
+        )
+        stopVpnLocally(context)
+        repo.clearDeviceVkHashes()
+        refreshHashState()
+        return VkOAuthActivity.intent(context, VkOAuthUrls.buildAuthorizeUrl(state))
+    }
+
+    fun onVkLoginFailed(message: String?) {
+        _vkBusy.value = false
+        _vkMsg.value = message?.trim().orEmpty().ifBlank { "Вход в VK отменён" }
+    }
+
+    fun onVkAccountLinked(token: String?, userId: Long, context: Context) {
+        val access = token?.trim().orEmpty()
+        if (access.isBlank()) {
+            onVkLoginFailed("VK не вернул токен")
+            return
+        }
+        repo.saveVkAccessToken(access)
+        if (userId > 0L) repo.saveVkUserId(userId)
+        refreshHashState()
+        _vkMsg.value = "VK подключён. Создаю звонки…"
+        viewModelScope.launch {
+            _vkBusy.value = true
+            val hashes = VkCallApi.createCallHashes(access, VkLocalCallSet.TOTAL_COUNT)
+            hashes.onSuccess { created ->
+                runCatching { VkLocalCallSet.fromCreated(created) }
+                    .onSuccess { set ->
+                        repo.applyLocalCallSet(set)
+                        refreshHashState()
+                        _vkMsg.value = "Готово: 1 временный канал и ${set.mainHashes.size} основных"
+                        reconnectBootstrapAfterVkHashes(context)
+                    }
+                    .onFailure {
+                        _vkMsg.value = it.message ?: "Не удалось разобрать хеши VK"
+                    }
+            }.onFailure {
+                _vkMsg.value = it.message ?: "Не удалось создать звонки VK"
+            }
+            _vkBusy.value = false
+        }
     }
 
     /** После login bootstrap VPN отключается; legacy prefs очищаем. */
@@ -2080,9 +2146,14 @@ class MainViewModel @Inject constructor(
                         if (persistToRepoCache) {
                             repo.cacheVpnConfig(Gson().toJson(candidate))
                         }
-                        runCatching { repo.getApi().getVpnHashes() }.getOrNull()?.let { hres ->
-                            if (hres.isSuccessful) {
-                                vpnConfig = mergeHashesIntoConfig(hres, fp, vpnConfig!!)
+                        if (repo.usesDeviceVkHashes()) {
+                            val local = repo.mainVpnServerHashes()
+                            if (local.isNotEmpty()) vpnConfig = vpnConfig!!.copy(vk_hashes = local)
+                        } else {
+                            runCatching { repo.getApi().getVpnHashes() }.getOrNull()?.let { hres ->
+                                if (hres.isSuccessful) {
+                                    vpnConfig = mergeHashesIntoConfig(hres, fp, vpnConfig!!)
+                                }
                             }
                         }
                     } else {
@@ -2443,6 +2514,10 @@ class MainViewModel @Inject constructor(
         fp: String,
         vpnConfig: VpnConfig,
     ): VpnConfig {
+        if (repo.usesDeviceVkHashes()) {
+            val local = repo.mainVpnServerHashes()
+            return if (local.isNotEmpty()) vpnConfig.copy(vk_hashes = local) else vpnConfig
+        }
         if (!hres.isSuccessful) return vpnConfig
         val body = hres.body()
         val hashItems = body?.toHashItems().orEmpty()
@@ -2464,6 +2539,7 @@ class MainViewModel @Inject constructor(
 
     /** Скачать список хешей с сервера; bootstrap убрать только при ≥1 активном серверном хеше. */
     private suspend fun syncServerHashes(preferPublicOnly: Boolean = false): List<HashItemDto> {
+        if (repo.usesDeviceVkHashes()) return repo.getSavedHashItems()
         val result = repo.fetchAndSaveHashItems(preferPublicOnly = preferPublicOnly)
         if (result.isFailure) {
             Log.w("MainViewModel", "syncServerHashes: ${result.exceptionOrNull()?.message}")
@@ -2841,13 +2917,36 @@ class MainViewModel @Inject constructor(
         return repo.apiBaseCandidates(WdttTunnelManager.lastWgAddress())
     }
 
+    /** После создания своих хешей останавливаем старый bootstrap и поднимаем канал уже с token. */
+    private fun reconnectBootstrapAfterVkHashes(context: Context) {
+        viewModelScope.launch {
+            bootstrapConnectingInternal = true
+            _bootstrapConnecting.value = true
+            _vpnState.value = VpnState.DISCONNECTED
+            stopVpnLocally(context)
+            repeat(25) {
+                if (!SilentVpnService.isRunning && !WdttTunnelManager.running.value) return@repeat
+                delay(200)
+            }
+            bootstrapConnectingInternal = false
+            ensureBootstrapVpn(context)
+        }
+    }
+
     /** Автоподключение bootstrap VPN на экране входа (хеш зашит в BuildConfig). */
     fun ensureBootstrapForAuthFlow(context: Context) {
         if (logoutTransitionActive) return
         if (_bootstrapExpired.value) return
         reconcileLoginBootstrapSession(context)
+        if (repo.getVkAccessToken().isNullOrBlank()) return
         if (!isHashReady()) return
         if (bootstrapVpnMode && SilentVpnService.isRunning && WdttTunnelManager.tunnelReady.value) return
+        if (repo.usesDeviceVkHashes() && !repo.getVkAccessToken().isNullOrBlank() &&
+            !WdttTunnelManager.tunnelReady.value && bootstrapConnectingInternal
+        ) {
+            reconnectBootstrapAfterVkHashes(context)
+            return
+        }
         if (_vpnState.value != VpnState.CONNECTING && !bootstrapConnectingInternal) {
             ensureBootstrapVpn(context)
         }
@@ -3827,13 +3926,17 @@ class MainViewModel @Inject constructor(
             WdttTunnelManager.traceApp("bootstrap_skip", "bootstrap пропущен: сессия истекла")
             return
         }
+        if (repo.getVkAccessToken().isNullOrBlank()) {
+            WdttTunnelManager.traceApp("bootstrap_skip", "bootstrap пропущен: нет VK token")
+            return
+        }
         if (repo.isLoggedIn()) {
             WdttTunnelManager.traceApp("bootstrap_skip", "bootstrap пропущен: уже вошли")
             return
         }
         // Bootstrap всегда VK/WDTT — olcrtc только для основного VPN после входа.
         if (!isHashReady()) {
-            WdttTunnelManager.traceApp("bootstrap_skip", "bootstrap пропущен: нет хеша в сборке", isError = true)
+            WdttTunnelManager.traceApp("bootstrap_skip", "bootstrap пропущен: нет локального хеша VK")
             return
         }
         if (bootstrapConnectingInternal) {
@@ -4036,20 +4139,34 @@ class MainViewModel @Inject constructor(
         if (res.isSuccessful) {
             val cfg = res.body()!!
             repo.saveSessionDeviceId(cfg.device_id)
-            repo.cacheVpnConfig(Gson().toJson(cfg))
+            val local = repo.mainVpnServerHashes()
+            val stored = if (local.isNotEmpty()) cfg.copy(vk_hashes = local) else cfg
+            repo.cacheVpnConfig(Gson().toJson(stored))
+            repo.mergeSavedHashesIntoCachedConfig()
             _sessionDeviceId.value = cfg.device_id
+            _vpnError.value = null
             return true
         }
         val bodyStr = res.errorBody()?.string() ?: ""
         DebugLog.e("MainViewModel", "device/register HTTP ${res.code()}: ${bodyStr.take(200)}")
+        val detail = parseError(bodyStr)
+        if (res.code() == 503 && detail?.startsWith("VPN-хеши ещё готовятся.") == true) {
+            if (repo.usesDeviceVkHashes()) {
+                DebugLog.i("MainViewModel", "register 503 ignored: device hashes ready")
+                _vpnError.value = null
+                return true
+            }
+            _vpnError.value = detail
+            return true
+        }
         if (res.code() == 402) {
             // Subscription expired — user is authenticated but has no active plan.
             // Don't clear tokens: let caller navigate to main with a renewal prompt.
-            _vpnError.value = parseError(bodyStr)
+            _vpnError.value = detail
                 ?: "Пробный период закончился. Для продолжения оформите подписку."
             return false
         }
-        _authError.value = parseError(bodyStr)
+        _authError.value = detail
             ?: "Достигнут лимит устройств (3). Выйдите на другом устройстве."
         if (clearTokensOnFailure) {
             repo.clearSessionFingerprint()
@@ -4888,16 +5005,21 @@ class MainViewModel @Inject constructor(
         }
         repo.saveSessionDeviceId(cfg.device_id)
         _sessionDeviceId.value = cfg.device_id
-        val hres = repo.getApi().getVpnHashes()
-        if (hres.isSuccessful) {
-            val body = hres.body()
-            val hashItems = body?.toHashItems().orEmpty()
-            if (hashItems.isNotEmpty()) {
-                repo.saveHashItems(hashItems)
-                clearBootstrapIfServerHashesReady(hashItems)
+        if (!repo.usesDeviceVkHashes()) {
+            val hres = repo.getApi().getVpnHashes()
+            if (hres.isSuccessful) {
+                val body = hres.body()
+                val hashItems = body?.toHashItems().orEmpty()
+                if (hashItems.isNotEmpty()) {
+                    repo.saveHashItems(hashItems)
+                    clearBootstrapIfServerHashesReady(hashItems)
+                }
+                val serverHashes = hashItems.activeServerHashes().map { it.hash }
+                if (serverHashes.isNotEmpty()) cfg = cfg.copy(vk_hashes = serverHashes)
             }
-            val serverHashes = hashItems.activeServerHashes().map { it.hash }
-            if (serverHashes.isNotEmpty()) cfg = cfg.copy(vk_hashes = serverHashes)
+        } else {
+            val local = repo.mainVpnServerHashes()
+            if (local.isNotEmpty()) cfg = cfg.copy(vk_hashes = local)
         }
         repo.cacheVpnConfig(Gson().toJson(cfg))
         repo.mergeSavedHashesIntoCachedConfig()
@@ -5898,10 +6020,11 @@ class MainViewModel @Inject constructor(
     }
 
     private fun applyBootstrapHash(config: VpnConfig): VpnConfig {
-        val hashes = config.vk_hashes.filter { it.isNotBlank() }
-        if (hashes.isNotEmpty()) return config
-        val boot = repo.getBootstrapHash() ?: return config
-        return config.copy(vk_hashes = listOf(boot))
+        val hashes = com.silent.vpn.vk.VkHashReplace.hashesForBootstrap(
+            repo.getBootstrapHash(),
+            config.vk_hashes,
+        )
+        return if (hashes.isEmpty()) config else config.copy(vk_hashes = hashes)
     }
 
     private fun parseError(body: String): String? {

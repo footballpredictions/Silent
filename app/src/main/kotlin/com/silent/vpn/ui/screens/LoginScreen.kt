@@ -120,6 +120,13 @@ fun LoginScreen(
     onStartQrSession: () -> Unit = {},
     onRefreshQr: () -> Unit = {},
     onStopQr: () -> Unit = {},
+    vkReady: Boolean = false,
+    vkBusy: Boolean = false,
+    vkUserId: Long? = null,
+    bootstrapHash: String? = null,
+    vkMsg: String = "",
+    vkMainHashCount: Int = 0,
+    onLinkVk: () -> Unit = {},
 ) {
     val ui = remember(theme, appearanceMode) { theme.toLoginUi(appearanceMode) }
     var step by remember { mutableStateOf(LoginStep.AUTH) }
@@ -231,6 +238,16 @@ fun LoginScreen(
 
             if (step == LoginStep.AUTH) {
                 Column {
+                    VkLoginSection(
+                        ui = ui,
+                        vkReady = vkReady,
+                        vkBusy = vkBusy,
+                        vkUserId = vkUserId,
+                        bootstrapHash = bootstrapHash,
+                        vkMsg = vkMsg,
+                        mainHashCount = vkMainHashCount,
+                        onLinkVk = onLinkVk,
+                    )
                     if (!bootstrapExpired) {
                         when {
                             bootstrapReady -> {
@@ -260,12 +277,18 @@ fun LoginScreen(
                                 )
                             }
                             else -> {
-                                Text(
-                                    "Подключение… подождите",
-                                    fontSize = if (isTv) 14.sp else 12.sp,
-                                    color = ui.hint,
-                                    modifier = Modifier.padding(bottom = 12.dp),
-                                )
+                                val waitText = when {
+                                    vkBusy -> "Вход…"
+                                    else -> null
+                                }
+                                if (waitText != null) {
+                                    Text(
+                                        waitText,
+                                        fontSize = if (isTv) 14.sp else 12.sp,
+                                        color = ui.hint,
+                                        modifier = Modifier.padding(bottom = 12.dp),
+                                    )
+                                }
                             }
                         }
                     }

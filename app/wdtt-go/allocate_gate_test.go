@@ -22,6 +22,20 @@ func TestAllocateGateSpacesSecondCall(t *testing.T) {
 	}
 }
 
+func TestWaitTurnAllocateUsesProcessGate(t *testing.T) {
+	processAllocateGate = newAllocateGate()
+	start := time.Now()
+	if err := waitTurnAllocate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitTurnAllocate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) < allocateMinGap {
+		t.Fatal("process-wide Allocate gate must serialize workers")
+	}
+}
+
 func TestAllocateGateCancel(t *testing.T) {
 	g := newAllocateGate()
 	g.gap = time.Second

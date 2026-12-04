@@ -44,6 +44,7 @@ object LibClientBinary {
         libDir: String,
         filesDir: File,
         transportNetworkHandle: Long? = null,
+        extraEnv: Map<String, String> = emptyMap(),
     ): Process {
         if (!AppIntegrity.ensureOkForVpn(context)) {
             throw GeneralSecurityException(AppIntegrity.failMessage())
@@ -52,7 +53,7 @@ object LibClientBinary {
         val commands = cmd.toMutableList()
         commands[0] = primary
         try {
-            return buildProcess(commands, libDir, filesDir, transportNetworkHandle).start()
+            return buildProcess(commands, libDir, filesDir, transportNetworkHandle, extraEnv).start()
         } catch (e: IOException) {
             if (!DevicePlatform.isTv(context)) throw e
             val fallback = resolveCodeCacheFallback(context)
@@ -63,17 +64,21 @@ object LibClientBinary {
             commands[0] = fallback
             DebugLog.w("LibClientBinary", "exec primary failed (${e.message}), retry $fallback")
             WdttTunnelManager.traceApp("libclient_fallback", "primary exec failed, retry codeCache")
-            return buildProcess(commands, libDir, filesDir, transportNetworkHandle).start()
+            return buildProcess(commands, libDir, filesDir, transportNetworkHandle, extraEnv).start()
         }
     }
 
     private fun buildProcess(
         cmd: List<String>, libDir: String, filesDir: File, transportNetworkHandle: Long?,
+        extraEnv: Map<String, String> = emptyMap(),
     ): ProcessBuilder =
         ProcessBuilder(cmd).apply {
             directory(filesDir)
             redirectErrorStream(true)
             environment()["LD_LIBRARY_PATH"] = libDir
+            extraEnv.forEach { (key, value) ->
+                if (key.isNotBlank() && value.isNotBlank()) environment()[key] = value
+            }
             if (transportNetworkHandle != null) {
                 environment()["SILENT_WDTT_UNDERLYING_NETWORK"] = transportNetworkHandle.toULong().toString()
             }

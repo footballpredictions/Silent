@@ -45,6 +45,24 @@ class HashParserTest {
     }
 
     @Test
+    fun `ok join page and raw ok code become a hash`() {
+        assertEquals(
+            "AbCdEf123456",
+            HashParser.hashFromStartedCall("https://ok.ru/joincall/AbCdEf123456", ""),
+        )
+        assertEquals(
+            "okJoinCode_43chars_fixtureValuexx",
+            HashParser.hashFromStartedCall("okJoinCode_43chars_fixtureValuexx", ""),
+        )
+    }
+
+    @Test
+    fun `empty calls start links stay without a hash`() {
+        assertEquals(null, HashParser.hashFromStartedCall("", ""))
+        assertEquals(null, HashParser.hashFromStartedCall("   ", "https://vk.com/call/"))
+    }
+
+    @Test
     fun `extract rejects garbage`() {
         assertNull(HashParser.extract(""))
         assertNull(HashParser.extract("   "))

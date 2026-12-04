@@ -21,8 +21,9 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-/** Debug: фиксированный VK-хеш для bootstrap VPN на экране входа. Release — только через -PbootstrapVkHash. */
+/** Значение по умолчанию для локальной debug-сборки. */
 private val debugBootstrapVkHash = "T5oeMQkn6iF1XfUfhxGQ0h6j4lHEoJ5wTGEyi1Q_2cc"
+private val requestedBootstrapVkHash = providers.gradleProperty("bootstrapVkHash").orNull?.trim()?.takeIf { it.isNotEmpty() }
 
 fun sha256FileHex(f: File): String {
     if (!f.isFile) return ""
@@ -128,11 +129,10 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfigs.findByName("release")?.let { signingConfig = it }
-            val releaseHash = (project.findProperty("bootstrapVkHash") as String?)?.trim()?.takeIf { it.isNotEmpty() }
             buildConfigField(
                 "String",
                 "BOOTSTRAP_VK_HASH",
-                "\"${releaseHash ?: debugBootstrapVkHash}\"",
+                "\"${requestedBootstrapVkHash ?: debugBootstrapVkHash}\"",
             )
             // Integrity pins (AppIntegrity) — хеши из jniLibs + отпечаток release-сертификата
             buildConfigField("String", "RELEASE_CERT_SHA256", "\"$releaseCertSha\"")
@@ -149,7 +149,7 @@ android {
             if (transportLab) versionNameSuffix = "-udp-20261102"
             resValue("string", "app_name", when { transportLab -> "Silent VPN (UDP-тест)"; whitelistCatalogTest -> "Silent VPN (каталог-тест)"; else -> "Silent VPN (debug)" })
             buildConfigField("boolean", "WHITELIST_CATALOG_TEST", whitelistCatalogTest.toString())
-            buildConfigField("String", "BOOTSTRAP_VK_HASH", "\"$debugBootstrapVkHash\"")
+            buildConfigField("String", "BOOTSTRAP_VK_HASH", "\"${requestedBootstrapVkHash ?: debugBootstrapVkHash}\"")
             // Debug: пустые pins → AppIntegrity пропускает проверки
             buildConfigField("String", "RELEASE_CERT_SHA256", "\"\"")
             buildConfigField("String", "LIBCLIENT_SHA256_ARM64", "\"\"")
@@ -284,8 +284,7 @@ gradle.taskGraph.whenReady {
         task.project == project && releaseTasks.any { task.name.equals(it, ignoreCase = true) }
     }
     if (buildingRelease) {
-        val releaseHash = (project.findProperty("bootstrapVkHash") as String?)?.trim()?.takeIf { it.isNotEmpty() }
-        if (releaseHash == null) {
+        if (requestedBootstrapVkHash == null) {
             throw GradleException(
                 """
                 Release-сборка Android: нужен актуальный VK bootstrap-хеш.

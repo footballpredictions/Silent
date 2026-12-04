@@ -7,10 +7,12 @@ package com.silent.vpn.data
 object HashChannelHelper {
     const val WORKERS_PER_GROUP = 9
     const val MAX_WORKERS_PER_HASH = 27
-    const val MAX_HASHES = 4
+    const val MAX_HASHES = 7
     const val LIBCLIENT_MAX_WORKERS = 108
-    /** Дефолт для пользователя: 7 групп × 9 (между 36 и max 108). */
-    const val DEFAULT_TOTAL_WORKERS = 63
+    /** Рабочий шаг на хеш: 9 / 18 / 27. Дефолт — две группы на хеш. */
+    const val WORKERS_PER_HASH_DEFAULT = 18
+    /** 4 хеша × 18 потоков. */
+    const val DEFAULT_TOTAL_WORKERS = 72
     /**
      * Авто/ручная капча (legacy) — запасной режим: одна группа.
      * Иначе 63 воркера = десятки капч, если основной VK Calls недоступен.
@@ -18,7 +20,8 @@ object HashChannelHelper {
     const val LEGACY_CAPTCHA_WORKERS = WORKERS_PER_GROUP
 
     fun maxTotalWorkers(activeHashCount: Int): Int =
-        activeHashCount.coerceIn(1, MAX_HASHES) * MAX_WORKERS_PER_HASH
+        (activeHashCount.coerceIn(1, MAX_HASHES) * MAX_WORKERS_PER_HASH)
+            .coerceAtMost(LIBCLIENT_MAX_WORKERS)
 
     /** Как backend recommended_stream_count: activeHashes × 27 (max 108). */
     fun recommendedTotalWorkers(activeHashCount: Int): Int =
@@ -53,6 +56,11 @@ object HashChannelHelper {
 
     fun workersForLibclient(totalWorkers: Int, activeHashCount: Int): Int =
         normalizeTotalWorkers(totalWorkers, activeHashCount.coerceIn(1, MAX_HASHES))
+
+    fun defaultTotalWorkers(activeHashCount: Int): Int {
+        val hashes = activeHashCount.coerceIn(1, MAX_HASHES)
+        return normalizeTotalWorkers(hashes * WORKERS_PER_HASH_DEFAULT, hashes)
+    }
 
     fun workersForHashSlot(totalWorkers: Int, hashIndex: Int, activeHashCount: Int): Int {
         if (hashIndex < 0 || hashIndex >= activeHashCount.coerceAtLeast(1)) return 0

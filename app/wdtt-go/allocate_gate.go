@@ -7,6 +7,20 @@ import (
 )
 
 const allocateMinGap = 100 * time.Millisecond
+const allocateAccountGap = 160 * time.Millisecond
+
+var processAllocateGate = newAllocateGate()
+
+func waitTurnAllocate(ctx context.Context) error {
+	gap := allocateMinGap
+	if hasVKUserAccessToken() {
+		gap = allocateAccountGap
+	}
+	processAllocateGate.mu.Lock()
+	processAllocateGate.gap = gap
+	processAllocateGate.mu.Unlock()
+	return processAllocateGate.Wait(ctx)
+}
 
 type allocateGate struct {
 	mu   sync.Mutex

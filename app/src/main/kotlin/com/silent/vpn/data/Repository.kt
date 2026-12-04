@@ -232,6 +232,9 @@ class SilentRepository @Inject constructor(
                     req = req.newBuilder().header("Authorization", "Bearer $token").build()
                 }
                 req = req.newBuilder().header("X-App-Version", BuildConfig.VERSION_NAME).build()
+                if (usesDeviceVkHashes()) {
+                    req = req.newBuilder().header("X-Device-Owned-Hashes", "1").build()
+                }
                 // HTTPS по IP: nginx ждёт Host nip.io. Туннель 10.66.66.1 — нет
                 // (иначе :80 301 → POST register становится GET → 404).
                 ApiHostHeaderPolicy.nipIoHostHeader(req.url.host, nipHost)?.let { hostHdr ->
@@ -1585,16 +1588,56 @@ class SilentRepository @Inject constructor(
         }.apply()
     }
 
-    /** VK-хеш для bootstrap VPN на экране входа — зашит в BuildConfig при сборке. */
-    fun getBootstrapHash(): String? =
-        com.silent.vpn.BuildConfig.BOOTSTRAP_VK_HASH.trim().takeIf { it.isNotBlank() }
+    fun usesDeviceVkHashes(): Boolean =
+        !getVkAccessToken().isNullOrBlank() &&
+            !prefs.getString(PREF_BOOTSTRAP_HASH, null).isNullOrBlank() &&
+            hasMainVpnServerHashes()
 
-    fun saveBootstrapHash(@Suppress("UNUSED_PARAMETER") hash: String?) {
-        // Хеш задаётся при сборке (debug — фиксированный, release — -PbootstrapVkHash).
+    /** Bootstrap: локальный хеш, созданный после входа в VK. */
+    fun getBootstrapHash(): String? =
+        prefs.getString(PREF_BOOTSTRAP_HASH, null)?.trim()?.takeIf { it.isNotBlank() }
+
+    fun saveBootstrapHash(hash: String?) {
+        prefs.edit().apply {
+            val value = hash?.trim().orEmpty()
+            if (value.isBlank()) remove(PREF_BOOTSTRAP_HASH) else putString(PREF_BOOTSTRAP_HASH, value)
+        }.apply()
     }
 
-    /** После login bootstrap VPN отключается; embedded-хеш в BuildConfig не трогаем. */
+    /** Стереть bootstrap и основные хеши в prefs, чтобы старые слоты не уходили в libclient. */
+    fun clearDeviceVkHashes() {
+        prefs.edit()
+            .remove(PREF_BOOTSTRAP_HASH)
+            .remove(PREF_SAVED_HASH_ITEMS)
+            .remove(PREF_SAVED_HASH_ITEMS_TS)
+            .commit()
+        replaceCachedConfigHashes(emptyList())
+    }
+
+    fun applyLocalCallSet(set: com.silent.vpn.vk.VkLocalCallSet) {
+        val items = com.silent.vpn.vk.VkHashReplace.replaceItems(set.toServerItems())
+        val boot = set.bootstrapHash.trim()
+        prefs.edit()
+            .remove(PREF_BOOTSTRAP_HASH)
+            .remove(PREF_SAVED_HASH_ITEMS)
+            .remove(PREF_SAVED_HASH_ITEMS_TS)
+            .putString(PREF_BOOTSTRAP_HASH, boot)
+            .putString(PREF_SAVED_HASH_ITEMS, Gson().toJson(items))
+            .putLong(PREF_SAVED_HASH_ITEMS_TS, System.currentTimeMillis())
+            .commit()
+        replaceCachedConfigHashes(mainVpnServerHashes())
+    }
+
+    private fun replaceCachedConfigHashes(hashes: List<String>) {
+        val json = getCachedVpnConfigRaw() ?: return
+        val cfg = runCatching { Gson().fromJson(json, VpnConfig::class.java) }.getOrNull() ?: return
+        if (cfg.vk_hashes == hashes) return
+        cacheVpnConfig(Gson().toJson(cfg.copy(vk_hashes = hashes)))
+    }
+
+    /** После login bootstrap VPN отключается; локальный хеш аккаунта VK не стираем. */
     fun clearBootstrapHash() {
+        if (usesDeviceVkHashes()) return
         if (!prefs.contains(PREF_BOOTSTRAP_HASH)) return
         prefs.edit().remove(PREF_BOOTSTRAP_HASH).apply()
     }
@@ -1648,10 +1691,7 @@ class SilentRepository @Inject constructor(
     fun mergeSavedHashesIntoCachedConfig() {
         val hashes = mainVpnServerHashes().ifEmpty { resolveConnectVkHashes(emptyList()) }
         if (hashes.isEmpty()) return
-        val json = getCachedVpnConfigRaw() ?: return
-        val cfg = runCatching { Gson().fromJson(json, VpnConfig::class.java) }.getOrNull() ?: return
-        if (cfg.vk_hashes == hashes) return
-        cacheVpnConfig(Gson().toJson(cfg.copy(vk_hashes = hashes)))
+        replaceCachedConfigHashes(hashes)
         Log.i(TAG, "cached VPN config vk_hashes updated from saved items (${hashes.size})")
     }
 
@@ -2897,8 +2937,9 @@ suspend fun resolveOlcrtcConfigForConnect(): OlcrtcPublicConfig? {
         sessionEscalateLevel = 0
     }
 
-    /** vkcalls→auto→manual. false = уже manual. */
+    /** vkcalls→auto→manual. false = уже manual. С токеном аккаунта капча/legacy не поднимаем. */
     fun escalateVkCredSession(): Boolean {
+        if (!getVkAccessToken().isNullOrBlank()) return false
         val current = getEffectiveVkCredStrategy()
         if (current == VK_CRED_MANUAL) return false
         if (current == VK_CRED_AUTO) {
@@ -2916,10 +2957,15 @@ suspend fun resolveOlcrtcConfigForConnect(): OlcrtcPublicConfig? {
         return false
     }
 
-    fun resolveVkCredLaunchParams(): VkCredLaunchParams = when (getEffectiveVkCredStrategy()) {
-        VK_CRED_AUTO -> VkCredLaunchParams(vkAuthMode = "legacy", captchaMode = "auto")
-        VK_CRED_MANUAL -> VkCredLaunchParams(vkAuthMode = "legacy", captchaMode = "manual")
-        else -> VkCredLaunchParams(vkAuthMode = "vkcalls", captchaMode = "auto")
+    fun resolveVkCredLaunchParams(): VkCredLaunchParams {
+        if (!getVkAccessToken().isNullOrBlank()) {
+            return VkCredLaunchParams(vkAuthMode = "vkcalls", captchaMode = "auto")
+        }
+        return when (getEffectiveVkCredStrategy()) {
+            VK_CRED_AUTO -> VkCredLaunchParams(vkAuthMode = "legacy", captchaMode = "auto")
+            VK_CRED_MANUAL -> VkCredLaunchParams(vkAuthMode = "legacy", captchaMode = "manual")
+            else -> VkCredLaunchParams(vkAuthMode = "vkcalls", captchaMode = "auto")
+        }
     }
 
     /** Авто/ручная — запасной путь с капчей (не основной VK Calls). */
@@ -2946,20 +2992,22 @@ suspend fun resolveOlcrtcConfigForConnect(): OlcrtcPublicConfig? {
 
     fun getTotalWorkers(activeHashCount: Int = getSavedHashItems().activeServerHashCount().coerceAtLeast(1)): Int {
         val capped = activeHashCount.coerceIn(1, HashChannelHelper.MAX_HASHES)
+        val freshDefault = HashChannelHelper.defaultTotalWorkers(capped)
         if (!BuildConfig.DEBUG) {
-            return HashChannelHelper.normalizeTotalWorkers(
-                HashChannelHelper.DEFAULT_TOTAL_WORKERS,
-                capped,
-            )
+            return freshDefault
         }
         val max = HashChannelHelper.maxTotalWorkers(capped)
         if (prefs.contains(PREF_HASH_TOTAL_WORKERS)) {
             val raw = prefs.getInt(PREF_HASH_TOTAL_WORKERS, HashChannelHelper.WORKERS_PER_GROUP)
-            if (raw > max) {
+            val use = if (raw == 63) freshDefault else raw
+            if (use > max) {
                 saveTotalWorkers(max, capped)
                 return max
             }
-            return HashChannelHelper.normalizeTotalWorkers(raw, capped)
+            if (use != raw) {
+                saveTotalWorkers(use, capped)
+            }
+            return HashChannelHelper.normalizeTotalWorkers(use, capped)
         }
         if (!prefs.getBoolean(PREF_HASH_LEGACY_MIGRATED, false) &&
             prefs.contains(PREF_HASH_CHANNELS_PER_HASH)
@@ -2972,10 +3020,7 @@ suspend fun resolveOlcrtcConfigForConnect(): OlcrtcPublicConfig? {
                 .apply()
             return migrated
         }
-        val firstInstall = HashChannelHelper.normalizeTotalWorkers(
-            HashChannelHelper.DEFAULT_TOTAL_WORKERS,
-            capped,
-        )
+        val firstInstall = HashChannelHelper.defaultTotalWorkers(capped)
         saveTotalWorkers(firstInstall, capped)
         return firstInstall
     }
@@ -3398,6 +3443,7 @@ suspend fun resolveOlcrtcConfigForConnect(): OlcrtcPublicConfig? {
     }
 
     private suspend fun fetchHashItemsOnce(api: SilentApi = getApi()): Result<List<HashItemDto>> {
+        if (usesDeviceVkHashes()) return Result.success(getSavedHashItems())
         return try {
             val res = api.getVpnHashes()
             if (res.code() == 401 && refreshAccessToken()) {

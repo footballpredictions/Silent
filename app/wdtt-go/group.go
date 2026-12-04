@@ -147,8 +147,6 @@ func WorkerGroup(
 	// Сигнализируем следующей группе (как reference proxy-turn-vk-android: 2 с форы)
 	handoff(true)
 
-	allocateTicker := newAllocateGate()
-
 	for i, wid := range workerIDs {
 		wg.Add(1)
 
@@ -197,7 +195,7 @@ func WorkerGroup(
 				credsSnapshot.TurnURLs = cloneStringSlice(creds.TurnURLs)
 				credsMu.RUnlock()
 
-				if waitErr := allocateTicker.Wait(ctx); waitErr != nil {
+				if waitErr := waitTurnAllocate(ctx); waitErr != nil {
 					return
 				}
 

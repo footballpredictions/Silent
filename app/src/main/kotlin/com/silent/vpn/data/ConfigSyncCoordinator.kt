@@ -200,7 +200,9 @@ object ConfigSyncCoordinator {
         Log.i(TAG, "sync: hashes=$needHashes theme=$needTheme profile=$needProfile")
         DebugLog.i(TAG, "sync: hashes=$needHashes theme=$needTheme profile=$needProfile")
 
-        if (needHashes) {
+        if (needHashes && repo.usesDeviceVkHashes()) {
+            repo.saveSyncHashesRev(state.hashes)
+        } else if (needHashes) {
             val itemsResult = repo.fetchAndSaveHashItemsForSync()
             val items = itemsResult.getOrNull().orEmpty()
             if (items.isNotEmpty()) {

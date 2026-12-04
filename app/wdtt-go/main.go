@@ -177,6 +177,10 @@ func main() {
 	setupGlobalResolver()
 	activeCaptchaMode := setCaptchaMode(*captchaMode)
 	activeVKAuthMode := setVKAuthMode(*vkAuthMode)
+	setVKUserAccessToken(os.Getenv(vkUserAccessTokenEnv))
+	if hasVKUserAccessToken() {
+		log.Printf("[КЛИЕНТ] VK account token loaded (%d chars)", len(getVKUserAccessToken()))
+	}
 
 	if *peerAddr == "" || *vkHash == "" {
 		log.Fatal("[КЛИЕНТ] Нужны -peer и -vk")

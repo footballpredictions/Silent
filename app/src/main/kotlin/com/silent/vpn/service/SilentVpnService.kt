@@ -625,7 +625,8 @@ class SilentVpnService : Service() {
             // Main VPN: сверка подписки на LTE — bootstrap при старте.
             // Пока туннель живёт без перезапуска — режет сервер (WG kick), не клиентский GETCONF.
             val requireGetconf = false
-            val fastWgCache = !isBootstrap && !apiWg.isNullOrBlank()
+            // Основной VPN: только GETCONF. Ранний кеш даёт UP, потом GETCONF — второе переподключение.
+            val fastWgCache = connectFromTile && !isBootstrap && !apiWg.isNullOrBlank()
             if (connectFromTile) {
                 DebugLog.i(
                     "VpnService",
@@ -638,24 +639,31 @@ class SilentVpnService : Service() {
                 AppEntryPoint::class.java,
             ).silentRepository()
             val vkCred = launchRepo.resolveVkCredLaunchParams()
+            val connectWorkers = totalWorkers
+            val connectHashes = if (isBootstrap) {
+                libclientHashes
+            } else {
+                HashChannelHelper.hashesForLibclient(wdttHashes, connectWorkers)
+            }
 
             WdttTunnelManager.traceApp(
                 "service_connect",
-                "SilentVpnService connect bootstrap=$isBootstrap workers=$totalWorkers hashes=${libclientHashes.size}",
+                "SilentVpnService connect bootstrap=$isBootstrap workers=$connectWorkers hashes=${connectHashes.size}",
             )
             WdttTunnelManager.start(
                 this,
                 WdttTunnelManager.Params(
                     serverIp = obj.getString("server_ip"),
                     serverPort = obj.getInt("server_port"),
-                    vkHashes = libclientHashes.ifEmpty { wdttHashes },
+                    vkHashes = connectHashes.ifEmpty { wdttHashes },
                     wdttPassword = obj.getString("wdtt_password"),
                     deviceId = libclientDeviceId,
                     workers = if (com.silent.vpn.BuildConfig.TRANSPORT_LAB && !isBootstrap)
-                        launchRepo.resolveWorkersForLibclient(activeHashCount) else totalWorkers,
+                        launchRepo.resolveWorkersForLibclient(activeHashCount) else connectWorkers,
                     activeHashCount = activeHashCount,
                     captchaMode = vkCred.captchaMode,
                     vkAuthMode = vkCred.vkAuthMode,
+                    vkAccessToken = launchRepo.getVkAccessToken().orEmpty(),
                     adaptiveRelays = com.silent.vpn.BuildConfig.UDP_RELAY_QUALITY && !isBootstrap,
                     apiWgConfig = apiWg,
                     isBootstrap = isBootstrap,
@@ -668,7 +676,7 @@ class SilentVpnService : Service() {
             )
             DebugLog.i(
                 "VpnService",
-                "WDTT n=$totalWorkers vk=${libclientHashes.size}/$activeHashCount hashes requireGetconf=$requireGetconf",
+                "WDTT n=$connectWorkers vk=${connectHashes.size}/$activeHashCount hashes requireGetconf=$requireGetconf",
             )
             isRunning = true
             SessionTrace.mark("SilentVpnService.connect", "isRunning=true")
@@ -2359,11 +2367,9 @@ class SilentVpnService : Service() {
 
     private fun repoResolveTotalWorkers(activeHashCount: Int): Int {
         val activeHashes = activeHashCount.coerceIn(1, HashChannelHelper.MAX_HASHES)
+        val freshDefault = HashChannelHelper.defaultTotalWorkers(activeHashes)
         if (!BuildConfig.DEBUG) {
-            return HashChannelHelper.workersForLibclient(
-                HashChannelHelper.normalizeTotalWorkers(HashChannelHelper.DEFAULT_TOTAL_WORKERS, activeHashes),
-                activeHashes,
-            )
+            return HashChannelHelper.workersForLibclient(freshDefault, activeHashes)
         }
         val prefs = SilentPrefs.open(this)
         val max = HashChannelHelper.maxTotalWorkers(activeHashes)
@@ -2373,7 +2379,8 @@ class SilentVpnService : Service() {
                     SilentRepository.PREF_HASH_TOTAL_WORKERS,
                     HashChannelHelper.WORKERS_PER_GROUP,
                 )
-                if (raw > max) max else HashChannelHelper.normalizeTotalWorkers(raw, activeHashes)
+                val use = if (raw == 63) freshDefault else raw
+                if (use > max) max else HashChannelHelper.normalizeTotalWorkers(use, activeHashes)
             }
             prefs.contains(SilentRepository.PREF_HASH_CHANNELS_PER_HASH) &&
                 !prefs.getBoolean(SilentRepository.PREF_HASH_LEGACY_MIGRATED, false) -> {
@@ -2386,7 +2393,7 @@ class SilentVpnService : Service() {
                 )
             }
             else -> HashChannelHelper.normalizeTotalWorkers(
-                HashChannelHelper.DEFAULT_TOTAL_WORKERS,
+                freshDefault,
                 activeHashes,
             )
         }

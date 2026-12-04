@@ -2,136 +2,181 @@ package com.silent.vpn.vk
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.graphics.Color
+import android.webkit.CookieManager
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
-import androidx.lifecycle.lifecycleScope
 import com.silent.vpn.util.DebugLog
-import kotlinx.coroutines.launch
+import java.io.ByteArrayInputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * VK OAuth в WebView (code flow). UA — обычный Chrome, не VKAndroidApp.
+ * Вход VK в WebView: токен перехватывается из редиректа, страница «не копируйте» не показывается.
  */
 class VkOAuthActivity : ComponentActivity() {
+
+    private val finished = AtomicBoolean(false)
+    private val scraping = AtomicBoolean(false)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
+    private var authUrl: String = ""
+    private var webView: WebView? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val authUrl = intent.getStringExtra(EXTRA_AUTH_URL)
-        if (authUrl.isNullOrBlank()) {
-            setResult(Activity.RESULT_CANCELED)
-            finish()
-            return
-        }
+        authUrl = intent.getStringExtra(EXTRA_AUTH_URL).orEmpty()
+            .ifBlank { VkOAuthUrls.scrapeAuthorizeUrl() }
 
-        val webView = WebView(this)
-        setContentView(webView)
-        webView.settings.javaScriptEnabled = true
-        webView.settings.domStorageEnabled = true
-        webView.settings.userAgentString = VkOAuthConfig.OAUTH_WEB_USER_AGENT
-        webView.webViewClient = object : WebViewClient() {
+        val view = WebView(this)
+        webView = view
+        view.setBackgroundColor(Color.WHITE)
+        setContentView(view)
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
+        view.settings.javaScriptEnabled = true
+        view.settings.domStorageEnabled = true
+        view.settings.userAgentString = VkOAuthConfig.OAUTH_WEB_USER_AGENT
+        view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString() ?: return false
-                return handleUrl(url)
+                if (openExternalBlocked(url)) return true
+                if (tryFinish(url)) return true
+                if (bounceSiteHome(view, url)) return true
+                return false
             }
 
             @Deprecated("Deprecated in Java")
             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                 if (url == null) return false
-                return handleUrl(url)
+                if (openExternalBlocked(url)) return true
+                if (tryFinish(url)) return true
+                return bounceSiteHome(view, url)
+            }
+
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                val url = request?.url?.toString().orEmpty()
+                if (tryFinish(url)) {
+                    return waitingResponse()
+                }
+                if (VkOAuthRedirect.isBlankPage(url)) {
+                    return waitingResponse()
+                }
+                return null
+            }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                if (request?.isForMainFrame != true) return
+                DebugLog.w(TAG, "WebView error ${error?.errorCode} ${error?.description}")
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
-                handleUrl(url ?: return)
+                DebugLog.i(TAG, "page ${url?.substringBefore('#')?.substringBefore("access_token")}")
+                if (tryFinish(url.orEmpty())) return
+                if (bounceSiteHome(view, url.orEmpty())) return
+                view?.evaluateJavascript("(function(){return location.href;})();") { href ->
+                    val cleaned = href?.trim()?.trim('"')?.replace("\\u0026", "&")?.replace("\\/", "/")
+                    if (!cleaned.isNullOrBlank()) tryFinish(cleaned)
+                }
+                maybeScrapeFromCookies()
             }
         }
-        DebugLog.i(TAG, "load OAuth (code flow)")
-        webView.loadUrl(authUrl)
+        DebugLog.i(TAG, "load VK oauth")
+        view.loadUrl(authUrl)
+        mainHandler.postDelayed(monitor, 400L)
     }
 
-    private fun handleUrl(url: String): Boolean {
-        if (openExternalScheme(url)) return true
-
-        if (url.contains("error=") || url.contains("error_description=")) {
-            fail(parseOAuthError(url))
-            return true
+    private val monitor = object : Runnable {
+        override fun run() {
+            if (finished.get() || isFinishing) return
+            val url = webView?.url.orEmpty()
+            tryFinish(url)
+            maybeScrapeFromCookies()
+            mainHandler.postDelayed(this, 400L)
         }
-
-        if (!url.contains("blank.html")) return false
-
-        val uri = Uri.parse(url)
-        val queryParams = parseParams(uri.encodedQuery)
-        val fragmentParams = parseParams(uri.encodedFragment)
-
-        queryParams["error_description"]?.let { fail(it); return true }
-        fragmentParams["error_description"]?.let { fail(it); return true }
-
-        fragmentParams["access_token"]?.takeIf { it.isNotBlank() }?.let { token ->
-            val userId = fragmentParams["user_id"]?.toLongOrNull() ?: 0L
-            succeed(token, userId)
-            return true
-        }
-
-        queryParams["code"]?.takeIf { it.isNotBlank() }?.let { code ->
-            lifecycleScope.launch {
-                VkOAuthExchange.exchangeCode(code)
-                    .onSuccess { succeed(it.accessToken, it.userId) }
-                    .onFailure { fail(it.message ?: "Не удалось обменять code на token") }
-            }
-            return true
-        }
-
-        return false
     }
 
-    private fun openExternalScheme(url: String): Boolean {
+    private fun waitingResponse(): WebResourceResponse =
+        WebResourceResponse(
+            "text/html",
+            "utf-8",
+            200,
+            "OK",
+            mapOf("Cache-Control" to "no-store"),
+            ByteArrayInputStream(WAITING_HTML.toByteArray(Charsets.UTF_8)),
+        )
+
+    private fun bounceSiteHome(view: WebView?, url: String): Boolean {
+        if (!VkOAuthUrls.isLoggedInSitePage(url)) return false
+        val oauth = authUrl.ifBlank { VkOAuthUrls.scrapeAuthorizeUrl() }
+        DebugLog.i(TAG, "skip VK site, continue oauth")
+        view?.loadUrl(oauth)
+        return true
+    }
+
+    private fun openExternalBlocked(url: String): Boolean {
         val scheme = Uri.parse(url).scheme?.lowercase() ?: return false
         if (scheme !in EXTERNAL_SCHEMES) return false
-        return try {
-            val intent = when {
-                url.startsWith("intent://") -> Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-                else -> Intent(Intent.ACTION_VIEW, Uri.parse(url))
-            }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (intent.resolveActivity(packageManager) != null) {
-                startActivity(intent)
-                DebugLog.i(TAG, "opened external scheme: $scheme")
-            } else {
-                fail("Установите приложение VK или выберите «Ввести вручную» на экране входа")
-            }
-            true
-        } catch (e: ActivityNotFoundException) {
-            fail("Не удалось открыть приложение VK. Выберите «Ввести вручную».")
-            true
-        } catch (e: Exception) {
-            DebugLog.e(TAG, "openExternalScheme", e)
-            fail("Не удалось открыть ссылку VK: ${e.message}")
-            true
+        DebugLog.i(TAG, "skip external scheme $scheme")
+        return true
+    }
+
+    private fun tryFinish(url: String): Boolean {
+        val parsed = VkOAuthToken.parse(url) ?: return false
+        succeed(parsed.accessToken, parsed.userId)
+        return true
+    }
+
+    private fun remixsidPresent(): Boolean {
+        val manager = CookieManager.getInstance()
+        return COOKIE_DOMAINS.any { domain ->
+            runCatching { manager.getCookie(domain) }.getOrNull()?.contains("remixsid") == true
         }
     }
 
-    private fun parseOAuthError(url: String): String {
-        val uri = Uri.parse(url.replace("#", "?"))
-        return uri.getQueryParameter("error_description")
-            ?: uri.getQueryParameter("error")
-            ?: "Ошибка VK OAuth"
+    private fun cookieHeader(): String {
+        val manager = CookieManager.getInstance()
+        return COOKIE_DOMAINS.mapNotNull { domain ->
+            runCatching { manager.getCookie(domain) }.getOrNull()?.takeIf { it.isNotBlank() }
+        }.distinct().joinToString("; ")
     }
 
-    private fun parseParams(raw: String?): Map<String, String> {
-        if (raw.isNullOrBlank()) return emptyMap()
-        return raw.split("&").mapNotNull {
-            val p = it.split("=", limit = 2)
-            if (p.size == 2) p[0] to Uri.decode(p[1]) else null
-        }.toMap()
+    private fun maybeScrapeFromCookies() {
+        if (finished.get() || scraping.get() || !remixsidPresent()) return
+        if (!scraping.compareAndSet(false, true)) return
+        DebugLog.i(TAG, "VK session cookie seen, intercepting token")
+        val cookies = cookieHeader()
+        val ua = webView?.settings?.userAgentString ?: VkOAuthConfig.OAUTH_WEB_USER_AGENT
+        val url = VkOAuthUrls.scrapeAuthorizeUrl()
+        io.execute {
+            val result = VkAccountTokenScraper.scrape(cookies, ua, url)
+            mainHandler.post {
+                result.onSuccess { succeed(it.accessToken, it.userId) }
+                    .onFailure {
+                        scraping.set(false)
+                        DebugLog.w(TAG, "token scrape: ${it.message}")
+                        if (webView?.url?.contains("oauth.vk") != true) {
+                            webView?.loadUrl(url)
+                        }
+                    }
+            }
+        }
     }
 
     private fun succeed(token: String, userId: Long) {
+        if (!finished.compareAndSet(false, true)) return
+        mainHandler.removeCallbacks(monitor)
         DebugLog.i(TAG, "OAuth ok userId=$userId")
         setResult(
             Activity.RESULT_OK,
@@ -142,15 +187,22 @@ class VkOAuthActivity : ComponentActivity() {
         finish()
     }
 
-    private fun fail(message: String) {
-        DebugLog.e(TAG, "OAuth fail: $message")
-        setResult(Activity.RESULT_CANCELED, Intent().putExtra(EXTRA_ERROR, message.replace("+", " ")))
-        finish()
+    override fun onDestroy() {
+        mainHandler.removeCallbacks(monitor)
+        io.shutdownNow()
+        super.onDestroy()
     }
 
     companion object {
         private const val TAG = "VkOAuthActivity"
         private val EXTERNAL_SCHEMES = setOf("vkontakte", "intent", "market")
+        private val COOKIE_DOMAINS = listOf(
+            "https://vk.com/", "https://vk.ru/", "https://id.vk.ru/", "https://id.vk.com/",
+            "https://login.vk.com/", "https://login.vk.ru/", "https://m.vk.com/", "https://m.vk.ru/",
+            "https://oauth.vk.ru/", "https://oauth.vk.com/",
+        )
+        private const val WAITING_HTML =
+            "<html><body style=\"background:#fff;color:#333;font-family:sans-serif;padding:24px\">Вход…</body></html>"
 
         const val EXTRA_AUTH_URL = "auth_url"
         const val EXTRA_ACCESS_TOKEN = "access_token"

@@ -50,8 +50,11 @@ class HashChannelHelperTest {
             "  hash-five  ",
         )
         val result = HashChannelHelper.hashesForLibclient(input, totalWorkers = 36)
-        // distinct, "short" длиной 5 (<6) отфильтрован, максимум MAX_HASHES=4
-        assertEquals(listOf("hash-one", "hash-two", "hash-three", "hash-four"), result)
+        // distinct, "short" длиной 5 (<6) отфильтрован, максимум MAX_HASHES
+        assertEquals(
+            listOf("hash-one", "hash-two", "hash-three", "hash-four", "hash-five"),
+            result,
+        )
     }
 
     @Test
@@ -96,11 +99,23 @@ class HashChannelHelperTest {
     }
 
     @Test
-    fun `default total workers is 63`() {
-        assertEquals(63, HashChannelHelper.DEFAULT_TOTAL_WORKERS)
-        assertEquals(63, HashChannelHelper.normalizeTotalWorkers(HashChannelHelper.DEFAULT_TOTAL_WORKERS, 4))
-        // При 2 хешах max=54 — дефолт клампится
+    fun `four hashes default to 18 workers each`() {
+        assertEquals(72, HashChannelHelper.defaultTotalWorkers(4))
+        assertEquals(72, HashChannelHelper.workersForLibclient(72, 4))
+        assertEquals(18, HashChannelHelper.WORKERS_PER_HASH_DEFAULT)
+        assertEquals(18, HashChannelHelper.workersForHashSlot(72, 0, 4))
+        assertEquals(18, HashChannelHelper.workersForHashSlot(72, 1, 4))
+        assertEquals(18, HashChannelHelper.workersForHashSlot(72, 2, 4))
+        assertEquals(18, HashChannelHelper.workersForHashSlot(72, 3, 4))
+    }
+
+    @Test
+    fun `default total workers is 72`() {
+        assertEquals(72, HashChannelHelper.DEFAULT_TOTAL_WORKERS)
+        assertEquals(72, HashChannelHelper.normalizeTotalWorkers(HashChannelHelper.DEFAULT_TOTAL_WORKERS, 4))
         assertEquals(54, HashChannelHelper.normalizeTotalWorkers(HashChannelHelper.DEFAULT_TOTAL_WORKERS, 2))
+        assertEquals(18, HashChannelHelper.defaultTotalWorkers(1))
+        assertEquals(36, HashChannelHelper.defaultTotalWorkers(2))
     }
 
     @Test

@@ -176,6 +176,7 @@ object WdttTunnelManager {
         val activeHashCount: Int = HashChannelHelper.MAX_HASHES,
         val captchaMode: String = "auto",
         val vkAuthMode: String = "vkcalls",
+        val vkAccessToken: String = "",
         val adaptiveRelays: Boolean = false,
         val apiWgConfig: String? = null,
         val isBootstrap: Boolean = false,
@@ -561,8 +562,15 @@ object WdttTunnelManager {
                     }
 
                     val libDir = appContext.applicationInfo.nativeLibraryDir
+                    val tokenEnv = params.vkAccessToken.trim().takeIf { it.isNotBlank() }
+                        ?.let { mapOf("WDTT_VK_ACCESS_TOKEN" to it) }
+                        .orEmpty()
+                    DebugLog.i(
+                        "WdttTunnelManager",
+                        "libclient env token=${tokenEnv.isNotEmpty()} chars=${params.vkAccessToken.trim().length} bootstrap=${params.isBootstrap}",
+                    )
                     process = LibClientBinary.startLibclientProcess(
-                        appContext, cmd, libDir, appContext.filesDir, physicalNetwork?.networkHandle,
+                        appContext, cmd, libDir, appContext.filesDir, physicalNetwork?.networkHandle, tokenEnv,
                     )
                     processStartedAtMs = System.currentTimeMillis()
                     russianPolicyJob?.cancel()
@@ -598,7 +606,7 @@ object WdttTunnelManager {
                     lastActiveAtMs = 0L
                     running.value = true
                     updateLog("libclient_start", "libclient запущен (n=$workers)", 1)
-                    startLogReader()
+                    startLogReader(HashChannelHelper.groupsForWorkers(workers))
                     startConfFilePoller(appContext)
                     startWatchdog(appContext, params)
                     scheduleBootstrapApiFallback(params)
@@ -936,12 +944,14 @@ object WdttTunnelManager {
         }
     }
 
-    private fun startLogReader() {
+    private fun startLogReader(groupCount: Int) {
         readerJob?.cancel()
         val owner = process ?: return
         readerJob = scope.launch {
             val reader = owner.inputStream.bufferedReader()
             var collectingConfig = false
+            val loginRequiredGroups = mutableSetOf<Int>()
+            var stoppingForLogin = false
             val configBuilder = StringBuilder()
             try {
                 var lastResetTime = System.currentTimeMillis()
@@ -960,6 +970,23 @@ object WdttTunnelManager {
                         .replace(Regex("^\\d{4}/\\d{2}/\\d{2}\\s\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?\\s"), "")
                         .trim()
                     appendStderrLine(lineTrim)
+                    if (lineTrim.contains("VK_ACCOUNT_REQUIRED")) {
+                        DebugLog.w(TAG, lineTrim.take(280))
+                        val group = VkAuthLogPolicy.accountRequiredGroup(lineTrim)
+                        if (group != null && loginRequiredGroups.add(group)) {
+                            val reason = "VK требует входа в аккаунт для подключения к звонку"
+                            updateLog("vk_account_required", reason, 99, true)
+                            if (loginRequiredGroups.size == groupCount && activeWorkers.value == 0) {
+                                stoppingForLogin = true
+                                scope.launch {
+                                    startStopMutex.withLock {
+                                        if (process === owner) stopInternal(reason)
+                                    }
+                                }
+                            }
+                        }
+                        return@forEachLine
+                    }
                     if (com.silent.vpn.policy.NetworkRecoveryPolicy.isVkStartupDialFailure(lineTrim)) {
                         vkStartupDialFailedProcess = owner
                     }
@@ -1335,7 +1362,8 @@ object WdttTunnelManager {
                     updateLog("sys_error", "Системная ошибка: $msg", 99, true)
                 }
             } finally {
-                val proc = process
+                if (process !== owner || stoppingForLogin) return@launch
+                val proc = owner
                 val alive = proc?.isAliveCompat() == true
                 if (!alive) {
                     val code = runCatching { proc?.exitValue() }.getOrNull()
@@ -1611,12 +1639,14 @@ object WdttTunnelManager {
                             CaptchaWebViewManager.cancelCurrentSolve()
                             rampStuckSince = System.currentTimeMillis()
                         } else if (!captchaInProgress && !captchaManualInProgress) {
-                            updateLog(
-                                "ramp_stuck",
-                                "⚠ Воркеры $workers/$totalWorkers — ждём капчу VK (группы 2+)",
-                                50,
-                                true,
-                            )
+                            if (params.vkAccessToken.isBlank()) {
+                                updateLog(
+                                    "ramp_stuck",
+                                    "⚠ Воркеры $workers/$totalWorkers — ждём капчу VK (группы 2+)",
+                                    50,
+                                    true,
+                                )
+                            }
                             rampStuckSince = System.currentTimeMillis()
                         }
                     }
@@ -2271,7 +2301,7 @@ object WdttTunnelManager {
         requireGetconfAccess = false
     }
 
-    private suspend fun stopInternal() {
+    private suspend fun stopInternal(reason: String? = null) {
         overlayRestoreSuppressed = true
         networkRestartJob?.cancel()
         networkRestartJob = null
@@ -2305,7 +2335,7 @@ object WdttTunnelManager {
             liveGetconfApplied.value = false
             activeWorkers.value = 0
             stats.value = ""
-            lastError.value = null
+            lastError.value = reason
         }
     }
 

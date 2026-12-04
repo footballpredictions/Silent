@@ -1,8 +1,11 @@
 package com.silent.vpn
 
+import android.app.Activity
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +29,7 @@ import com.silent.vpn.ui.theme.resolveThemePalette
 import com.silent.vpn.ui.theme.DarkSystemBarStrip
 import com.silent.vpn.ui.theme.SilentTheme
 import com.silent.vpn.util.LocalIsTv
+import com.silent.vpn.vk.VkOAuthActivity
 import com.silent.vpn.vpn.WdttTunnelManager
 import kotlinx.coroutines.delay
 
@@ -74,6 +78,24 @@ fun MainActivityRoot(
     val paymentBusyPlan by vm.paymentBusyPlan.collectAsState()
     val openSubscriptionMenu by vm.openSubscriptionMenu.collectAsState()
     val subscriptionProbeActive by vm.subscriptionProbeActive.collectAsState()
+    val vkReady by vm.vkReady.collectAsState()
+    val vkBusy by vm.vkBusy.collectAsState()
+    val vkUserId by vm.vkUserId.collectAsState()
+    val vkMsg by vm.vkMsg.collectAsState()
+    val bootstrapHash by vm.bootstrapHash.collectAsState()
+    val vkMainHashCount by vm.vkMainHashCount.collectAsState()
+
+    val vkLoginLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val token = result.data?.getStringExtra(VkOAuthActivity.EXTRA_ACCESS_TOKEN)
+            val userId = result.data?.getLongExtra(VkOAuthActivity.EXTRA_USER_ID, 0L) ?: 0L
+            vm.onVkAccountLinked(token, userId, activity)
+        } else {
+            vm.onVkLoginFailed(result.data?.getStringExtra(VkOAuthActivity.EXTRA_ERROR))
+        }
+    }
 
     LaunchedEffect(Unit) {
         activity.handleTileConnectIntent(initialIntent)
@@ -163,6 +185,13 @@ fun MainActivityRoot(
                         onStartQrSession = { vm.startQrLoginSession(activity) },
                         onRefreshQr = { vm.startQrLoginSession(activity, forceRefresh = true) },
                         onStopQr = vm::stopQrLogin,
+                        vkReady = vkReady,
+                        vkBusy = vkBusy,
+                        vkUserId = vkUserId,
+                        bootstrapHash = bootstrapHash,
+                        vkMsg = vkMsg,
+                        vkMainHashCount = vkMainHashCount,
+                        onLinkVk = { vkLoginLauncher.launch(vm.vkLoginIntent(activity)) },
                         onToggleAppearance = {
                             val next = vm.repository.toggleAppearanceMode()
                             appearanceDark = next == "dark"

@@ -1,8 +1,274 @@
+- [x] 2026-12-03. Пересобрать тестовый Android с переданным bootstrap-хешем и установить обновление на подключённый Vivo. Значение проверено в APK.
+
+- [x] 2026-12-03. Установить причину пустых слотов на рабочем Улье. По сохранённой ссылке подтверждены совпадение call_id в аккаунте агента и отказ 960 при гостевой проверке. Из-за этого цикл останавливается перед заполнением слота.
+
+- [x] 2026-12-03. Исправить завершение звонка при неоднозначном ответе VK и ложное переключение Android на капчу при 960/9005. Повторно установить проверенный APK 1.0.176 на Vivo. Сквозная проверка рабочего подключения остаётся открытой.
+
+- [ ] 2026-12-04: Добить набор воркеров без TURN 486. Сейчас дефолт 72 (4×18), на Vivo при 63 была квота Allocate. Вход VK и 5 локальных хешей работают.
+- [ ] 2026-12-04: На Vivo проверить: при создании 5 хешей старые 63+ комнаты закрываются, новые хеши живы после выхода владельца; на логине только «Войти» и «Канал готов» + время.
+- [x] 2026-12-04: Вход в VK на экране логина, 5 хешей на телефоне (1 bootstrap + 4 основных), VPN без кеша хешей с Улья. Туннель на Vivo поднимается.
+
+- [ ] 2026-12-03: После возврата на VK подтвердить выдачу рабочих VK-хешей для админа и проверить подключение на Vivo. Схема заменена на создание хешей на клиенте; серверный issuer больше не должен их выдавать.
+
+- [x] 2026-12-03: Vivo ОК-пилот после смены сети. Исправлено ложное ожидание капчи VK и восстановлен повтор запросов ОК. После Wi-Fi → LTE журнал показал повтор сетевого запроса и отсутствующей формы, затем 27/27 воркеров и HTTP 200 в проверочном запросе. Обновлённый arm64 APK установлен.
+
+- [x] 2026-12-03: Эксперимент ОК закрыт по указанию владельца. Android, Улей и админка возвращены на VK. Три тестовых слота ОК архивированы перед удалением, пилот на Vivo отключён.
+
+- [x] 2026-12-03: По просьбе владельца свернуть эксперимент VK Calls SDK и WireGuard-пилот. Штатные Android и админка восстановлены, Улей обновлён, реле снято. Тестовый APK 1.0.176 готов.
+
+- [x] 2026-12-03: Подключить Web-клиент Silent VPN Agent 54938618 только к входу агента, выложить на Улей и подтвердить, что VK принимает адрес возврата.
+
+- [x] 2026-12-03: Проверить живой вход владельца для 54938618. VK выдал токен, но отклонил calls.start для данного профиля; прежний токен сохранён.
+
+- [x] 2026-12-02: Добавить ручной приём готового access_token без промежуточного обмена и выложить форму на Улей. Локальная проверка передачи агенту и live-защита API прошли.
+
+- [x] 2026-12-02: Выложить два режима входа агента на Улей и проверить публичную сборку админки и ограничения API на 443/2083. Пользовательская проверка в разделе «Варианты обхода».
+
+- [x] 2026-12-02: Восстановить прежний способ входа через VK Звонки и оставить VK ID вторым способом. Проверены оба сценария, локально.
+
+- [ ] 2026-12-02: VK отклоняет redirect_uri для существующего приложения Silent 54610377. Добавить подтверждённый callback в настройках владельца приложения, затем проверить вход и calls.start. Форма регистрации бизнес-профиля к входу агента не относится.
+
+- [x] 2026-12-02: Заменить устаревший адрес VK ID в live .env, применить деплой и проверить формирование запроса к VK. Новый callback и ответ authorize подтверждены.
+
+- [x] 2026-12-02: Реализовать официальный вход агента через собственный VK ID с callback и проверкой звонков, убрать вставку URL из панели. Локальные тесты и сборка прошли.
+- [x] 2026-12-02: Выложить новый вход VK ID агента и админку. Канонический deploy и проверки прошли.
+- [ ] 2026-12-02: Ручной вход через новый VK ID, проверка права calls.start и дальнейшая проверка выдачи рабочих хешей.
+
+- [ ] 2026-12-02: После успешной выкладки ручной вход владельца через «Токен агента (VK Звонки)» и проверка live статуса и хешей.
+
+- [x] 2026-12-02: Исправить замену токена агента при «Войти заново»: сохранять его после проверки учётной записи и разрешения звонков. Правка локальная, тесты прошли. Проверка анонимного входа клиентов остаётся отдельной задачей.
+
+- [ ] 2026-12-02: Восстановить выдачу рабочих VK-хешей штатному клиенту. На live у админа 0/4, bootstrap записан, авторизованный выпуск есть, проверка после выхода владельца preview: skip. Требуется подтверждённый разрешённый вход клиента в звонок, ошибки 960/9005.
+- [x] 2026-12-02: По уточнению владельца свернуть эксперимент своего TURN. Код снят, тестовое реле отключено, производственный WDTT active с прежним PID.
+
+- [x] 2026-12-02: Локально исправлена диагностика запрета анонимного входа VK в Android и checker, активные хеши при таком ответе не меняются. Go, Android и backend PASS. Тестовый APK 1.0.176 собран и проверен для четырёх ABI.
+- [x] 2026-12-02: Удалить эксперимент Сервера 6 из клиента и админки, выложить штатный Улей и выполнить push. В live API пять штатных серверов, deploy и проверка удалённых веток прошли.
+
+- [x] 2026-12-01: iOS 1.0.171 (45) с восстановлением TURN после долгого сна опубликована. b1b1e5ba и ios-testflight-45 отправлены, CI 46727506649 SUCCESS. App Store Connect показывает «Тестируется» для Silent VPN Internal и Silent VPN Beta, заметка сохранена.
+
+- [ ] 2026-12-01: Физический iPhone — проверить сеть после длительной блокировки на iOS TestFlight 1.0.171 (45).
+
+- [x] 2026-12-01: Отменён закрытием эксперимента 2026-12-02 план сравнить скорость Сервера 6 с WireGuard на одном маршруте и в обеих сетях, проверить долгий прогон и смену сети. На Vivo 4G с 63/63 тест внутри туннеля: server6.11 — 0,12 Мбит/с один TCP, 0,68 четыре. Server6.12 — 1,12 Мбит/с один TCP (1 МБ за 7,10 с), 1,25 четыре (частично за 18 с), 63/63 до и после. Go race и повторная USB-установка прошли. Список на 4G HTTP 200 в той же VPN-сети.
+  - По указанию владельца 2026-12-01 эксперимент Сервера 6 приостановлен, активна ранее возвращённая server6.14.
+  - Speedtest владельца 1,43/0,85 Мбит/с. Контроль TCP на 4G с 1 МБ в каждую сторону: v12 7,056/7,148 с, v13 273568 байт из 1 МБ и отдача без HTTP-ответа за 18 с (откат APK, VPS и кода). С подавлением повторов на VPS (APK v12) 7,730/7,212 с, 478 серверных повторов против 993 на v12. MSS 600 помог скачиванию в двух коротких пробах, отдача нестабильна. Следующая проверка — отделить пропускную способность каждого TURN-канала от ограничений при объединении 63 каналов и сопоставить со штатным транспортом.
+  - Изучены mqvpn, Glorytun/MUD, MLVPN, Hysteria, wireguard-go и kcp-go. Прототип TCP affinity не дал выигрыша (1,46 против 0,94 Мбит/с в четырёх потоках, Android подключился к Wi-Fi в ходе серии). Откат исходников и временной конфигурации VPS. На Wi-Fi ограничение подачи HTTP-данных 2 и 4 Мбит/с не ускорило загрузку 1 МБ. Отчёт android/research/2026-12-01-server6-throughput.md.
+  - Сравнен рабочий код android/app/wdtt-go/session.go и backend/wdtt-src/server.go. В server6.14 целый IP-пакет до 1380 байт занимает одну запись DTLS, порядок и восстановление прежние, старые версии согласуют свой размер. Vivo на Wi-Fi с 63/63: доля 3468 против 6842 записей за аналогичную серию, медиана 1,44 против 1,36 Мбит/с. Вариант без восстановления (server6.15) замедлил TCP до 0,25 Мбит/с при скачивании и таймаута отдачи. Возвращены server6.14 и совместимый бинарь на тестовом VPS, слоты 1–5 не менялись.
+  - Каталог VK Calls на GitHub сохранён. На 4G (сеть 216) HTTPS 1 МБ x3: WDTT Сервер 4 5,30/3,66 Мбит/с, Server6.14 1,15/1,13 при 63/63. Разные Cloudflare PoP EWR/HEL. Частный замер до VPS через Server6.14 1,17/1,19. Один постоянно пропавший пакет в общем восстановлении задерживал пакет другого потока 210–211 мс в 5/5 локальных прогонов. Открыты контролируемый замер общего фиксированного назначения, тест TURN/DTLS отдельно от TUN и независимое восстановление потоков.
+  - Прототип независимых окон восстановления через один локальный TURN/DTLS. При потере TCP-пакета другого потока ожидание 77,7–78,8 мс против менее 1 мс. В обоих вариантах повреждённый поток восстановлен по порядку, 25/25 прогонов. На Vivo остаётся server6.14, ускорение на мобильной сети не подтверждено.
+  - Реальный server6.16 с 4 окнами прошёл локальную проверку независимых потоков. На одном Vivo, 4G №216, 63/63 и одном VPS получил 0,57/0,63 Мбит/с против 1,12/1,10 у .14. Откат исходников, Android APK и тестового VPS подтверждён. После возврата .14 работают 63/63, HTTP 200 для передачи 1 МБ в обе стороны и загрузки списка маршрутов. Проверка пропускной способности TURN отдельно от восстановления остаётся открытой.
+
+- [x] 2026-12-01: Проверить на Vivo получение списка российских сервисов при неизменных TUN и TURN. В server6.9 получен unified schema 1 (2074 DIRECT, 910 exact, 6 VPN) по Wi-Fi, интерфейс показал «Список получен». Процессы и номер Android VPN-сети совпали до и после запроса.
+
+- [x] 2026-12-01: Убрать параллельные запросы VK в Сервере 6. Установлен общий интервал штатного клиента, двухминутная пауза сохраняется в настройках тестового APK. Go-тесты паузы и интервала пройдены. На холодном старте server6.11 на 4G поднялись 63/63 без нового vk_flood. Flood на реальном API намеренно не вызывался.
+
+- [x] 2026-12-01: Подключить в отдельной сборке Сервера 6 исключения сайтов и приложений и исправить вылет при переключении российских сервисов. В v6 чтение закрытого потока маршрутизатора больше не завершает процесс Android. В v7 включение, выключение и загрузка политики используют существующий маршрутизатор.
+
+- [x] 2026-12-01: Подтвердить реальный VK TURN на Vivo и в Улье. Зафиксированы 63/63, серверный онлайн 1/1, egress Сервера 6, HTTP 200 музея на 4G. Карточка получает данные службы без WG/cell-agent, показывает тестовый статус, TURN, MTU 1380 и сбросы в очередях.
+
+- [x] 2026-12-01: Запустить экспериментальный IPv4 TUN/DTLS на отдельном VPS и собрать Android ARM64 APK 1.0.176-server6. Проверены выдача доступа только для is_admin на сервере, закреплённый сертификат, отказ с неверным токеном на публичном UDP, состав и подпись APK. Эффективность на операторской сети и скорость VK TURN ожидают живого теста.
+
+- [x] 2026-12-01: Зарегистрировать «Сервер 6» в админке Улья, исключить его из штатных списков, резерва API и распределения WDTT. Проверено в рабочем API, включая повторное чтение после синхронизации флагов.
+
+- [x] 2026-11-19: AgentUI+controls+counters/tokenreuse/feedbackfix pushed backend/mainf66c069b,15files,remoteverified, stagedBOM/CRLF/diffcheckPASS. PriorWIP preserved; no serverrestart/newrelease.
+- [x] 2026-11-23: Выложить проверенные исправления старого экрана «Улей» после отдельной команды. Реализация и локальные проверки завершены.
+
+- [x] 2026-11-23: После одобрения владельцем макета внедрить компактный «Улей» и исправить жизненный цикл проверок, независимую загрузку разделов и достоверность сводки. Макет и воспроизведение уже готовы.
+
+- [x] 2026-11-23: Push backend/main 2a141e42 with VK error recovery and four reserved hashes in the first VPN config. Remote commit verified.
+
+- [x] 2026-11-23: Выдать четыре проверенных VK-хеша с первым VPN-конфигом одной транзакцией. Проверено на API и временных таблицах PostgreSQL, выложено на сервер.
+
+- [x] 2026-11-23: Обработать ошибку VK 10 и выдавать новый VPN-конфиг с серверным хешем. Резерв из четырёх проверенных ссылок развёрнут и автоматически пополняется. При пустом резерве API сообщает, что хеши готовятся.
+
+- [x] 2026-11-22: Push backend/main aa79e18c with dashboard, manual hash search, checker and VK issuer exit. Remote commit verified.
+
+- [x] 2026-11-22: Включить выход агента для всех новых хешей после успешной проверки VPN владельцем. Выйти из 41 накопившегося звонка, проверить все ссылки и нулевой список активных. 33 выданных хеша сохранены без изменений.
+
+
+- [x] 2026-11-21: Проверить VPN после перерегистрации владельцем тестового аккаунта. Пилот выдачи VK с выходом участника уже развёрнут только для него. На временной комнате подтверждены исчезновение из «Активных» и свежая проверка ссылки после выхода.
+
+- [x] 2026-11-19: UserunclearUI/1hashfeedbackresolvedanddeployed: explicitgreenmainРаботает+queueempty; cumulativecheckerperprobestats+liveprogress/history196actualchecks(4VKlimits),attemptscopeindetails; persistenttokenacrossbatches+adaptivepacing/noVKpausebypass;13runtime+16integration+5split+9liveness+5permissionPASS; PGguardcanaryPASS/health0.047/WDTTPID778zero restarts. Realproviderpauseuntil21:28MSKremains; nofullcoverageclaim/newpush.
+
+- [x] 2026-11-19: Separateissuer/checkeradmincontrolsandobservedstatusUI deployed /bypass; individualenable/stop/run, live5sstatus, Moscowtime/providerpausecountdown, stale/error/offline. Independentflags/legacycompat/durableheartbeat;12DB/API+13healing+5split+8liveness+5permissionPASS; desktop/mobile/controls/offlineQA PASS; canonicaldeploy32preflights42sourcehealth0.040s/WDTTPID778zero restarts. ThisNEWUI source notpushed(noexplicitrequestfornewscope).
+
+- [x] 2026-11-19: Answercheckerobservability withactualserverstatus andexistingadmin /bypass ->Liveness location;18:08MSK checkeronVKfloodbackoffuntil18:23MSK,issuerOK. CurrentUIgreenlabelnotheartbeat/stale15mincopy acknowledged; no UIchangesrequested/performed.
+
+- [x] 2026-11-19: Physical router installation acceptance confirmed by user after CRLF fix. Current OpenWrt/landing commits verified already pushed; no further push needed for completed fixes.
+
+- [x] 2026-11-19: Router VERSION mismatch actual172archive CRLF reproducedLinuxRED4->GREEN6, strictwrongversionstillrejected; consumer compatibility + canonicalpacker VERSION/buildid normalized. OpenWrt2ca8c57+landing0abe55d pushed, Pages44548983038SUCCESS, bothLIVE8979bytes SHA d41683f8... exact. Actualrouterreinstall acceptance pending; archive172unchanged.
+
+- [x] 2026-11-19: All current source fixes pushed (backend62e1663a / Android388f479b / PC9b22c43 / OpenWrtcab2fd6 / landing5876486). Android1.0.175 SIGNED built/published GitHub+OTA+Pages;377tests/pins/signing/full2downloadsPASS. PC sourceONLY per user, no release.
+
+- [x] 2026-11-19: Live router installer fallback published, bothaliases8713bytes/sourceSHAverified; GitHubblocked -> verified2083/API mirror. Routerpackage remains172, no physical router execution; panelupdate sourcefix pushed for next package.
+
+- [x] 2026-11-19: Separate continuous checker + DB dead-slot queue/issuer30s deployed;13integration+5split+8liveness+5permissionPASS;3livebatches24alive/0errors, PGleasescanaryPASS, pool5680unchanged/WDTT778zero restarts. No full5680 acceptance claim.
+
+- [x] 2026-11-19: VK hash monitor full-cycle audit + safe fixes deployed;10DBintegration +8liveness +5permission testsPASS; first realcycle8alive, never_checked2460->2452, pool5680unchanged, WDTT778/0. Coverage ~8days remains; not allhashes verified. No newpush.
+
+- [x] 2026-11-19: VK permission-test call leak fixed/deployed; only fresh unpublished probes closed. User example is active third slot; old23working calls not ended (forceFinish invalidates joinhash). SDK participant leave unavailable in current HTTP creator; do not claim all23closed.
+
+- [ ] 2026-11-19: VKagent23groupcalls — inspect leave/join/create lifecycle andaccountstate, distinguishactiveparticipation/history, preserveworkinghashes. Masscheckartifactsready/linked; routerfallbacksourceunpublishedpendingpushauthorization.
+
+- [ ] 2026-11-19: Masscheck Android/PC VKcode10/groupabort + Androidfirststart + OpenWrtinstall/updateGHtimeout. TypederrorRED→focusedGREENbothbranches; remainingtests/fixes in .playwright-mcp/masscheck-20261119.md. No newpush/releaseyet.
+
+- [x] 2026-11-19: RU backend push выполнен: main02502539ce4b3bd8710b6cf5d56dccfad843c580,7целевыхфайлов,remoteHEADverified; прежнийWIPсохранён.
+
+- [x] 2026-11-19: RU backend coverage deployed145→950 DIRECT, currentVPN4pda.to preserved after CAS detected concurrenteditorchange. Selectedcanonicaldeploy2modules+atomicDBsave/backup, root38sourcechecks/32preflights/health/kick0 and hive+all4cellAPI exactrevision3886bace… PASS. New7+policy5+catalog16+profile7tests PASS; noWDTTrestart/backendpush.
+- [ ] 2026-11-19: Проверить исходный отказ конкретного российского .ru сайта: сервер ещё ДО исправления покрывал ru/su/рф. Asyncназваниехоста запрошено, ответа нет. 950правил устраняют доказанные пропуски вне этих зон, но не доказывают исправление DNS/DoH/directpath или GeoIP на устройствах. Нужен адрес реального сбоя.
+
+- [x] 2026-11-19: Android174 — описание и заголовок GitHub Release приведены к общему краткому стилю; readback PASS, APK сохранён.
+
+- [x] 2026-11-19: Desktop175 полностью опубликован: Windows/Linux локально, Mac Intel+arm64 CI44496456407 SUCCESS; source f78c69b + tooling00951af pushed; GitHub4установщика, OTA4слота, landing3b49fe3/Pages44498781381 SUCCESS. 8полныхHTTPскачиваний/SHA + APIстарых/текущихверсий + прежниессылки PASS; сервер/VPN не перезапускались. По замечанию пользователя удалены2служебныхвложения, title/body приведены к прежнему стилю. Будущие версии строго+1 по своейлинейке, без служебныхassets.
+
+- [x] 2026-11-19: Получена диагностика19c: 58/63, остальные5вDTLS; запуск/Allocate/GETCONFнеочередь. Воспроизведён stuck retry на одном TURN UDP при рабочем запасном. Исправлены Go group/session: повтор выбирает следующий выданный UDP endpoint, worker ID/первыйвыбор/30сdeadline/лимитысохранены. РеальныеTURN/DTLS plain+WRAP RED→GREEN, настоящий30сchildtimeout/recoveryPASS, Go+vetPASS, Linux/macOScompilePASS, Node232PASS/1SKIP. Готова19d с rebuilt native/pin/ASAR QA, без остановки текущегоVPN/push/deploy.
+- [ ] 2026-11-19: Проверить19d на пользовательской сети: набор63 вместо длительных58, [Workers] DTLS→0, отсутствие новых сбоев и скорость. Причина конкретных потерянныхDTLSпутей ещё не установлена; изменение устраняет повтор одного адреса, не обещать установленное время готовности.
+
+- [ ] 2026-11-19: Desktop медленный хвост52→63. Пользователь19b: ошибокнет, все7VKкредовза24с, но54воркерачерез187с. Причинанеустановлена (TURN/DTLS retries скрывались). Готова диагностическая19c со сводкой [Workers], параметрыVPN/nativeнеизменны. Нуженодинзапуск19c/строка[Workers]; asyncвопросотправлен, текущий19bнеостанавливали. Node232PASS/1SKIP, Electron9PASS, package/pinsPASS.
+- [x] 2026-11-19: Пользователь подтвердил отсутствие API-ошибок в19b и работу VPN; дальнейший запрос — медленный набор оставшихся воркеров.
+
+- [x] 2026-11-19: Пользователь подтвердил работу сборки19ноября; лог: один adapter, DNS5→13IPs, один прогрев. Остаточная строка API×10 — промежуточные public-попытки, при успешном logical API тоже оставляли красную ошибку. Исправлены классификация/метка Public timeout; финальные сбои API не скрыты, hop diagnostics сохранены. Node229PASS/1SKIP, Electron39PASS, ASAR/pins PASS. Готова отдельная тестовая19b: pc/build-desktop-fix-20261119b/win-unpacked. Без остановки текущего VPN/push/deploy.
+- [ ] 2026-11-19: Проверить журнал сборки19b после полного выхода из19: успешный API не оставляет intermediate public error, настоящие финальные отказы отображаются. Скорость требует отдельного стабильного замера; маленькая1MiB проба VPN3.2 vs physical22.37Mbps включает setup и не устанавливает причину/устойчивую скорость.
+
+- [x] 2026-11-19: По логу исправленной desktop-сборки воспроизведены/исправлены две гонки: двойная установка адаптера во время policy ACK и ожидание заблокированного public GET после готовности WG. Проверены отмена/владение guard/ошибка policy; Node225PASS/1SKIP, Electron30PASS, ASAR/native integrity PASS. Новая тестовая Windows-сборка pc/build-desktop-fix-20261119/win-unpacked. Без остановки текущего VPN/серверов/push/deploy.
+- [ ] 2026-11-19: Физически проверить сборку19ноября вместо18ноября: один Creating adapter, готовность API/ConfigSync, скорость и отмена/повтор подключения. Туннельный API сейчас отвечает200, прямой publiccell1 TCP недоступен; уменьшение задержки/скорости после нового старта ещё не измерено.
+
+- [x] 2026-11-19: Повторные desktop-ошибки проверены: запущен старый установленный клиент (app.asar7ноября без4исправлений), тестовый18ноября содержитисправления. Single-instance механизм может передать запуск старому процессу. Приложение/VPN не останавливали; физическая проверка после полного выхода из старого клиента остаётся открытой.
+
+- [x] 2026-11-18: Desktop локально исправлены зависание оборванного HTTP, проигравшие API-цепочки/лишние сокеты, повторы POST, ожидание hash/config перед рабочим кешем, повторный прогрев и ожидание firewall до окна Windows. Node221PASS/1SKIP, Electron26PASS, renderer + оба Go модуля PASS; тестовая Windows x64 DEBUG: pc/build-desktop-fix-20261118/win-unpacked. Без commit/push/release/deploy.
+- [ ] 2026-11-18: Проверить тестовую desktop-сборку на проблемных сетях: холодный старт, выбранный сервер, загрузка/отдача с VPN и без, переподключение/смена сети. Общие исправления Linux/macOS в исходниках, физический запуск на этих ОС ещё не проверен. Снижение скорости по исходному сводному логу не измерено; запрос версии/сервера/Мбит/с отправлен пользователю.
+
+- [x] 2026-11-17: iOS TestFlight 1.0.171 (42) опубликована. 69bc783a + tag ios-testflight-42 pushed; signed CI 44068184089 SUCCESS. Обе группы добавлены, Apple VALID/APPROVED, external IN_BETA_TESTING, сборка в публичной группе FVCNuq38, ссылка HTTP 200. Оплата на физическом iPhone ещё не проверена.
+
+- [x] 2026-11-17: Android 1.0.174 подписан, source 766e447d запушен, GitHub Releases + Android OTA + лендинг опубликованы. Полные скачивания и SHA совпали, 372 теста прошли.
+
+- [x] 2026-11-17: 174 Android checkout regression fixed in debug 175 cc119909. Physical vivo Wi-Fi+LTE payment quote/init HTTP200, Chrome foreground, 372 unit tests pass. APK android/SilentVPN-debug-1.0.175.apk.
+
+- [x] 2026-11-17: пользователь подтвердил работу оплаты в Android debug 175 и попросил публичный номер 174.
+
+- [x] 2026-11-17: Android payment parity с iOS41, версия174, ca932f5f запушен; debug APK на ПК собран/подписан/проверен, unit371 + native race PASS. См. MEMORY_BANK.
+
+- [ ] 2026-11-17: physical acceptance41 — пользовательиздругогорегиона проверяетоплатусVPNoff; нужныsiteANDpublicAPI. HYBRID(APIonlyVPN/Yooonlydirect)ещёнереализован,необещатьуниверсальноеисправление.
+
+- [x] 2026-11-17: iOS41 1ad52ff5 подписана/проверена/опубликована, CI44034256582SUCCESS, Apple VALID/APPROVED/externalIN_BETA_TESTING, обе группы, публичная ссылкаHTTP200.
+
+- [ ] 2026-11-17: завершить публикацию iOS41 1ad52ff5 direct-paymentoffpreflight (actualSwiftRED→GREEN976), latestMac/sign/IPA/Applepublicещёнужны. Нуженphysicalpmt/APIpublicacceptance; HYBRID(APIonlyVPN/Yooonlydirect)неимплементирован.
+
+- [ ] 2026-11-17: PAYMENT — ждатьответпользователяоSafariURLприосновномVPN; user«ждуответапотомпродолжим», не менятьоплатупоканеresume. WG/gatewaytemporaryOK,strictIPv4DNS/HTTPSboolfailна4exits;точныйэтапнеизвестен. 40startupужеpublicAPPROVED.
+
+- [ ] 2026-11-16: завершить iOS40 a5c56523 startupfix: actualSwiftstartupRED→GREEN (43945385845startupjob), Macbranch/sign/IPAverify/upload/Applepublicgroups/review ещёнужны. Затем проверитьдлительностьbootнафизическомWiFi/LTE; user39«всё нормально»послесна, perworkerloginfoисправленбезсетевыхизменений.
+
+- [ ] 2026-11-16: ускорить iOS boot WiFi/LTE с сохранением temporaryVPN/profile/selectedconfig. Test-only aa20350a CI43942101069 дляRED; затем causalfix/green. Отдельно targeted perworker recoverylog info, genuineerrorsсохранить.
+
+- [ ] 2026-11-16: physical LTE acceptance iOS39 — проверить интернет после блокировки 2–3мин, Wi-Fi↔LTE и статус «Список получен». Новая сборка опубликована, тесты не заменяют проверку физического iPhone.
+
+- [x] 2026-11-16: iOS39 f873dee9 опубликована; branch43934328796/signed43934338368 SUCCESS; exactIPAverify/uploadPASS, Apple VALID/APPROVED/externalIN_BETA_TESTING/обе группы/publiclinkHTTP200.
+
+- [ ] 2026-11-16: LTE после блокировки экрана по-прежнему blackhole/noerror/reconnecthelps. Real DTLS server90s expiry/lostclose_notify RED3/3 при ложномregisteredalive/STUN+Refreshsuccess; healthyidle PASS. Исправить доказанный lifecycle дефект client-only, проверить двунаправленное восстановление/healthy/race; продолжить Provider/flowTUN/server read-only. Физический acceptance обязателен, generic RX-timeout запрещён (healthyidle без ACK). Чужой policyWIP сохранить.
+
+- [x] 2026-11-16: iOS36 CI43765153720 + signed43765579610 SUCCESS, source38a1b527; Apple VALID/APPROVED/externalIN_BETA_TESTING/inPublicGrouptrue/publiclinkHTTP200. WG ephemeral wake и Russianpolicy route regression GREEN. Это не доказывает устранение всего LTE сбоя; новый feedback остаётся открытым.
+
+- [ ] 2026-11-16: физический acceptance35 — несколько off/on без перезапуска на Wi-Fi и LTE. При повторе нужен свежий лог35/codeb837e44de975; не объявлять тестирование iPhone выполненным агентом.
+
+- [x] 2026-11-16: блокировка тумблера после off воспроизведена RED, исправлена и проверена GREEN; b837e44d/сборка35 опубликована, Apple APPROVED, public externalIN_BETA_TESTING.
+
+- [x] 2026-11-15: маленькое яблоко внутри монитора Mac на лендинге добавлено и опубликовано cd91b97 / Pages43757764533SUCCESS.
+
+- [x] 2026-11-15: landing06c5536 опубликован в отдельном repo/main, Pages43755767306SUCCESS: карточки2/3/1, iOS3шага, TestFlightсправка, кнопкиAppStore/приглашения, RU/EN, desktop/mobileпроверены.
+
+- [x] 2026-11-15: пользователь сообщил «всё нормально» по iOS и перешёл к лендингу; новая ошибка/сборка не запрошена,34 остаётся опубликованной.
+
+- [x] 2026-11-15: iOS34 (ebd526bc) с TURN wake/cleanup и current-launch WireGuard readiness проверена, подписана и опубликована для обеих групп. Apple APPROVED/IN_BETA_TESTING, публичная ссылка FVCNuq38 работает.
+
+- [x] 2026-11-15: iOS33 отменена до upload после нового сообщения о главном тумблере; весь её код вошёл в опубликованную34.
+
+- [x] 2026-11-15: физическая проверка32 получена: app/extension/engine совпадают, LTE после сна и отдельные main startups не работают; найдены воспроизведённые клиентские дефекты, исправления опубликованы в34.
+
+- [x] 2026-11-15: iOS32 WG BindUpdate наwake/path + keepalive + mobilequirks; реальный WGUDP RED→GREEN с темиже ключами/device; legacy log keys сгруппированы, liveversion+exportedIPAverification. Push21039bd/f1597dc; CI43735719645/43736676209/43736680596PASS. Apple32VALID/APPROVED/обегруппыIN_BETA_TESTING/public32/FVCNuq38HTTP200, CUAcompletion.31 не загружена из-за исправленной ошибки проверки.
+
+- [ ] 2026-11-15: физическая проверка сборки30 — LTE после блокировки/сна, YouTube/сайты, отсутствие зависания при активных каналах; обновление одной строки ресурсов/процентов. Нужен результат владельца; тесты на Mac не подтверждают реальный операторский путь.
+
+- [x] 2026-11-15: iOS30 — динамические ключи журнала, cancellation false errors, сохранение оригинальной TURN причины и подтверждение недоступности каналов дважды с защитой живого DTLS. Local RED→GREEN, MacCI/Swift/Xcode/signed PASS; push/tag, Apple VALID/APPROVED, обе группы IN_BETA_TESTING, публичная30/FVCNuq38HTTP200, CUAcompletion.
+
+- [ ] 2026-11-15: проверка на физическом iPhone сборки29 — оплата без повторного старта временного VPN на Wi-Fi/LTE, YouTube и остальной трафик после10–20мин сна/LTE, нагрев и новый лог ресурсов/NAT. Нужна обратная связь владельца; устройство агенту недоступно.
+
+- [x] 2026-11-15: iOS29 исправления payment reservation/внутреннего retarget, NAT/sleep/stale worker, снижение лишних STUN/GC при63workers — push98d96c1+b28be2f, MacCI43723895253/signed43724296901 SUCCESS; Apple VALID/APPROVED, обе группы IN_BETA_TESTING,29 в публичной группе,FVCNuq38HTTP200. Описание и экспорт заполнены, CUAcompletion выполнен.
+
+- [ ] 2026-11-14: iOS (18) на телефоне: основной VPN «сервер не подтвердил подключение», оплата «ошибка сети». b5d8e39: тумблер берёт конфиг именно выбранного слота, аккаунта, fingerprint и UUID сессии; при промахе получает /config с резервом через две bootstrap-соты. /connect после handshake и health через туннель; явный отказ закрывает VPN. Кеш Keychain обновляется, 15 мин до обновления / 24 ч предельный возраст, стартовый конфиг подготавливается через имеющийся bootstrap. Оплата проверяет HTTPS ЮMoney и read-only /payments/preview в том же маршруте, перебирает существующие соты, init отправляет один раз; расчёт повторной оплаты использует тот же путь. Прод-пробы без авторизации: 443/2083 домен 401 на защищённых запросах, голый IP обрывает их, health 200. CI 43615171563: тесты прошли, Xcode выявил порядок аргументов; поправлено в 4e59784. CI 43615526472 и 43615552777 SUCCESS, тег ios-testflight-19, Apple 459f69bc-2e6c-487f-a319-afe8eded6c28 VALID, review APPROVED, обе группы IN_BETA_TESTING, публичная ссылка FVCNuq38 HTTP 200. Мобильная сеть и оплата на физическом iPhone ещё не проверены.
+
+- [ ] 2026-11-14: пользователь сообщил регрессию iOS (17): временный интернет не работает, основной VPN не включается на мобильной сети, цвет/анимация главного тумблера изменились. iOS 55b03fe, тег ios-testflight-18. Возвращены старт Packet Tunnel и сохранение системного профиля из (16), движок Go и C-мост совпадают с (16). Сняты добавленные в (17) перезапуск внутри расширения и расширение воркеров. Сохранены группировка лога и подтверждение загрузки списка исключений. Восстановлены цвет и движение главного тумблера, регистрация сменяется экраном подтверждения email, ожидание оплаты оформлено по Android. Go PASS. CI проверки 43612386881 и публикации 43612414562 SUCCESS. Apple a9b997c7-101b-4672-a385-6e0f07249ff3 VALID, review APPROVED, обе группы IN_BETA_TESTING, публичная ссылка FVCNuq38 HTTP 200. Временный и основной VPN на мобильной сети требуют проверки на физическом iPhone.
+
+- [ ] 2026-11-14: iOS 9535166. Восстановление внутри Packet Tunnel для основного, bootstrap и оплаты: NWPathMonitor, подтверждённые входящие пакеты WG, повтор транспорта с сохранением режима и исходного срока временного VPN. Лог со счётчиками повторов, активными/настроенными воркерами и трафиком в обе стороны; дополнительные группы после handshake, лимит 63 с учётом конфига, хешей и памяти. Статус списка российских сервисов подтверждает расширение. Тумблеры серые в тёмной теме, «Запомнить меня» хранится, выход показывает форму сразу, повторный старт не пересохраняет профиль. Go и локальная проверка C/Swift-синтаксиса PASS; Первый CI 43581467558 выявил ошибку в аргументах swiftc; исправлено в f7e0212. CI 43581594692: Xcode, Go, Swift VPN recovery и API policy PASS. Тег ios-testflight-17. CI 43581920031 SUCCESS, проверены подпись, VPN entitlements и загрузка. Apple e754d184-619c-45b1-b15f-88bf5c3b8b2e VALID и APPROVED, обе группы IN_BETA_TESTING, публичная ссылка FVCNuq38 проверена (HTTP 200). Физический iPhone: переключения обоих направлений, звонки, потеря связи и фактическое число каналов не проверены.
+
+- [ ] 2026-11-14: iOS (16), 6bf1e98. Убрана справочная вкладка исключений приложений, исключения сайтов сохранены. Полоса splash имеет ширину заголовка, таймер «Временный интернет» зелёный, зелёные статусы VPN/подписки/оплаты/лога с мягким свечением и цветом по теме. Push/tag опубликованы, CI 43555722487/43555726321. Подписанная сборка 1.0.171 (16) одобрена Apple и доступна во внутренней и внешней группах TestFlight. Публичная ссылка проверена. WIP вне коммита.
+
+- [ ] 2026-11-14: пользователь подтвердил рабочий временный VPN. iOS 789c595 / тег ios-testflight-15, backend e6f1756. /users/me с fingerprint возвращает UUID текущей активной сессии из списка аккаунта до старта VPN; в iOS исчезла догадка по количеству iOS устройств. Сессии по Android: платформа/имя, точка статуса, карандаш и крестик, подтверждение удаления. Слоты выбираются локально по одному нажатию; каталог и предзагрузка в фоне, сервер подтверждает на connect. Backend session presence/kick storm tests PASS. CI 43552838203/43552842418; deploy_stable PASS, health 0.036с, wdtt active, kick20s=0. Xcode и upload SUCCESS, Apple e73bc10e-0aa1-4b3f-8f00-d839b190d3b2 VALID, обе группы TestFlight: IN_BETA_TESTING / IN_BETA_TESTING, review APPROVED. WIP вне коммитов.
+
+- [x] 2026-11-14: по просьбе владельца Apple Chrome autofill, авторизация восстановлена. (14) добавлена в публичную группу Silent VPN Beta с заметкой для тестировщиков и автоуведомлением. App Store Connect: IN_BETA_TESTING; review APPROVED. Ссылка активна (HTTP 200, страница вступления), сборка (14) APPROVED / IN_BETA_TESTING для внешних тестировщиков; (6) не снимали.
+
+- [ ] 2026-11-14: публичная Silent VPN Beta: Apple одобрила (6), external IN_BETA_TESTING, publicLinkEnabled=true, лимит отключён, https://testflight.apple.com/join/FVCNuq38 возвращает страницу вступления HTTP 200. (14) пока READY_FOR_BETA_SUBMISSION и только Internal. Все документированные записи betaGroups/builds и beta review через текущий Developer API ключ 403 insufficient role; Chrome App Store Connect требует заново войти. Пользователя попросили восстановить авторизованную сессию для отправки (14).
+
+- [ ] 2026-11-13: iOS (14), 94979bc, backend d32adb1. Предзагрузка по слотам через новый GET /api/vpn/config-preview без записи выбора, создания подписки и выдачи приватного ключа. Keychain 15 мин, аккаунт/устройство/слот; кеш используется после подтверждения слота POST connect. Оплата: HTTPS HEAD ЮMoney до init, при отказе последовательные временные маршруты С1→С2→С4→Улей с проверкой шлюза и TLS; временный режим до 300с, восстановление main VPN при завершении/отмене. Серверный deploy_stable --python-only PASS, health public 443/2083=200, config-preview без токена=401, WDTT active PID778/NRestarts0, kick20s=0. Backend tests и Swift/Go/Xcode 43483717900 PASS; подписанная (14) CI 43483829457 SUCCESS, Apple a028147d-d20e-408a-bd20-e495d0c20ad6 VALID, экспортная анкета заполнена, Silent VPN Internal IN_BETA_TESTING подтверждён API. Трафик/браузер на реальном iPhone ещё не проверены.
+
+- [ ] 2026-11-13: iOS (13), 2b331c0: 5 фиксированных слотов Android всегда видны (без IP), API дополняет названия и новые слоты, подтверждает выбор/права; убран второй запрос из drawer, устаревшие ответы игнорируются. WDTT отдаёт в App Group события VK/TURN/DTLS/GETCONF, воркеры, счётчик и трафик, фильтр заменяет исходные строки фиксированными сообщениями, не сохраняет сырой wdtt.log. Go tests PASS, push/tag, CI 43480028067/43480037494 SUCCESS, Apple 493dd24b-e852-459c-8365-f61657f6dfd4 VALID, IN_BETA_TESTING в Silent VPN Internal подтверждено API. Сравнение: Android prefetch/cached config по слотам, проверка маршрута до ЮMoney, больше relay групп и мобильных восстановлений; отдельно от выпуска списка/журнала. Проверить список без сети и события воркеров на iPhone.
+
+- [ ] 2026-11-13: пользователь передал новый VK call hash для iOS и запросил Android-путь bootstrap без HTTPS. 33c93f1: локальный запуск через Соту 1 / UDP56000, повтор Сота 2, прежний HTTPS/проверенный кеш как резерв; серверный GETCONF, handshake, только API /32, 120с. Новый хеш и существующий Android транспортный ключ записаны в GitHub Actions secrets без вывода значений, CI 43474862266/43474889348 (12), push/tag подтверждены. Транспортный ключ входит в IPA как у Android; Base64 используется только для передачи в сборку. Go, Swift, shell, Xcode и проверка подписанного IPA PASS. CI 43474889348 SUCCESS, Apple 5be5cc10-27fe-4e59-803e-e175f54aba91 VALID, экспортная анкета заполнена, IN_BETA_TESTING в Silent VPN Internal подтверждён API. Проверка на iPhone ожидается. Серверы и старый WIP без изменений. Проверить (12) на iPhone, включая старт без доступа к HTTPS.
+
+- [ ] 2026-11-13: iOS (11) после (10): fingerprint в списке серверов, подтверждённый каталог и выбор, IP скрыты, анимация солнце/луна 520мс, тумблер 132×66. Основной VPN читает конфиг после connect (ensure_user_server_hashes), одна группа/3 воркера, два хеша последовательно, безопасные причины в журнале. Временный VPN: DNS-независимый TLS с проверкой домена и кнопка повтора, прежний проверенный кеш сохранён. Пустой POST с hostname и --resolve проверен (422), не с iPhone. Go PASS, push, CI 43445647133 SUCCESS (Xcode и Swift/Go tests), тег ios-testflight-11, CI 43446010988 SUCCESS, Apple VALID 6b965527-338f-4210-8f5b-56b5d2d98241, Silent VPN Internal IN_BETA_TESTING. Android/серверы без правок. Реальное подключение проверить на iPhone.
+
+- [ ] 2026-11-13: iOS (10), b0ad467, CI 43439808080. Пользователь сообщил -1001 на временном VPN и код 12 у основного. Splash S с полосой, без вспышки логина, логотип на входе без разделителя, крупный Dynamic Type подменю, ID сессии, Лог приложения/туннеля по Android. Таймауты HTTPS 9с и Keychain fallback проверенной конфигурации. Код 12: autoreleasepool и синхронизация Swift/Go, C-owned error, одна попытка восстановления. Подпись/загрузка SUCCESS, Apple VALID, анкета заполнена; (10) в Silent VPN Internal, IN_BETA_TESTING. Осталось подтвердить на iPhone: холодный запуск, временный VPN на свежем устройстве, основной VPN 3–5 минут и после блокировки. Внешняя (6) всё ещё WAITING_FOR_BETA_REVIEW.
+
+- [ ] 2026-11-13: iOS (8), второй раунд по отзыву владельца: старт временного VPN автоматически, проверка данных шлюза, Лог на обоих экранах, серая змейка, полосы прогресса и разделители, центрирование, широкое меню, админский footer, удалён тестовый фон. Коммит 703903d и тег ios-testflight-8 опубликованы, CI 43425944726 отменён до загрузки по уточнению пользователя. В (9) включён e740ac6: меньше память/очереди, длительность сеанса и коды отключения iOS. CI 43426589665 SUCCESS, Apple upload 41ae996c-be49-47d4-9ec0-9f4106305bce. Apple VALID, экспортная анкета сохранена, (9) добавлена в Silent VPN Internal и IN_BETA_TESTING. Требуется проверка VPN на iPhone после нескольких минут/блокировки. Внешняя (6) ещё WAITING_FOR_BETA_REVIEW.
+
+- [ ] 2026-11-13: iOS исправления после установки 1.0.171 (6): коммит 8c4749f, сборка (7) подписана, CI 43394583854 SUCCESS, Apple upload принят 87c81358-43ef-4e5f-9ece-9cb993623b88. Изменения: серверный GETCONF, подтвердить handshake, таймер временного VPN, профиль до перехода на главный экран, журнал и тумблер Android, иконка S. Apple VALID; экспортная анкета принята, (7) добавлена в Silent VPN Internal и IN_BETA_TESTING. Проверка трафика на iPhone ожидается. Внешняя (6) WAITING_FOR_BETA_REVIEW; App Store Connect разрешает одну сборку версии на проверке.
+
+- [ ] 2026-11-13: iOS TestFlight — 1.0.171 (6) в IN_BETA_TESTING внутренней группы, приглашение отправлено. Для внешней Silent VPN Beta заполнена форма с тестовым логином пользователя, сборка принята на TestFlight App Review: WAITING_FOR_BETA_REVIEW. Публичная ссылка https://testflight.apple.com/join/FVCNuq38 включена; установка внешним тестировщикам после одобрения.
+
+- [x] 2026-11-10: Android1.0.173 release/push/deploy завершён после подтверждения ЮMoney: source4a9bea2/origin verified, signed APK/cert/bootstrap/28native/4ABI/pins +367debug/367release PASS; GitHub173+AndroidOTA+Pages173 published, full GitHub+OTA GET size/SHA and old/current checks PASS. Остальные платформы/старые APK/foreignWIP сохранены;5WDTT PID/restarts unchanged. Итог android173-completion-20261110.json.
+
+- [x] 2026-11-10: Android payment temp VPN failover реализован: фактический VPN-bound HTTPS ЮMoney, следующая сота/Улей fallback, сохранение заявки и main handoff/manual cancellation. 367debug+367release PASS; signed private APK SilentVPN-1.0.172-payment-failover-20261110.apk/43,349,844 bytes/SHA1584711d... verified (cert/bootstrap/28native/4ABI/pins/SDK24/tests absent). Нет ADB/live browser acceptance/нового Android push или OTA; backend runtime не менялся. Итог payment-failover-completion-20261110.json; подробности верх MEMORY_BANK.
+
 # TASKS — Silent VPN
+
+- [x] 2026-11-10: просмотрена недельная история Android/PC/backend по регрессии оплаты; payment-код неизменён,34JVMgreen. Реальный отказ default-bootstrap выходаС1→ЮMoneyвоспроизведён безклиента,обаIPpinnedtimeoutприС2/С3HTTP200. TightRED repro-payment-bootstrap-exit-20261110.py, отчёт .playwright-mcp/payment-week-audit-20261110.md. Девайс/версия/рабочийосновнойсерверещёнеполучены,ADBнет,изменений/deploy/pushнебыло.
+- [x] 2026-11-10: payment Internet-readiness/failover Android реализован и выпущен173; владелец подтвердил открытие ЮMoney. Main handoff/login/mail сохранены, 367debug+367release PASS. Сетевой TLS отказ Соты1 обходится выбором рабочего выхода; конкретная upstream-причина Соты1 не установлена.
 
 - [x] 2026-11-09: исправлен пропущенный relay-plan false success при отсутствии RU UDP-проб. DIRECT=default отдельно от ru_udp_status, ping/pending/singlefail≠UDPдоказательство; старые отчёты пересчитываются readonly.2Python+UIcanonicaldeploy,32preflight/36guards,12relay+58classifier+10browserPASS. Actual4GETsamearchivedreport/timestamp/SHA:all5DIRECT/unverified,безпроб/execution.5WDTT PID/interface/DNATunchanged,health20043ms/noerrors;push receipt relay-evidence-completion-20261109.json.
 
 - [x] 2026-11-09: найденные backend online/SMTP ошибки исправлены, канонически задеплоены и опубликованы. Missing-node actual RED134→105 → GREEN134/stale→expiry unknown; fresh decreases/order/cross-worker/Queen guarded (9tests). SMTP cross-loop RED2→GREEN2 + real DB lists3/3, no emails/errors. Все31 preflight/35source/UI16cases+availability suites/36liveHTTP PASS;5WDTT PID/NRestarts/ifindex/DNAT+111live peers unchanged. Код d0f97f4, описание research/2026-11-09-online-snapshot-hotfix.md, итог receipt backend-fix-completion-20261109.json. Чужой WIP сохранён, клиенты/релизы не менялись.
+
+- [x] 2026-11-08: read-only аудит backend/4сот: дублейнет,34source+UIindexexact/1leader/5WDTTactivePIDunchanged/health20046ms. LIVEonline129→103→129пойман(Сота1statusmissing→DB1→partialsharedcache);32cycles96HTTP0modeMismatch. ActualofflineRED134→105дважды,5старыхonline+20availabilitytestsPASS. ОтдельныйSMTPcrossloopбагвоспроизведёнбезписем;доступность24циклаokснеполным/меняющимсяRUохватом. Реализация/deploy/pushнепорученывзапросеаудита. Итог .playwright-mcp/backend-audit-findings-20261108.md,подробностиверхMemoryBank.
+- [x] Выполнено 2026-11-09; исходная задача 2026-11-08: после команды на реализацию исправить публикацию неполного онлайн-снимка (per-node lastgood/timestamp/quality/boundedstale,неподменятьсбойопросаотключениями;freshdecreasesallowed), закрепитьреальныйRED134→105. ОтдельноSMTPlookupnewloop/sharedDBpoolиуточнениеохватаIP/APIvsVPN;никакихWDTTrestart/peer/DNAT/подписок. Аудитсамкоднеменял.
+
+- [x] 2026-11-07: Hotfix172AndroidQS+WindowsUAC completed: sourcePC9a31da8/Androidc15c428/landing61a001a, bothsigned/buildchecked/canonicalGitHub+OTA+Pages replaced SAME172. WinactualPErequireAdmin, QSactual2→1/6policytests, APK28native/cert/4ABI PASS, fullpublicSHA/HTTP/Pages/all5WDTTunchanged PASS. Manualreinstall172 required. See hotfix172-completion-20261107.json and topMemoryBank.
+
+- [x] 2026-11-07: AndroidQSstaleactiveafterprocessdeath fixed metadata/passivebinding, actualSystemUIRED2→2/GREEN2→1,6policyPASS, release172rebuilt/pushedc15c428/publishedpernewrequest. No liveVPN/serverrestarts; details hotfix172 at topMemoryBank.
+
+- [x] 2026-11-07: stale сайт router badge171 при JSON172 исправлен+опубликован: backend78f8167/landinge0f51c8, actualpublicDOM172, 5unit+10browsercasesPASS, canonicalsource-onlypreflight28/guard34, все5WDTT PID/restarts прежние. БезCSS/пакетов/OTA/runtime restart; см. верхMemoryBank.
+
+- [x] 2026-11-07: Release1.0.172 Android/Windows/Linux/OpenWrt/Keenetic опубликован, MacSOURCE172/preservedbinary170. PUSH4reposverified +landingdf41725. 15publicfullGETsize/SHA,14actualHTTPOTA/downloadslots,Pagesplain+cachebust/index,5WDTT PID/NRestarts unchanged PASS. Старые файлы/foreignWIP сохранены, no server/runtime restart. Итог release172-completion.json; детали верхMemoryBank.
+
+
+- [x] 2026-11-07: пользователь подтвердил AMLOGIC работает; запросpushвыполнен: android2a988d5,main13ec963, remoteHEADverified/6sourcefiles, чужойWIP сохранён. Серверныйruntime/OTAне трогали.
+- [x] 2026-11-07: QR account profile исправлен: actual MainVM/Retrofit RED3→GREEN7device+348unit; public API profile доMain,402/oldcache/503/fullhandoff/403error preservation. Release171готов android/releases/SilentVPN-1.0.171-qr-account-fix-20261107.apk(43346456/SHA894ee571...), signature/28native exact AMLOGIC/4integritypins PASS. QRsource2files PUSH6ee821a8ec60ad17300fe625cb4ddde72e9a0b73/originandroidverified;безOTA/upload; предыдущийAMLOGICpush2a988d5/13ec963verified, пользовательподтвердилAMLOGIC. Emulator5580stopped, physicaldevice untouched. ПодробнееMemoryBank финал.
+
+- [x] 2026-11-07: AmlogicARMv7 fatalunameGo1.26.3 исправленpin1.26.5 в4сборочныхпутях (обеnative/nightlysource), native8rebuiltAPI24. ActualruntimeQEMU RED8/14→GREEN14/14+oldkernel no-time64 trace,8Go metadata; обаnative fullGo+vetPASS. ReleaseAPK171готовлокально android/releases/SilentVPN-1.0.171-amlogic-fix-20261107.apk(43346241/SHA20d042fe...), cert/28libs/8ELF/8Go1.26.5/4integritypins/oldUDPlogs PASS. НаAMLOGICсфото не проверено(другаяприставка); SmartHub2/VPN/сервера не менялись. Безновогоpush/OTA/remoteupload. См. итогверхMemoryBank; старуюстроку«вработе53081/12093»считатьисторией.
+
+- [x] 2026-11-07: Amlogic ARMv7 fatal uname/exit2. [Историческая строка: исправление подтверждено владельцем и опубликовано в172.] Настоящий runtime QEMU RED go1.26.3→официальныйfix1.26.5, меняются4Android pins (обеnative+nightly), API24/UDP/UI прежние. QA ARMv7/x867uname+pin agreement+8buildinfo; native rebuilds53081/12093 и green74386 в работе. Затем собрать/проверитьAPK. Фото ДРУГОЙ приставки, attachedSmartHub2не обновлять. Новогоpush/OTA/deploy не поручено. ПодробноMemoryBank новый верхний раздел.
+
+- [x] 2026-11-07: исправления QR через существующий WG relay, TV D-pad/focus/input rings и удаление клиентского «игровой» без смены профиля готовы. Android348unit+deviceQR+TV pixels/keys+native auth PASS; release171 локально собран/signed, 4ABI libclient unchanged. Backend canonical1file deployed, preflight28/health39ms/kick0/5WDTT PID unchanged. По НОВОМУ «пуш изминений» все3 source опубликованы и remote verified: android321fd59,pc322483f (все5 ранее согласованных пунктов),main d87ad17; чужой WIP сохранён. Нового OTA/публикации APK нет.
+- [ ] 2026-11-07: установить причину редкого падения Android/mobile DOWNLOAD до1–3. В текущем окне не воспроизведено:34.7/49.2Mbps, peakWG74.4. Выключение10:17:43 сделал пользователь, затем USB отсоединил; VPN не включать обратно. Current56/63/captcha не доказывает причину; не объявлять perf-fixed и не крутить MTU/quality вслепую. Подробнее актуальный итог MemoryBank; старые промежуточные строки ниже — история.
+
+- [ ] 2026-11-07 продолжение: QR native RED403→GREEN, Kotlin/эмулятор в работе; gaming label backend2строки сняты без изменения профиля, ещё не deployed. ADB Vivo подключён, live VPN не меняли; реальные WG bytes/CPU samplers900s. Speedtest download34.7/49.2, peakWG74.431Mbps, 1–3 в uploadphase; заявленное падение DOWNLOAD пока не поймано, ожидается ответ владельца. TV Dpad fixture на emulator5580, phone не трогать. См. актуализацию MemoryBank, прошлое «ADBнет» устарело.
+
+- [ ] 2026-11-07: перед итоговымpush/release исправить client«игровой»ярлык(профильсохранить), TVfocusRU/остальныеcontrols, QRapprove10.66.66.1сLAN12s, выяснитьmobileAndroiddownload50+→1–3. Ответplatformполучен,ADBнет; actualRED→GREEN, safe serverread-only/безVPNrestart. Предыдущие5пунктовсохранить,pushразрешёнНОпосленовыхфиксов;публичныйрелиздоacceptanceне запускать.
+
+- [x] 2026-11-05→07: Все5согласованныхпунктов завершены: Windows/Linux/macOS exact app+RU, DNSqueue/Macrecovery, UDPURI/LANcancel,releasecopylog/desktopOFF, Androidоднастрокаsource. Node205PASS/1SKIP,Win/LinuxGo+vet, realLinuxTUN/WGsameIP/PIDstable,Mac2archcrossbuild,releaseUI265/420copyPASS. Windows84MB/Linuxdeb120MB/Macsource620KB собраныcleanapprovedsnapshotбезfirewallWIP и доставленыmanualHTTPS сfullSHA/OTA&WDTTunchanged. Безpush/OTA/serverrestart; Macruntimeвладелец. Receipts pc-parity-completion/pc-delivery-public-20261107.json.
+
+- [x] 2026-11-05: по команде владельца commit/push Android combined app bypass+release log: c06888adede55bedca4a4a2d1e639244c3598731, origin/android verified.6целевых файлов/без BOM-CRLF-empty diff, прежний WIP сохранён; без server deploy/OTA.
+
+- [x] 2026-11-05: совместные Android app-exclusions + RU исправлены: удалён production early return/test-only app gate. RED2→GREEN6 device tests, 10ON/OFF ЧС/БС, живой UID/refresh/restart/overlay/bootstrap,348debug+348releaseunit PASS. Signed release1.0.171 с прежним bootstrap и доступным копируемым логом собран/проверен/доступен manualHTTPS; OTA/WDTT unchanged, безpush/прочегоUI/UDP/serverchanges. Receipt combined-routing-fix-20261105.json.
+
+- [x] 2026-11-03→05: release APK с логом завершён:4ABI текущегоUDP/старые worker+traffic, releasecert/integrity/flags/348tests; на release до входа «Лог»→«Копировать»→точный clipboard paste PASS. APK SilentVPN-1.0.171-release-log-20261105.apk,43340551bytes/SHA b8ff9a11...edbef5ec, публичное скачивание/MIME/SHA verified. Прежний bootstrap подтверждён. Серверы/OTA не обновлялись, безpush.
 
 - [x] 2026-11-03: исправить бонуснуюаналитику«ЧЕЧИЛ»:1успешнаяоплата/10pending/11всегоскодом; payerнетеряетсяпослеconsumption. Readonlyunionattribution/counts/uniqueglobal/newpaged&filteredadminAPI; UIраздельныеметрики,оплаты/подписка/последняяактивность/онлайн/конверсия, mobileчитаемыйсписок. Paidactive=paid+activeSub+appactivity7dпослеоплаты, signup/pending/free≠paid.8RED→GREEN+1280/390QA/build/detector[];canonical2Python+UI/28preflight/33source/health78ms/kick0. Реальные3GET200/noauth401;11/1/3/1иuse_count1/10000,financialSHAexact,5WDTT PID/NRestarts/ifindex/liveAllowedIPs/DNAT unchanged. Безреальныхpayment/signup/delete/commit/push;старыйWIPсохранён.
 
@@ -58,11 +324,806 @@
 - [x] 2026-10-29: дашборд/старые контейнеры проверены: 8 live cycles fast/light/full online совпадают143–145, один API/17critical source/4agent versions актуальны. Таймауты служебного9100Соты2 подтверждены2RU/DEok, причина неизвестна; scoped UI-индикатор опубликован без restart, VPN alarms сохранены. Canonical deploy guard17/mounts/container/pre-post manifest+8testsPASS блокирует реальный drift, игнорирует CRLF/пустую конечную строку, позволяет recovery stoppedAPI. Исходники опубликованы main fb7f54b.
 - [x] 2026-10-29: серверные профили ИИ/игровой всех узлов, включая Улей, опубликованы; rollback/concurrency/compatibility+live5nodes проверки PASS; Сота2 game actualMTU1420, wdtt PID/NRestarts неизменны. Клиентские исходники/локальные сборки готовы; исходники шести веток опубликованы, клиентские бинарные релизы не выпускались.
 
+- [ ] 2026-10-28: завершить общийфиксadditivepolicy→cachedIPдляобоихроутеров. RED→GREEN, Go/LinuxDNS/vet/70OpenWrt/16Linux/40KeeneticPASS,11пакетовпостроены/проверены. ОсталисьsmokeCLI,commit/push/publish11,hardwarecheck; параллельноADBMAXэкранужеоткрытвладельцем. СвежийMemoryBankсодержитполныйhandoff.
+
+- [x] 2026-10-28: по поручению владельца добавитьLKи проверитьREG/ОсколРАЦ. lk.oskolrac.ru добавлен canonicalsave_policy; обаAPIдаютправила. 4последовательныхHTTP200обоихприVPN+bypassON,60сбезDNSwarming; браузерреальноотрисовалобасайта/собственныеassets200; YouTube204. Отчётrouter-sites-final-20261028.json.
+- [ ] Установить общий механизм пропуска/потериIPREGприDNScache/policy-refresh: маршрут восстановлен DNSquery, но первопричина общего lifecycle пока не доказана; не считать общий клиентскийcacheфикс реализованным.
+
+- [x] 2026-10-28: удалить по просьбе владельца примечание об исправленной сборке171/обновлении той же версии из инструкции RU/EN; остальные тексты сохранены.
+
+### Универсальная установка и обновление без удаления (2026-10-28)
+
+- [x] OpenWrt manual stop/backup/rollback/auto-resume, конфигурация сохраняется; OTA bypass и атомарные ELF replacements, освобождение RAM до connect.
+- [x] router-install.sh + совместимый openwrt-install.sh, одинаковые команды обеих платформ/обновления без удаления;16Linux+54Windows(+10finalarch)PASS;4CPU packages verified, source96c70b1 pushed.
+- [x] Публикация4CPU server/admin/GitHub + landing842709d; publicSHA4/serverAPI4/Pagesmetadata и HTML/обаbootstrap exactmatch PASS. Browser390/1280px:17copy, обе update-команды одинаковы, без uninstall. Логи openwrt-install-{publication,verification}-20261028.log.
+
+- [x] 2026-10-28: удалить перечисленные владельцем лишние пояснения из инструкции RU/EN; оба удаления Keenetic через wget, статический keenetic-uninstall.sh идентичен клиенту; landing4889bcb запушен.
+
+### OpenWrt: удаление с сохранением данных и полное (2026-10-28)
+
+- [x] Реальные --keep-data/--purge, старый default purge, безопасный отказ неизвестных аргументов; reinstall сохраняет config.
+- [x] 6 изолированных Linux runtime +44 pkg/build/path/OTA PASS; 4CPU перепакованы, SHA/contents/identity проверены; source6e2fa08 запушен.
+- [x] Опубликовать4CPU server/admin/GitHub и инструкцию с18копированиями; public bytes/SHA4+serverAPI4+Pagesmetadata PASS, browser1280/390px безoverflow; landing1598e88. Логи openwrt-uninstall-{publication,verification}-20261028.log.
+
+- [x] 2026-10-28: обозначить существующее полное удаление OpenWrt в инструкции, кратко указать удаление локальных данных входа/настроек; RU/EN, landing e51c820 запушен.
+
+- [x] 2026-10-28: по требованию владельца вернул старый текст памятиOpenWrt, краткийKeenetic60/32, удалил2лишниефразы; landing456c855.
+
+### Роутерный каталог, память и iQOO Wi-Fi (2026-10-28)
+
+- [x] Объяснить128МБ как запас; CPU sizes и временные peak/backup проверены, инструкция60/80Keenetic и40/30/40OpenWrt опубликована.
+- [x] Проверить backend normal144/0/5 и merged1368/910/5, сохранить ручные правила/приоритетVPN.
+- [x] Реализовать общую typed/exact policy в Keenetic и безопасный OpenWrt DNS-adapter с readiness/restore, старый режим standard доступен.
+- [x] Go101/Python40/22routing/4catalog/7OTA PASS; Windowsстарый loggingtest подтверждён зелёным вWSL.
+- [x] Собрать4OpenWrt+7Keenetic, SHA11 наGitHub+serverAPI, опубликовать иpush c7eddf3/e82f231/cdf1c40, public HTML/scripts exactmatch.
+- [ ] Случайный обрыв VPN-сервисов только у iQOO17 поWi-Fi кOpenWrt:20 замеровбезсбоя, причинаНЕподтверждена. Следующий сбой пойматьдоWi-Fi reconnect; инструментdiagnose_wifi_client.py, телефонподключитьADBснова(вконцеужеотключён).
+- [ ] Аппаратная приёмка нового объединённого режима/GoDNS/procd наOpenWrt и новогоNDMвхода наKeenetic, потериWAN/OTA/stop/uninstall.
+
+### Одинаковая веб-панель OpenWrt / Keenetic (2026-10-28)
+
+- [x] Основной .silent.vpn без порта и дополнительного admin; native private NDM proxy + DNS с ownership/rollback/cleanup.
+- [x] LAN/Host/real-client/Origin/CSRF и DNS при VPN; legacy IP:8787 сохранён.
+- [x] Go94, Python40, promo4, 14ELF/7CPU и OTA validator PASS; browser desktop/mobile + cross-platform UI parity PASS.
+- [x] Загрузить7пакетов в admin/GitHub, push keeneticc95c9e7 и landing47e5138, одинаковые адреса в инструкции.
+- [ ] Аппаратная приёмка на Keenetic с настоящим NDM: cold boot/HTTP proxy/x-real-ip/Origin/DNS, вход/сессии/VPN/WAN/OTA/uninstall; локальные fixtures этого не заменяют.
+
+- [x] 2026-10-28: заголовок кнопки только «Роутер», спискиCPU подписаны ниже; landing b049372.
+
+- [x] 2026-10-28: заголовок кнопки только «Роутер», спискиCPU подписаны ниже; landing b049372.
+
+### Лендинг OpenWrt / Keenetic — уточнение владельца (2026-10-28)
+
+- [x] Раздельные списки 4CPU OpenWrt / 7CPU Keenetic в общей кнопке роутеров.
+- [x] Все шесть шагов: подписанные OpenWrt и Keenetic, самостоятельные поля команд с копированием; SSH22/222 и URL панели тоже копируются.
+- [x] Проверить 17 копирований, RU/EN и мобильную ширину; push landing/main fa1574c.
+
+### Keenetic + общий router installer (2026-10-28)
+
+- [x] Сверить с текущим OpenWrt, перенести общие fixes, собрать и проверить 7 архитектур 1.0.171.
+- [x] Добавить Keenetic в backend/admin; загрузить серверные пакеты, GitHub assets и Pages метадату; проверить реальные GET/SHA всех7.
+- [x] Запушить keenetic1da49d0/openwrt79586ce/backendcf24232/landingfab0428; опубликовать общую инструкцию и bootstrap.
+- [x] Проверить публичные файлы, admin publication и tunnel health; WDTT не перезапускался.
+- [ ] Аппаратная приёмка на Keenetic+Entware: установка, включение/выход/переподключение, WAN/NDM-события, обновление и удаление; скорость/FastNAT/PPE. Сборки не считать проверенными на всех моделях.
+
+### PC/Android: Google/Gemini и быстрый транспорт (2026-10-27)
+
+- [x] По«пушсам»Androidauditc338bff,доп.тестыbd79a85,PC94dc1dd;remoteHEADвсехпроверены,постороннийWIPсохранён.
+- [x] PCactualDispatcherRED→GREEN:кратно11неиспользовались10/11релeев;idleReadFromзависалShutdown. Fixбезсменыchunk8/quota/таймингов/MTU.
+- [x] GoPC/Android+vet,ACK64/данные1200/26режимов+PCpool1..108+idleShutdownPASS;4platformcrossbuildPASS.
+- [x] Историянамереннойплавности/ACKregressionизучена;csqttисследованагентомprimarysource,Noncommercialкоднекопировали,выводывpc/research/CSQTT-COMPARISON-2026-10-27.md.
+- [x] PrivateWindowsZIP171networktestсновымnative/pinпроверен,manualHTTPSGET/SHA/sizePASS,OTA/сервер/активныйVPNсохранены.
+- [ ] ПриёмкаСергеемнаегоОС/сети/сервере4:Gemini/ресурсыGoogle+видео;точныйсимптомвживуюещёнеподтверждён. НашPCбылнасервере3.
+
+
+### Android: аудит и тестовая сборка (2026-10-27)
+
+- [x] Logout/bootstrapactualmethodharnessRED3→GREEN4;identity/readinessgate/таймер/5сlogoutlimit.
+- [x] Securityactualreceiver/integrityRED5→GREEN5;proof+asyncIO,backup/extractionoff,QR/API24compat,ProcessCompat.
+- [x] JVM347/auth4/security5/tile18/LAN5PASS;Lint52→6остаточныхошибок;releasebuild/native28/4ABI/samecertPASS.
+- [x] PrivateAPKcom.silent.vpn.audit171-audit-20261027установлена/запущенавэмуляторе,releaseintegrityOK;эмуляторзакрыт.
+- [x] ManualHTTPSссылкаготова,полныйGET/SHA/sizePASS,OTAmanifestsunchanged,serverhealth/WDTTactive.
+- [x] ПослеуточнениявладельцаTLSAPIнетронут;captchaSSLcancelОТКАЧЕН,вAPKпрежняякапча. Livecaptchaпроверканужнапередлюбымужесточением.
+- [ ] Приёмканаустройствевладельца:вход/основнойVPN/выход/временныйVPN/таймер. Androidисходникизапушеныпоследующейкомандойвладельца27окт.
+
+
+### Mac после перезагрузки (2026-10-26)
+
+- [x] Подтвердитьlive:helperпослеребутаrunning,backupDNSотсутствует,Wi-Fi10.66.66.53.
+- [x] ИсправитьpersistentDNSbackup/startuprecovery/legacyfallback;реальныйhelperRED2→GREEN6,scopedroute7/NodeMac21PASS.
+- [ ] ОбновитьhelperнаMacипроверитьвосстановлениепослеребута;локальныйфикснепушился/несобирался. NumericIPconnectfailureотдельнонеподтверждёнисправленным.
+
+
+### Выпуск 1.0.171 (2026-10-26)
+
+- [x] BumpPC/iOS/OpenWrt/Keenetic171,Android171безbump;sourcepush4ветки/remoteSHAпроверены.
+- [x] Собрать/опубликоватьAndroid/Windows/Linux/OpenWrt4CPU/Keenetic7CPU;14публичныхSHA/sizePASS,OTA170→171PASS,Mac170сохранён.
+- [x] ВосстановитьпостороннийWindowsWIP;serverhealth/WDTTactivePASS.
+- [x] ЖиваяGitHubPagesподтверждаетвсе5платформ171,Mac170сохранён.
+- [ ] Mac/iOSсборкинаMac:версиия171,вWindowsнесобирались.
+
+
+### Push персональных цен (2026-10-24)
+
+- [x] По команде «пуш» commit/push шести веток: main 85f5000, android 13306b4, pc 1437914, ios ed8b6d9, openwrt f46155e, keenetic 4fab273; remote HEAD всех шести подтверждены.
+- [x] Только целевые файлы, staged diff --check чистый, повторные Node-тесты 10 PASS; посторонний WIP сохранён, релизы/версии не менялись.
+
+### Карточки с персональной скидкой / все клиенты (2026-10-24)
+
+- [x] Android+PCWindowsMacLinux+iOS+OpenWrt+Keenetic:карточкатолькосвежаясервернаяquoteсpromocode,рублископейками,безкодабазоваяцена,послекодаrefreshprofile,expiry/accountguards,безредизайна.
+- [x] Backendвалидныйpromo/checkвсегдаbindpending;invalidнеперетираетстарыйкод. Unit59PASS,canonicalselectedAPIdeploy/globalplansunchanged/WDTTunchanged/live7quotesrollbackPASS.
+- [x] Android3unit+APKbuildPASS;PCrendererPASS/npm197PASS1SKIP;Nodeкарточки/роутерpayload10PASS;OpenWrtreleasepacking6PASS;Impeccablewebdetect0findings.
+- [ ] Сборка/Swift-тестiOSнаMac(текущаясредаWindowsбезSwift/AppleSDK);исходники/testscriptготовы.
+- [x] Исходники всех клиентов и backend запушены отдельной командой владельца, remote HEAD подтверждены.
+- [ ] Пересборка/публикация пользовательских релизов отдельной командой, версии пока не менялись. TestAndroidAPK готов локально, на устройство не ставили.
+
+### ЧЕЧИЛ: убрать лишние бонусные дни (2026-10-24)
+
+- [x] Найтиунаследованныйextra_days1вреальнойБД(предыдущееутверждение0былонепроверенным),исправитьтолькоЧЕЧИЛна0подrowlock.
+- [x] Проверить30%,firstonlytrue,лимит/счётчик/срок/активностьбезизменений;добавитьпроверкуextra_days0вproductioncampaignsmoke. Общийtrial3дня/старыйAPIконтрактнетронуты.
+
+### ЧЕЧИЛ 30% / первая оплата (2026-10-24)
+
+- [x] Уточнитьусловия:365дней,10000применений,все7тарифов,зарегистрированныебезуспешныхоплаттожеeligible.
+- [x] Найтисуществующийнеиспользованныйкод(30/10000/0/0invoices),добавитьfirst_payment_onlyвмодель/DDL/adminAPI и eligibility/check→pending/checkout/reservations/counterrowlock/профильныеquotes.
+- [x] Canonicaldeploy6appфайлов,health/kick/WDTT/4сотыPASS. Включитьусловиякодасexpiry24.10.2027 13:40MSK.
+- [x] РеальныйprodSQLsmokeсоткатом:регистрация+check,все7скидочныхцен,платившему400/fullprice,smokeuser/paymentнеостались,use_count0,денегнепереводили.
+- [x] Финальныйнабор58платёжных/промоHTTP/SQLиunitтестовPASS17.3с;отдельныйстарыйreferralMockStopAsyncIterationзафиксирован,неисправлялся. Commit/pushнеразрешались.
+
+### Push ручного DIRECT-merge (2026-10-24)
+
+- [x] Владелец подтвердил работу и разрешилpush;unit7+16PASS,commit22afc62ровно3целевыхфайла.
+- [x] Pushorigin/mainуспешен,remoteHEAD22afc621432419844202e6fa888e2c9e572bc432совпадает;постороннийWIPневключён.
+
+### sweb.ru / смысл whitelist-режима (2026-10-24)
+
+- [x] Проверить liveAPI: normal sweb→суффиксru, catalog-test sweb/www/spaceweb отсутствуют;ya.ruвходит. ADBтелефоннеподключён.
+- [x] По уточнению владельца объединить livecatalog с явным backendDIRECT;141ручнойдоменвошёл,1368suffix/910exact,VPNpriority сохранён,ru/su/xn--p1aiнеподмешиваются. Unit7+16/kickPASS,selectedserviceвыкладываетсяcanonical,afterverifyhealth/WDTT/globalpolicyunchangedPASS. СамswebвручнуювБДне добавлялся.
+
+### Приёмка и push (2026-10-24)
+
+- [x] Владелец подтвердил MAX/совместный режим; по просьбе убрать весь добавленный UI-текст, экран исключений byte-equivalent gitHEAD.
+- [x] CleanUI build+17Androidunit/21backend PASS; удалить неиспользуемую UI-диагностику, не менять рабочую логику.
+- [x] Commit d8636f8 Android и 98a3957 backend, только целевые файлы; AndroidpushPASS.
+- [x] Оба push успешны: origin/android d8636f8, origin/main 98a3957; сверены remoteHEAD. Публичный релиз не выпускался.
+
+### Изолированная Android-сборка каталога (2026-10-24)
+
+- [x] После согласия владельца подключить opt-in `profile=catalog-test`, не меняя общий DIRECT: 910 exact / 1327 suffix, прежние 5 VPN-override.
+- [x] Деплой только двух Python-файлов canonical deploy; health/kick/allowlist PASS, WDTT start и общая policy без изменений. Профиль проверен через живой encrypted relay телефона.
+- [x] Изолировать package `.catalogtest`, кеш/asset, выключить release OTA; добавить native exact-match и видимую revision/число правил. Backend 5+16+5 PASS, native portable suite PASS.
+- [x] Собрать APK 65337301 байт/SHA8ca9df98…32df, установить `.catalogtest`+test APK отдельно на Vivo. Release package/version/updateTime сохранены. Cache instrumentation1PASS; exact native тест на реальном AndroidPASS. Тестовое приложение открыто.
+- [x] Владелец подключил тестовый VPN/RU: «список получен макс так и не работает». Live UI собственного test-пакета подтверждает «Подключено», 910exact/1327suffix/revision671b25815fe9 и «Список получен» (только после native ACK). Relay повторно PASS; native Android suite11PASS.
+- [x] Владелец «ну так добавь совмесную работу»: реализовать в catalogtest сохранённые app-exclusions+RU, автоUID-exclude MAX, freeze редактирования и прежние bootstrap/overlay. Pure RED→GREEN17тестов, actual phone policy1PASS; APK65948897bytes/SHAcb3fba0c…700c6 установлен поверх test без очистки/смены версии. Release/server не менялись.
+- [x] ЖивойVPN catalogtestOwnerUID10453, MAXUID10597 реально отсутствуетвUIDranges AndroidVPN;каталогчерезencryptedrelayповторноPASS. ПодтверждениепользователяпоработеMAXпослеперезапускаещёожидается,содержимоеMAXнеоткрывали.
+
+### Серверные источники whitelist и автообновление (2026-10-24)
+
+- [x] По выбору владельца реализовать только серверный source-catalog без SIM/телеметрии:2fixedGitHubисточника, exact/suffix/provenance, карантин/last-good/history/304/lock,6чобновление.
+- [x] Unit16+routingpolicy5PASS, локальныйAPI401, realfetch/revisionstable; canonicalselecteddeploy4файла, чужойWIPнеснят/незагружен.
+- [x] Проверить автоматическийлидерскийзапускнаУлье:2198имён/2237правил/5quarantine, protectedGETsources401, health200, WDTTбезрестарта, activepolicyexactunchanged;каталогНЕподключёнкбоевомуDIRECT.
+- [x] Зафиксировать границы: источник не равен операторской доступности; предыдущий клиентский план после «стоп» не продолжать. Без отдельного согласования не публиковать каталог в действующую routing-policy.
+
+### Улей: прочерки мониторинга 23 октября и жалобы на RU-обход (2026-10-24)
+
+- [x] Подключиться read-only: все четыре cell-agent и их proxy health200, метрики доступны; WDTT active без рестартов. Три раунда чтения routing-policy на Улье и четырёх сотах дают одинаковую revision53945fdc…48e79, HTTP200.
+- [x] Найти историческое окно: 25 отчётов unknown, внешних RU измерений0 (23окт08:07–21:17UTC), последние отсутствующие результаты pending, локальные пробы успешны. Прочерки отражают отсутствие данных Check-Host, не доказательство падения VPN.
+- [x] Уточнение: MAX Android реально не работает, сейчас тоже; «последняя» Silent VPN, после полного отключения VPN работает. MAXmax.ru/oneme.ru уже DIRECT; точный номер версии/статусполучениясписка неизвестны.
+- [x] Подключить VivoV2520AAndroid17 поUSB: Silentrelease171, MAX26.36.1; VPNactive/RUON/«Списокполучен», PrivateDNSoff, networkingMAXallow. Не отключатьVPN/неочищатьMAX, приватныеэкранынеснимать.
+- [x] Получить текущий отказ: точный экран MAX«ОтключитеVPN/ЧтобыпользоватьсяMAX». WebMAX HTTPS200, nativeMAX→155.212.204.90 ипарныйSilent→физическийLTEESTAB; втомжеAPK разобран app-level VPNgate ChatScreen/delegate→getActiveNetworkCapabilities.hasTransport(4). DomainDIRECT не скрываетVPN-признакAndroid.
+- [x] Владелец сам подтвердил контрольный GREEN: «при исключении все работает». Полное исключениеMAX устраняетэтототказ, app-levelAndroidVPNgateподтверждён; агентнастройкинетрогал/неоткатывал.
+- [ ] Согласовать автоматическое UID-исключениеMAX при RUON и только затем реализовывать/проверять. Продуктовыйфикс, сборка, публикация и серверныеизменения не выполнялись.
+
+### Публикация готовых Mac DMG 1.0.170 (2026-10-22)
+
+- [x] Дополнить публичное описание GitHub Release v1.0.170 пунктом macOS: DMG для Intel x64 и Apple Silicon arm64; повторное чтение подтвердило изменение, файлы не затронуты.
+
+- [x] Найти пользовательские x64/arm64 DMG в releases, проверить UDIF trailer и SHA256; без пересборки и смены версии.
+- [x] Обе Mac170 архитектуры опубликованы в OTA/GitHub/Pages; backup /app/update/backups/mac-20261022T104812Z. Полные публичные SHA256/размеры, OTA169→170 по архитектурам, OTA170 без повтора, Pages/health/WDTT PASS; другие платформы сохранены, временные загрузки удалены.
+
+### Mint: ошибка OTA168→170 «не Linux AppImage» (2026-10-22)
+
+- [x] ВоспроизвестиDEBотказвреальномvalidatorиAppImage-onlylauncher,подтвердитьдистрибутивMint.
+- [x] DEBvalidation/installчерезpkexecdpkg,legacyAppImageсохранён,success/cancel/quotePOSIXпроверены,Node194PASS1SKIP;push e2675b9/75b146e.
+- [x] СобратьLinux170безbump119475052bytes/SHA490dd87d...bb8b8d,asar/version/integrityPASS.
+- [x] ПубликацияLinux170/Pages119475052/полныйпубличныйGETSHA490dd87d...bb8b8dPASS,health200/WDTTactive;Mint168даныссылкаDEBиsudoaptinstallдляоднократнойручнойустановки.
+
+### Mac: RU ON ломает все российские сайты (2026-10-22)
+
+- [x] Получить подтверждение владельца: Mac, любые RU; OFF только обхода при живом VPN возвращает доступ, зарубежные работают и ON.
+- [x] Получить Mac DNS signal: RUya.ru→SERVFAIL0мс,foreignexample.com→NOERROR130мс,curlRU→resolvefailure. RU DNSветкаотказывает;точныйOS/маршрутпоканеизвестен.
+- [x] Mac physicalDNSprobe: bounden0→externalDNSerrno51, +LANsource→errno65; gatewayDNSrcode0. LocalAddrсампосебенеисправляет;нуженреальныйвнешнийDIRECTмаршрут.
+- [x] LiveMac: scopedlookupnotintable→addscopeddefault→RU DNSNOERROR27мс иHTTPS302captcha безVPNrestart. Подтвержденаmissing physicalscopedroute.
+- [x] Заменитьno-opMacprotectнаownedscopeddefaultlifecycle;realhelperPythonRED→GREEN7/Node190PASS1SKIP;pushd75d511,remoteHEADmatch,версии/Linux/serverбезизменений.
+- [x] Приёмка Mac: после выдачи d75d511 владелец подтвердил «отлично все работает». Работа обхода подтверждена пользователем; отдельный live cleanup/смена сети не описаны, им PASS не присваивать.
+
+### Linux/macOS: автоматический обход российских сервисов (2026-10-22)
+
+- [x] Реализовать общий native RU-режим для TUN/utun, физический DIRECT, live policy ACK и возврат DNS/ручных исключений.
+- [x] Проверить реальный kernel TUN + encrypted WG в изолированных Linux namespace: OFF/ON, foreign/VPN override, стабильный TCP и PID; Node/Windows Go/vet, cross-build Mac Intel/ARM.
+- [x] Сохранить текущую 1.0.170, собрать Linux DEB119472972 байта; SHA256605b04717adbb788238717813f6e04966de9bb9b98b3fdc979d07cfacac98fe3. Файлы из пакета прошли kernel fixture.
+- [x] Push pc: 9f1591b + b094e60 (Mac utun selection); чужие Windows Firewall WIP не включены.
+- [x] Linux170 заменён в OTA/GitHub v1.0.170; Pages JSON119472972, полный публичный GET/SHA совпал, check170→availablefalse, health200/WDTTactive. Backup /app/update/backups/linux-ru-20261022T082835Z; Mac пользователь собирает сам, настоящий utun здесь не проверялся.
+
+### Рекламный акцент: обход белых списков / технологии (2026-10-22)
+
+- [x] По требованиювладельца добавитьобходбелыхсписков,WireGuard/VKTURN/DTLS в текст и анимированнуюполосу; пересобратьwhitelistZIP,сохранитькомпозициютекстсверху.
+
+
+### Telegram: узкая полоса под текстом (2026-10-22)
+
+- [x] Вместо квадрата сделатьанимированнуюполосу4:1какплашкаСергеева, готовыйZIP/превью/подпись и инструкцияперемещенияподписивверх,безпубликации.
+
+
+### Собственная короткая реклама Telegram (2026-10-22)
+
+- [x] По старому посту подготовить компактную анимацию12с, картинку и готовуюподписьсURL, объяснитькликабельностьTelegram; готовыйmarketing/Silent-VPN-Telegram-ad.zip,безпубликации/коммита.
+
+
+### Реклама: исправление логотипа (2026-10-22)
+
+- [x] Убрать растянутый знак126x184 и отдельный наборS, применить единый квадратныйSVGизконтуров во всех MP4/GIF/PNG/WebM/HTML; пересобрать и проверить новыйlogo-fixedZIP.
+
+
+### Реклама: оформление как на сайте (2026-10-22)
+
+- [x] По замечанию владельца визуально проверить сайт и полностью переделать медиапакет в бело-чёрном стиле: новый site-style ZIP и проверенные MP4/GIF/OBS.
+
+
+### Рекламные материалы для Владимир Сергеев ТВ (2026-10-21)
+
+- [x] Изучить доступные связанные публичные профили, подготовить предложение 1–2 аккаунта + 30% по промокоду блогера, тексты и реальные MP4/GIF/OBS материалы; ZIP в marketing/.
+- [ ] После ответа блогера согласовать слово/срок/тарифы/продления скидки, срок и устройства бесплатных аккаунтов, объём интеграций и допустимость размещения; только затем активировать предложение и публиковать.
+
+
+### Android 1.0.171 релиз (2026-10-21)
+
+- [x] Bump 170→171, assembleRelease+verify native28, push origin/android 12cd264.
+- [x] OTA deploy_release + GitHub v1.0.171 + releases.json (raw); APK SHA caef2130… verified; wdtt не трогали.
+- [x] Pages rebuild через Hive token; `silentvpn3.github.io/releases.json` отдаёт android 1.0.171.
+
+- [ ] ГосуслугиAndroidVPNwarning20окт:VPNНАтелефоне;владелецподтвердилwebбезпредупреждениясVPN+RUON,вappwarningесть. Базовыеhostgosuslugi/esia/epguпокрытыDIRECT,RUрежимоставляетTUN. ДалеефактическиеappAPI/маршрут/проверкаVPNименноеговерсии;adbdevicesпусто. Appvswebне доказываетсистемныйдетектор;данныенеменялись.
+
+- [x]20окт: проверитьиобъяснитьобластьдействияAndroidRUсписка:сайтыиприложенияподоменам,нонескрытиесистемногоVPN;предупреждениенеподтверждаетнипотерюобхода,никонкретныйметоддетекта. ДлядальнейшейдиагностикинужныназванияappиVPNтелефон/роутер;измененийнет.
+
+### Расширение серверного списка из whitelist GitHub (2026-10-20)
+
+- [x] Проверить актуальнуюproduction112DIRECT/4VPN, найтипрофильные hxehex/kirilllavrov, сохранитьpinnedснимки/ограничения; готовыеblockedспискинеимпортировать.
+- [x] Отобрать31недостающийсуффиксбезобщиххостингов/новыхтрекеров/удалённогоFlashscore;31DNSPASS, все4VPNoverrideипрежние112DIRECTсохранены.
+- [x] Применить112→143черезsave_policy,rowlock/revisionguard,backup;publicHTTPSи3резервныхcellproxyexactmatchPASS,health0.003с/WDTTactive. Однаcell9100сПКURLError,неоснованиедлярестарта/переключения.
+- [x] Заметка/provenance/receiptсохранены;пересборка/commit/push/изменениеверсийне требовались,клиентыполучаютобщийсписокпериодическимrefresh. Доступность конкретногооператораинекаждогоappне гарантировать.
+
+### Huawei MatePad: вылет на Wi-Fi (2026-10-19)
+
+- [x] Уточнить crashvsDNS и модельBAH4-L09/HarmonyOS2по фото; SDKневыдумывать.
+- [x] Проверить SDKmetadata/docs: DHCPgetterAPI30, а в170/wifi-fixguardAPI29; actualcompiledloopREDWiFi/EthernetAPI29,cell/API28/API30PASS.
+- [x] Минимально исправить guardQ→R; добавить android/scripts/test_lan_api_compat.py доfix.
+- [x] originalloopGREEN5cases, JVM337/deviceAPI36 13PASS; signedreleasefix2/безbump/подпись4ABIпроверены; install-rPASS; отдельнаяручнаяHTTPSссылка с полнымGET/SHAverified, прежнийURLсохранён, OTAmanifestнетронут.
+- [x] Владелец подтвердил: fix2заработал на проблемном планшете; livecrashstack не получен, приёмка со слов владельца.
+- [x] По явному «запушь» origin/android2d10b94:5целевыхфайлов, remoteSHAсверен, WIPсохранены, безOTA/новойсборки.
+
+### Android 1.0.170: жалобы на Wi-Fi (2026-10-19)
+
+- [x] По запросу дать внешнюю ссылку: отдельный /update/manual APK, полный HTTPSGET/SHA256PASS, OTAmanifest неизменен.
+
+- [x] Сопоставить релизный APK SHA с кодом: DNSprepend router/gateway и непереданные LANexclusions введены ea228d5, отсутствуют в169baseline.
+- [x] Проверить existing REDартефакты3mainVPNtests и повторить GREENна API36/чистом emulator5592:3PASS, build+JVM PASS. Сохранить verified-findings.json; existing WIPнеперетирать.
+- [ ] Отдельная приёмка на проблемном Wi-Fi/Huawei/Дом.ру: скриншоты не показывают DTLS/UIошибку; не объявлять исправленными все жалобы без trace.
+- [x] По отдельной просьбе собрать releaseбезbump: releases/SilentVPN-release-1.0.170-wifi-fix-20261019.apk,43293903bytes,SHA bf43ccfe…; подпись/native/4ABIпроверены, установкаповерхстарого170/API36PASS. Для ручной рассылки владельцем, безpush/OTA.
+
+### RU-обход приложений (2026-10-19)
+
+- [x] Уточнить scope по явной поправке владельца: только автоматический RU-режим/серверная политика; ручной ЧС не является решением и больше не запрашивается.
+- [x] Записать4точных Android packageID из фото; сверить официальные сайты приложений с production policy (9/9 проверенных основных hostDIRECT, revision81d97fcc...).
+- [ ] Получить ответ о зелёном «Список получен» и точном сообщении Госуслуг в RU ON; проверить доставку/применение актуальной политики либо фактические вспомогательные endpoint. Подключённого adb нет.
+- [ ] Воспроизвести отказ автоматического режима и исправить подтверждённую причину, сохранив VPN/старых клиентов/пользовательские overrides. Текущий coverage не доказывает работу приложений; код/сервер/APK пока не менялись.
+
+
+### Онлайн сессий одного admin-аккаунта (2026-10-18)
+
+- [x] По новому «пуш» commit+push backend origin/main21e5d58:8целевыхфайлов, regression PASS, посторонние WIP сохранены.
+
+- [x] Воспроизвести: Android API8сессий/allfalse, реальный PC WG handshake на соте4; точный GETCONF ref совпадает с admin PC.
+- [x] Причина: wdtt соты4 без online backendURL/secret, DB статус false и старый livepub; не клиентский фильтр списка.
+- [x] Unit RED→GREEN для профиля/config bundle, точных refs, legacy keys, stale/bootstrap, кеша/concurrency/failure.
+- [x] Полный preflight15наборов; canonical selected deploy4Python+agent source; все4агента build52640c61818b71f9. Android native GET → PConline/count3/8rows, MainViewModel count3; health/DNAT/WDTT PASS, kick0.
+- [x] Live GREEN записан, память/API обновлены. Новые commit/push/пакеты не делались.
+
+### Android: после установки видна одна сессия (2026-10-18)
+
+- [x] Read-only сравнить USB MainViewModel, фактический authenticated native VPN GET и DB:1/1/1, один и тот же аккаунт.
+- [x] Сверить ПК:8сессий у другого аккаунта (masked v6***@gmail.com против si***@bk.ru).
+- [x] Владелец подтвердил проблемный аккаунт v6***@gmail.com. Единственная запись Android создана12.10, до нового APK18.10.
+- [ ] Уточнить конкретное другое ожидаемое устройство и вход на нём в v6***@gmail.com; проверить его фактическую регистрацию/свежий профиль. На доступном USB потери строк между API и UI не обнаружено, код/транспорт не менялись.
+
+
+### Сессии всех клиентов и белые списки (2026-10-18)
+
+- [x] По «пуш» опубликовать только сессии: android d0942b5, pc e8606bc, ios c6cbc2f, openwrt 54f4cbe, keenetic 833b00f; remote HEAD всех5 проверены, без OTA/deploy.
+
+- [x] Воспроизвести native403 для методов сессий и гонки/откат к кешу PC; исправить Android native relay, PC и обе панели, сохранить main VPN.
+- [x] iOS: tunnel-first API, обновление списка/ошибки/rename/delete/self logout; Swift harness для Mac подготовлен, сборка на Windows не проверена.
+- [x] OpenWrt/Keenetic: восстановление истёкшего access по refresh для сессий, без стирания входа при временном сбое и без восстановления после logout.
+- [x] Проверить encrypted WG+TCP, Kotlin Retrofit на отдельном эмуляторе, JVM/PC/router tests, desktop/mobile панель. Без push/OTA/деплоя.
+- [ ] Приёмка на физическом Android в мобильном whitelist: два клиента видят друг друга, rename/delete доходят через основной VPN без его перезапуска.
+- [ ] Собрать и проверить iOS на Mac; Windows/Linux/macOS и роутерные установочные пакеты с этим исправлением ещё не публиковались.
+
+
+### После публикации Android: уточнить RU-обход (2026-10-17)
+
+- [x] Android e84766a запушен,remoteHEAD совпадает; Flashscore работает после удаления DIRECT — подтверждение владельца.
+- [x] Сервер уже содержитru/su/xn--p1ai,FlashscoreDIRECTнет,пользовательскиеVPNoverrides сохранены.
+- [x] Владелец ответил «отбой вроде работает»: возврат правил отменён, дополнительных изменений сервера/кода/APK нет. Сохранить рабочее состояние, продолжение завтра.
+
+### Android: получение списка обхода через VPN и зелёный статус (2026-10-17)
+
+- [x] Загрузка по существующему native WG relay после готовности VPN; без overlay/нового peer, обновление stdin/ACK.
+- [x] «Список получен» только после загрузки + применения; ошибка/ожидание/старый кеш различаются, OFF отменяет поздний ответ.
+- [x] RED→GREEN loader при блокировке public URL; реальный native ACK без смены PID;25 native и12 device регрессий PASS.
+- [x] Финальный debug APK73921310 байт,SHA256 fde110ba488772211dbb2511fa24053ff85b3e4799105a0ee9bc1cf4169b1d78:4ABI/подписьv2,public HEAD+полный GET/SHA PASS. Отдельная ссылка https://89-125-188-100.nip.io/update/debug/ru-policy-vpn-20261017-fde110ba4887/SilentVPN-debug-1.0.169-ru-policy-vpn-20261017.apk;OTA/списки/серверные сервисы не менялись,пуша нет.
+- [x] GDZ заработал после нового APK — подтверждение владельца2026-10-17.
+- [x] Flashscore заработал после самостоятельного удаления его доменов из DIRECT — уточнение владельца2026-10-17.
+- [ ] Проверить восстановление при смене сетей на физическом телефоне в мобильном whitelist.
+
+### Аудит доставки обхода при мобильных whitelist (2026-10-17)
+
+- [x] Подтвердитькод/реальныеклеточныеproxy:3cell200сrevisiond0868f2a...,1timeout;hive200. Этиhostпробынеmobileproof.
+- [x] AndroidреальныйrefreshподсимулированнымblockedWAN→RED,oldcacheнесменилсядажепридоступномVPNrelay. opt-inRussianPolicyDeliveryProbe,logru-policy-delivery-20261017/android-blocked-wan-red.log.
+- [x] NativeotaHandlerpolicyGET→403доupstream,отдельныйGoRED. Routerfallback/cache2shellPASS;VPNpriority2nativePASS;PC/iOS/Keenetic/staticselectionаудит.
+- [x] Учестьтекущийserver:ruсновавDIRECT,VPNтолькоrdp-onedash.ru,GDZ/Flashscoreoverridesнет;непереписыватьпользовательскиеправила. Сохранитьfindings.json;ownedemulatorзакрыт,productionне менялся.
+- [ ] Исправитьcontrol-planeдоставкучерезсуществующийVPNrelay/выбраннуюсоту+WANfallback;retryпослеtunnelready ивидимыйsource/revision/ошибка;проверитьRED→GREEN/ACKбезсменыWG/TUN.
+- [ ] Проверитьactivepolicyrevision/реальныйGDZиFlashscoreнателефоне,только затемобъявлятьживойсбойисправленным.
+
+
+### Удалённые сервисы всё ещё частично DIRECT: мобильные whitelist (2026-10-16)
+
+- [x] Учесть, что ПК не воспроизводит мобильные белые списки.
+- [x] Свежий serverpolicy + реальный Go russianDomain: GDZ→DIRECT из-заru;Flashscore root→VPN,lsapp.eu/медиадомены→DIRECT. Артефакт .playwright-mcp/ru-effective-policy/result.txt.
+- [x] Убраны3общиезоны+4FlashscoreAPI/mediaчерезsave_policy+rowlock/revisionguard;DIRECT106/VPN2,revisionf51aaacb133a89267e978df86cd2018accef980737a98c2ae13fb94c5091d753;backup/PublicGET/health/WDTT PASS. matcherRED→GREEN,5backend+3NodePASS;fallbacksource3клиентов+backendобновлён,новыхAPK/pushнет.
+- [ ] ПроверитьполучениеновойrevisionнаAndroidвмобильнойwhitelistсети;необъявлятьliveGDZ/Flashscoreисправленнымибезпроверки.
+
+
+### Реальный отказ RU ON остался после v3 (2026-10-16)
+
+- [x] Признать v3 неуспешной для GDZ/Flashscore; shared-IP/kernelGREEN не считать основным livefix.
+- [x] ADB пуст, задан USB-вопрос; publicpolicy/directзависимости иhostbaselineGDZ200 записаны. Сервер не менялся.
+- [x] Локально откатить v3aliasrouting кv2baseline, сохранитьv3snapshot; iOSdiffубран. Полная компиляция AndroidGo testbinaryPASS, новыхAPK/install/pushнет.
+- [ ] Снять реальный ON/OFF сбой на телефоне: DNS/соединения, activepolicyrevision, UID/appmanualполитика. Ответ наUSBвопросожидается.
+- [ ] Только после liveRED: откатить виновную часть и проверить реальную замену, затем APK. V2иV3невыдаватьзаисправление.
+
+
+### Android RU candidate3: shared-IP kernel RED→GREEN (2026-10-16)
+
+- [x] Удалить IP-only классификатор, заменить domain fake-IP198.19/16, defaultrealIPWG, CNAMEflatten, VPNproxycachedaliases на том жеWG, ручныеbrowserUIDправилапослеOFF.
+- [x] Private durablealiascache0600/noBackup,неблокироватьroutingstorageIO;cachefull/errorfallbackWG;тумблербезсамостоятельнойзаменыTUN;healthsentпофактическомуVPNproxy.
+- [x] 332JVM/31native+workerSKIP/17device,7portableiOScompat;финальныйkernelнаAPK1.181/1.642secPASS;4ABI/signaturev2;APK73950638SHAad7a69085f041e8ce4d81c41b0f38cec4639fc1ac155ab3065ad4c7b20d427f3.
+- [x] Повтор17нафинальномAPK51.622secPASS,uploadv3serverSHA/HEAD200/полныйpublicGET73950638/SHA PASS;провереннаяссылка https://89-125-188-100.nip.io/update/debug/ru-domains-v3-20261016-ad7a69085f04/SilentVPN-debug-1.0.169-ru-domains-v3-20261016.apk . Ownemulator/fixtureзакрыты,OTA/серверкод/commit/pushне менялись.
+- [ ] ЖиваяпроверкаFlashscore/gdz/ChatGPT/2G/3Gнафизическомтелефоне:USBнет,невыдаватьkernelGREENзафактполногоисправленияреальногосбоя.
+
+
+### RU ON ломает foreign/Flashscore/gdz.ru: проверка реального Android data path (2026-10-16)
+
+- [x] Новый отчёт: при RU ON ломается связь с ассистентом, Flashscore и gdz.ru даже после server VPN override; OFF восстанавливает без ручного VPN reconnect. Physical adb отсутствует; async-вопрос про место редактирования правил пока без ответа.
+- [x] Public policy уже VPN7 (Flashscore4/gdz-raketa.ru/gdz.ru/rdp-onedash.ru), revisionc61fbe1c1faff044cf814cdc77435cf19664fc537159d9259834d8cc6fba896f; DIRECT113.
+- [x] Создан KernelRoutingDeviceTest: отдельный package UID10090, Android libc DNS, реальный TUN/WG и host DNS/HTTP fixture. OFF baseline/WGforeign/RUDIRECT/explicitVPN проходят; неизвестный foreign на том же IP что RU уходит DIRECT (REDroute=direct вместоVPN). Прежний IP-based classifier подтверждённо нарушает defaultVPN. .playwright-mcp/ru-kernel-baseline-red.log.
+- [x] IP-классификация заменена domain alias198.19/16 с VPNproxyдляcachedalias;policy/toggle/restartkernelGREEN. Candidate3APKсобран иpublicdownloadпроверен,см.верхнийблок;candidatev2backupсохранён.
+
+### Candidate2: VPN/DIRECT recovery пересекаются; Flashscore на лого (2026-10-16)
+
+- [x] Зафиксирован реальный отказ candidate3ef1a8eb на2G/3G; заданы RU-mode/USB вопросы, физического adb нет.
+- [x] RED на missing ACK блокирует VPN; RED на второй callback повторно сбрасывает DIRECT во время WDTT restart. Прежняя последовательная ветка сервиса откатана, новая независимая bounded задача с Process/session/Network+одним epoch на retry; дедуп pendingrestart, реальный новый RAT/link/gap не глушится.
+- [x] DNS RED: задержка1.8с, игнор carrier DNS, timeout/queuefull без ответа. Исправлена Android DNS-реализация: текущий LinkProperties DNS+fallback,4с/12с, cancellation, SERVFAIL вместо молчания; native suite25PASS.
+- [x] Финальные 332JVM/25native/16device PASS,4ABI/signature, temporary DEBUG удалён. В общем fixture была реальная смена default Network101→100 после предыдущего TUN: тест теперь ждёт стабильную сеть для своего сценария, productionguard/6с не ослаблены. APK releases/SilentVPN-debug-1.0.169-ru-recovery-v2-20261016.apk, SHA25639010f3e0f7a88cf8bf84ce59dc2dc33600c50fbf37141916a5f684254ffce33.
+- [x] По «где пересобранный APK» отдельный v2 загружен в `/update/debug/ru-recovery-v2-20261016-39010f3e0f7a/`; serverSHA/HEAD200/полный publicGET73921166 байт/SHA совпали, MIMEAPK; receipt .playwright-mcp/ru-debug-v2-download-receipt.json. Старый файл/OTA/manifest сохранены. Свой эмулятор закрыт, commit/push не выполнялся.
+- [ ] Проверить actual Flashscore/2G/3G при появлении USB, полную реальную исправность пока не заявлять.
+
+### Прямая ссылка на debug APK для телефона (2026-10-16)
+
+- [x] По явному запросу «куда-нибудь залить для скачивания» проверен локальный APK 73917996 байт / SHA2563ef1a8eb069edca50c607748e7aa8025030df1e64e067922e319dc0922e41d41.
+- [x] Загружен отдельный файл в существующий public `/update/debug/ru-recovery-20261016-3ef1a8eb069e/` через SFTP `.part`→rename; серверный SHA256, публичные HEAD200/полный GET73917996 байт/SHA256 совпали, MIME application/vnd.android.package-archive. Receipt .playwright-mcp/ru-debug-download-receipt.json. Manifest/OTA/сервисы/исходники не менялись, commit/push не делался.
+
+### Android сначала: восстановление RU DIRECT после физического обрыва (2026-10-16)
+
+- [x] Реальный native subprocess + TUN FD + WG: RED на зависшем DIRECT после physical blackhole, GREEN после смены network context; WG/TUN/свежий DIRECT/повтор epoch/refresh сохранены.
+- [x] Локальный private network_epoch/ACK, отмена физических TCP/UDP/DNS, сохранение targets; confirmed network→service bridge, VALIDATED/VPN-only failure не сбрасывают DIRECT.
+- [x] Полный Android Go suite, JVM и первая сборка PASS.
+- [x] Финальный service→живой native PASS; 332JVM/21Go(+служебный worker SKIP)/15instrumentation PASS, UDP приложения после reset получает новый физический сокет. Подпись v2/4ABI raw→merged/stripped→APK проверены. APK releases/SilentVPN-debug-1.0.169-ru-recovery-20261016.apk, SHA2563ef1a8eb069edca50c607748e7aa8025030df1e64e067922e319dc0922e41d41. Свой эмулятор закрыт.
+- [ ] Проверка на физическом Vivo: сейчас не подключён, исходный отчёт «всё» пока не подтверждён как полностью устранённый; особенно потеря без Android network event остаётся предметом живой диагностики.
+- PC/роутер пока только план диагностики, исходники/пакеты/сервер не менять; push текущего исправления не запрошен.
+
+### Обход RU: пользователь сообщает полное зависание доступа (2026-10-16)
+
+- [x] Уточнено: перестают работать «все» приложения/сайты; помогает выключение только RU-тумблера. Конкретные имена и связь со сменой сети не уточнены; не переспрашивать то же самое без новой необходимости.
+- [x] Проверен переносимый фактический core Android router/Direct/OTA: изолированный реальный WG blackhole ломает WG-запрос, но сохраняет старое и новое DIRECT TCP; возврат того же WG работает. Команда/лог: .playwright-mcp/ru-server-loss-probe.log. Это не воспроизведение пользовательского зависания на Android/OEM.
+- [ ] Поймать реальный сбой и отдельно проверить DNS, физические DIRECT-сокеты/событие смены сети и общий TUN. Сейчас adb devices пуст, подтверждённой первопричины нет.
+- Пользователь обсуждает идеи «обход внутри VPN». Рекомендация: один интерфейс и независимые WAN/VPN пути, восстановление DIRECT/DNS на смене сети и по активному застрявшему трафику; не переносить RU на тот же зарубежный сервер как универсальное решение. Производственные файлы/сервер/сборки/push в этой диагностике не менялись.
+
+### Общий приоритетный режим российских сервисов (2026-10-16)
+
+- [x] Android/Windows и исходники iOS: первый тумблер, глобальный приоритет, сохранение и возврат обоих ручных списков/режимов; bootstrap/overlay сохранены
+- [x] Validated server/cache/fallback117/1, VPN override выше DIRECT; native DNS/WAN и ACK без замены WG/TUN, стабильные длинные соединения; роутеры не менялись
+- [x] Проверки331JVM/18AndroidGo/14device,176Node+1skip/30WindowsGo/20finalintegration,7portableiOS; PC UI265px ON/OFF; финальный APK проверен на отдельном эмуляторе
+- [x] Debug APK3a1a1934 и Windows ZIP153d3103 готовы в releases; подпись4ABI/asar/native/integrity PASS; emulator/logcat/Vite закрыты, Vivo не менялся
+- [x] По «запуш всё»: Android2696f48,PCd3ce7cf,iOSa69fb3c; exactremote=HEAD для всех3, LF/noBOM/diffcheck; посторонние Android/PC WIP сохранены, iOS с необходимой локальной основой проекта
+- Ограничения: iOS Xcode/iPhone требуют Mac; Linux/macOS native-режим пока не подключён и тумблер скрыт; DoH/DoT/hardcoded IP остаются в VPN. Сервер/OTA/release не публиковались.
+
+### Android: регрессия восстановления после a54004c (2026-10-16)
+
+- [x] Проверить установленный debug APK на Vivo: SHA256 совпадает с выданным APK; записать live logcat без изменения сети
+- [x] Воспроизвести реальным SilentVpnService ложный STOP по одному validated_after_gap: 2 device tests,1 FAIL
+- [x] Откатить нерабочую сетевую реализацию a54004c локально, сохранив плитку и прежний WIP
+- [x] Проверить цепочку сервиса и данные: service→STOP RED, обратный RED на f7e94c4, реальный encrypted-WG blackhole; на Vivo разрешённый обрыв10с, новое восстановление автоматически одним WDTT restart с сохранением WG/TUN
+- [x] Новый network/data recovery: 331JVM,18tile,10native,11device PASS; Vivo candidate установлен и проверен, финальное обновление c97d79 отменено системным установщиком (владелец готов подтвердить следующий запрос)
+- [x] Устранить дополнительно пойманное пересоздание WG/TUN фоновым DNS site-bypass refresh: реальный native RED→GREEN, private stdin/ACK, прежняя TCP-сессия сохранена; повторная callback setup также RED→GREEN
+- [x] Финальная сборка: 331JVM/18tile/12device/11native PASS,4ABI/signature; APK32223262 установлен на Vivo и повторно считан с совпадающим SHA
+- [x] Владелец включил VPN вручную после tool-policy отказа am start; финальный data-off10с: авто-восстановление одним WDTT restart, WG/TUN23065 сохранён, upstream ответ0.338с; до11:47:38 повторов нет. Реальная поездка между вышками не выполнялась
+- [x] Commit+push Android901f98a по исходному разрешению; точный remoteSHA=HEAD0/0,33filesLF/noBOM, прежние version169/app.zip/logs сохранены; emulator/logcat закрыты, VPN оставлен включённым
+
+### Применение дополненного DIRECT-списка (2026-10-16)
+
+- [x] Проверить45кандидатов; отсеять4спорныхзаписи, заменить storage-root на3конкретныхbucket-hosts:44добавления.
+- [x] Сохранить серверную политику72→116 под row-lock/revisionguard с backup; все ручные записи иVPNoverrideGDZ сохранены, publicGET/health/WDTT PASS.
+- [x] Применить на нашем роутере без отключенияVPN и без потери151learnedDIRECT-IP/1VPN-IP; revision116получена, DNS/nft/WAN дляVK/Okko/Ozon PASS, policydaemonработает. Пересборка/commit/push не делались, автоимпорт не включён.
+
+### Готовые GitHub-списки российских сервисов (2026-10-16)
+
+- [x] Найти DIRECT-источники и сравнить с production72: kyoresuas ru-standard1638,1511уже покрыто,45дополнительных суффиксов-кандидатов; существующие ru/su/рф иVPNoverrideGDZ учитывать.
+- [x] Проверить ограничения plain suffix/2000 записей, сохранить pinned snapshot/сравнение/заметку с источниками; без импорта в боевую политику, сборок, push или deploy.
+- [x] По «делай» проверить спорные shared-cloud/Habr/рекламные записи и применить44добавления на сервере/роутере, сохранить ручные правила иVPNoverrides; без пересборки клиентов.
+
+### Публикация исправленного OpenWrt170 (2026-10-16)
+
+- [x] Установить исправление на наш роутер с backup/rollback и сохранением аккаунта/VPN; сверить33 файла с пакетом, проверить реальный fw reload и сохранение обоих nft sets, очистить staging.
+- [x] Push исходников footballpredictions/Silent: OpenWrt b88a027 и Keenetic bc61fe2; Keenetic не собирать/не публиковать.
+- [x] Полная сборка четырёх OpenWrt170, 146 tests/upload validator4 PASS; публикация server update + GitHub Release, Pages6371761, production4/publicSHA4/PACKAGEidentity4 PASS. Версия не менялась, другие платформы сохранены.
+- [ ] Наблюдение на телефоне после смены сервера: Flashscore без ручного переключения обхода; если повторится краткая пауза, зафиксировать время и транспорт/маршрут. Установка и автоматические проверки завершены, отсутствие всех пауз не утверждать.
+
+### Обход после смены сервера и краткие паузы (2026-10-16)
+
+- [x] Уточнить Flashscore; воспроизвести потерю learned IP, ложный connected при ошибке обхода и блокировку writer сетевым fetch.
+- [x] Локально исправить OpenWrt: snapshot/restore при fw reload и reconnect, кеш без лишнего network wait, проверка ошибок, уникальный tempfile для параллельных загрузок. Перенести применимое сохранение/restore в Keenetic без сборки/публикации.
+- [x] OpenWrt полный suite145 + финальный policy22 PASS; Keenetic Go tests/Linux vet/9 network tests PASS. Старый dist Keenetic не обновлялся, artifact/source mismatch зафиксирован.
+- [ ] После разрешённой установки проверить Flashscore после смены сервера на устройстве; отдельно поймать паузу на несколько секунд и проверить маршрут/транспорт. Сейчас HTTPstatus стабилен, роутер не изменён. Push/release/deploy не запрошены.
+
+- [x] Okko: уточнено, чтосбойувладельца(телефон+ТВ); найденыexactлоготипыАстонВилла/Фенербахченаstatic.okko.tv,обаGET200;2CDNedgeIPтакже200,локальныйроутер170VPN/обходON.
+- [ ] Проверить2конкретныхpublicimageURLнабольномтелефонечерезWiFi;дальшедиагностироватьпоHTTP/DNS/route илиappcache,безновыхдоменныхсписковнаугад(2026-10-14).
+
+- [x] Okko: футболзаработалсновымидоменами; проверитьwebкартинки/static.okko.tvиактуальнуюproductionполитикуread-only — прямоймаршрутвспискеесть,14imageHTTP200наweb.
+- [ ] УточнитьустройствоивосстановлениекартинокпослеполногозакрытияOkko;еслисбойостаётся,получитьдомен/ошибкуконкретногопотокаизображений.Дополнительныедоменыбезданныхневыдумывать(2026-10-14).
+
+- [x] OkkoSport: проверитьофициальныйсайт/егоhostnamesиDNSlive-sport;датьokko.tv+okko.sportдлясуффиксногопрямогосписка,безизмененияbackend; не обещатьполныйсписоквсехвидеопотоковбезихлога(2026-10-14).
+
+- [x] По«пуш»опубликоватьТОЛЬКОSSLfallbackинструкции:landingmain9a44348,6additions;9прежнихKeeneticadditionsсохранитьлокальнонепубликуя(2026-10-14).
+
+- [x] Лендинг: добавитьвшаг03условнуюSSL/сертификатподсказкуископируемуюHTTPкоманду,помогшуюСергею;RU/EN/desktop/mobile/diffPASS. Локально,безpush;прежняянеопубликованнаяKeeneticзаметкасохранена(2026-10-14).
+
+### Публикация исправления Cudy/WWAN (2026-10-14)
+
+- [x] Source OpenWrt0e25e63 pushed; полнаяканоническаясборка4CPU170, uploadvalidator/совпадениеfixв4архивахPASS.
+- [x] По уточнениюKeeneticТОЛЬКОисходники:6ba8a7b committed/pushed, OTAURLисправлен/testPASS. НЕсобирать/НЕпубликоватьпакетыKeenetic.
+- [x] Завершить публикациюТОЛЬКО4OpenWrt170: servercheck/download4PASS,publicPages/4SHA256PASS,landingmain93f4b5a; прочиеплатформы/landingWIPсохранены,keeneticentryнет.
+
+- [ ] После повторной установки исправленного170 Сергеем получить проверку российскихсайтовсобходомчерезегоwwan0. На170новойOTAкнопкинетиз-затогоженомераверсии; роутерыавтоматическинеобновлять.
+
+### Cudy WWAN: подтверждённый обход через выключенный eth0 (2026-10-14)
+
+- [x] Получить включённый snapshot: rule162 есть, defaulttable162eth0linkdown против mainwwan0; причина найдена, повторные диагностическиезапросы ниже больше не нужны.
+- [x] Локально исправить динамическийWAN/шлюз, ошибкиroute/rule и rollbackUCI+CGI503; red→green16целевыхtests.
+- [x] ПроверитьKeenetic: nativeNDMdirectRETURN уже не имеетOpenWrtпредположенияwan; добавленregression,12networktestsPASS, productionкодсохранён.
+- [x] ПолныйOpenWrtпрогон на корректномGit/bin/sh:137PASS/0skips; Keenetic12networktestsPASS; целевыеdiff-checkPASS.
+- [ ] Доставить подготовленноеисправлениеСергею черезотдельнозапрошеннуюпубликацию/обновление и проверитьегоWWANсвключённымобходом. Сейчасбезcommit/push/сборки/деплоя.
+
+- [x] Уточнение Сергея: предыдущийsnapshot снят при ВЫКЛЮЧЕННОМ обходе; пустаяtable162/нетmarkrule/chainrules — норма, не ошибкаapply.
+- [ ] Дождаться snapshot с включённойгалочкой: uci ru_direct, iprule,table162,nftsilent_ru_mark; доэтого причину сбоя не считать подтверждённой.
+
+- [x] Sergey/Cudy: разобрать snapshot — реальныйWANwwan0, именованныйwanDOWN/eth0, кодвыбираетeth0; DNSozonработает, но markrule/table162/chainпусты.
+- [ ] Уточнить ru_direct=1 и снять rule/table162/chain при включённойгалочке; определить ошибку apply/фактическийневерныймаршрут, затем исправлять динамическоеопределениеWAN/проверкуошибок без привязки к адресуСергея и с учётомKeenetic.
+
+### Sergey/Cudy: ru_direct блокирует сайты (2026-10-14)
+
+- [x] Разобрать переписку и изолированно проверить route setup: подтверждены жёсткое имяwan и ложныйуспех при missingWAN/ошибке ip; это не диагноз Cudy.
+- [ ] Получить модель/типWAN/работубезVPN и read-only iprule/main/table162/ifstatuswan/nftmark/DNS с Cudy при включённомобходе, подтвердить конкретную причину. Владелец уточняет; общие фиксы переносить в обе роутерныеплатформы. Пока без правок/публикаций.
+
+- [x] В локальной пометке Keenetic указать SSH-порты22 или222 и журнал установки, RU/EN; без публикации (2026-10-14).
+
+
+### Локальная общая инструкция: пометка Keenetic (2026-10-14)
+
+- [x] Сохранить одну инструкцию OpenWrt, добавить пометку Keenetic/Entware/SSH и будущего автоопределения; отдельную инструкцию пользователь отменил до правок.
+- [x] Только landing/index.html,9 добавлений RU/EN; все6 шагов/команды сохранены, desktop/mobile/i18n/overflow/diff checks PASS; локальный предпросмотр и скрин подготовлены, без commit/push или изменения установщика.
+
+
+- [x] По «пуш» опубликовать удаление дублирующей версии в заголовке инструкции: silentvpn3/silentvpn3.github.io/main24e0932, один файл/одна строка, локально clean (2026-10-14).
+
+- [x] Лендинг: убрать версию Silent VPN из верхней строки инструкции OpenWrt, оставить только OpenWrt23.05+; локально, без нового commit/push (2026-10-14).
+
+### Правило синхронизации роутерного клиента (2026-10-14)
+
+- [x] По просьбе пользователя закрепить в начале Memory Bank постоянное правило единого клиента OpenWrt/Keenetic: общие изменения и запланированные версии переносить в обе платформы в одной задаче, с адаптацией и проверками.
+
+
+### Keenetic: сверка с сегодняшним OpenWrt и пересборка (2026-10-14)
+
+- [x] Перенести применимые исправления API/failover/shared policy/network recovery и панели, адаптировать OTA под Keenetic с сохранением аккаунта/rollback/RAM/cleanup/reconnect.
+- [x] 55Go cases/Linuxvet/31Python/7настоящихархивов в GoOTA-validator PASS; 14ELF/7CPU/8архивов пересобраны, checksum/источники/метадата проверены. Исправлен TAR-padding; BUILD.md обновлён.
+- [x] Версия169 сохранена; локальные исходники/архивы, без commit/push/server/router. Hardware и публичная Keenetic OTA-публикация остаются отдельными шагами; единую инструкцию/Entware-bootstrap пользователь отложил.
+
+
+### Лендинг: обновление OpenWrt двумя способами (2026-10-14)
+
+- [x] После удаления добавить шаг06: SSH удаление+установка с копируемыми командами; кнопка панели начиная с170, временная пауза и автоматическое восстановлениеVPN, сохранение настроек/входа.
+- [x] RU/EN и desktop/mobile проверены; push только landing/index.html в silentvpn3/silentvpn3.github.io/main a02ccb7, checkout clean, publicPages byte-identicalPASS.
+- [x] Пользователь подтвердил успешную чистую переустановку170 после успешного OTA.
+
+### OpenWrt: итог проверки OTA и навигации (2026-10-14)
+
+- [x] Исправить запуск без nohup, возврат стрелок в меню и OTA при занятой VPN оперативной памяти; тесты и безопасный launcher probe PASS.
+- [x] Source openwrt4a6155b pushed, полная сборка4CPU170 и публикация; серверные проверки и4публичныхSHA256 PASS, landing/mainfaa2046 синхронизирован.
+- [x] Поставить backport с169, сохранив аккаунт/VPN, очистить staging; реальное OTA агент не запускал.
+- [x] Пользователь самостоятельно запустил169→170 во время финальной проверки: done, version170, connected/session=true, временные каталоги0. Предыдущие пункты ожидания ручного теста ниже закрыты этим результатом.
+
+### OpenWrt: старт OTA без nohup и назад в меню (2026-10-14)
+
+- [x] Воспроизвести отсутствие запуска/зависшую блокировку и page-back; заменить launcher, добавить acknowledgement и retry, изменить навигацию.
+- [x] Safe probe на настоящем OpenWrt: один фоновый worker, переживает CGI exit/HUP, очищает lock; реальное OTA не запускалось.
+- [x] Применить исправление к роутеру169, запушить в source и пересобрать/опубликовать исправленные4пакета170; пользователь повторил OTA сам, done170/VPN восстановлен.
+
+### OpenWrt: версия и обновление кнопкой (2026-10-14)
+
+- [x] Кнопка только home/dock как PC, X меню/стрелки назад; live backport VERSION169, source push и публикация новых4 пакетов170. На живой панели проверено; update-start не нажимался.
+
+- [x] Read-only SSH: действительно установлен169; текущие public installer/metadata указывают170. Историческая причина старой установки пока не доказана.
+- [x] Версия из установленного VERSION/status вместо статического текста; проверка VERSION в bootstrap, сохранение настроек при OTA.
+- [x] Реализовать кнопку/worker с CPU/SHA/местом/rollback/reconnect/cleanup, LAN/session/POST/Origin и блокировкой параллельных изменений.
+- [x] Реальные сценарии tar/shell 4CPU + ошибки + резервный API/Pages; browser desktop/mobile без overflow.
+- [x] Новые4 архива170 проверены серверным валидатором и публичными SHA, опубликованы; source666ae2a/main5b3b4ca, site27918bd+eebf116. Runtime169/offer170/VPN работает/OTAidle/временные каталоги0.
+- [x] Пользователь сам проверил обновление169→170 кнопкой: done170, VPN и сессия восстановлены; автоматически агент не запускал.
+
+### Лендинг: пояснение адреса панели (2026-10-14)
+
+- [x] По «пуш» отправить правки инструкции в silentvpn3/silentvpn3.github.io/main: 74928a8; push успешен, checkout чистый.
+
+- [x] Сделать адрес панели кликабельным в шаге 04; локально, без commit/push.
+
+- [x] Локальнозаменитьшаг04науказанныйтекстсо скобками/IPроутера,обновитьENфрагменты;целевойdiff/LFбезшума,безcommit/push
+
+### OpenWrt 1.0.170: четыре сборки и публикация (2026-10-14)
+
+- [x] Уточнитьобъём:пользовательподтвердилТОЛЬКО4OpenWrtсборки; другиеплатформыне менять
+- [x] Поднять6versionфайлов170,114тестовPASS,sourcepush64b66afвветкуopenwrt,remoteSHAсовпал
+- [x] Каноническаяполнаясборка4CPU;реальные4ELF/metadata/runtimeUI170/SHA/build_idчерезbackendPASS
+- [x] 4пакетавserverupdatesиReleasev1.0.170/metadata/бейдж170лендинга,c8a6d81,остальные169сохранены
+- [x] Public4скачанныхSHA/PagesPASS,productioncheck169→170/downloadвсех4PASS,legacyavailablefalse,health0.003с/wdttactive;старыйRelease169сохранён,SSHзакрыты
+
+### Лендинг: совпадение подсказки с выводом проверки (2026-10-14)
+
+- [x] УказатьреальныеназванияAvailable,/tmp,overlayfs:/overlay; вывестиRAMavailableявновМБчерез/proc/meminfo,проверить143312kB→140.0MB
+- [x] Pushтолькоindex.htmlRU/EN+manualкомандаврепозиторийлендинга:653d264; командыустановки/клиент/релизне менялись
+- [x] PublicPagesполныйHTML/подписи/разделениедвухшаговPASSпослеобновления
+
+- [x] Объяснитьпользователюзамену/overlayна/usrвdf:путьустановкипрежний, проверяетсяфайловаясистемацелевогокаталога; исходники/официальнаяOpenWrtWikiсверены, новыхправокнет(2026-10-14)
+
+### Лендинг: исправить назначение шагов проверки/установки (2026-10-14)
+
+- [x] Шаг02—только df/free и30МБ/tmp,25МБ/usr,30МБRAM; шаг03—автоматическиепроверка/выборпакета/очистка; RU/EN, командысохранены
+- [x] Исправлениепредыдущегопушаопубликовановsilentvpn3/silentvpn3.github.io/main:b006125, remoteSHA иpublicPagesполныйHTML/содержаниеобоихшаговPASS
+
+### Лендинг OpenWrt: свободное место (2026-10-14)
+
+- [x] Толькоописаниешага02+EN:30МБ/tmp,25МБвнутренняя(/usr),30МБсвободнаяRAMдляустановки; округлёнопровереннымразмерам4архивов, автоматическаяпроверкаскриптом
+- [x] Команды/клиент/версияне менялись; локальнаяправкабезcommit/push(не запрошены)
+- [x] По последующему «запуш» опубликоватьтолько index.html вsilentvpn3/silentvpn3.github.io/main:3e76bae; stageddiffcheckPASS
+
+### OpenWrt: общий скрипт удаления (2026-10-14)
+
+- [x] Проверитьодинаковыепутистарой/новойустановки, совпадениеканоническогоудаляторавовсех4архивах, shellsyntaxPASS
+- [x] ИсправитьустаревшуюотдельнуюPagesкопию(новаяpolicyслужба/правила), pushтолько1файлаврепозиторийлендинга: f91ed2d
+- [x] PublicGitHubraw+Pages SHA256 совпали; реальноеудалениероутеране запускалось,4архиване менялись
+
+### OpenWrt: запрошенный деплой и пуш (2026-10-14)
+
+- [x] Canonical selected deploy5Python+adminUI,14preflight иproductionhealth/kick/active/no-store/4cellallowlist PASS
+- [x] Push footballpredictions/Silent main0b7eb2a иopenwrt916f0b9, точныеremoteSHA совпали
+- [x] Опубликовать4OpenWrtархива169+pairedbootstrap+releases.json черезключ silentvpn3 наУлье, сохранивостальныеклиенты иlegacyархив; production4archcheck/downloadPASS
+- [x] Опубликоватьинструкцию вsilentvpn3/silentvpn3.github.io main26106be; чистыйlocalcheckout синхронизирован, publicPages+4скачанныхSHA256 PASS
+- [x] По дополнительному «ещё раз пуш я подтвержу» повторный обычныйgitpush именноsilentvpn3/silentvpn3.github.io HEAD:main EXIT0/Everything up-to-date; session45966закрыт, local/origin0/0
+
+### OpenWrt: отдельные пакеты aarch64/ARMv7/mipsel/x86_64 (2026-10-14)
+
+- [x] Выбрать единый контракт пакетов/архитектур; записать каноническую команду сборки в Memory Bank
+- [x] Добавить сборку четырёх архивов, проверку ELF, метаданные/контрольные суммы
+- [x] Изменить установщик: выбор GitHub файла, проверка ресурсов/SHA256/ARCH, очистка рабочего каталога; убрать промежуточную копию транспорта на flash
+- [x] Добавить четыре слота админки и серверные upload/download/delete/publish с проверкой полного комплекта одной версии
+- [x] 114 OpenWrt tests/15 backend update+Mac/5 policy/6 UI unit и build PASS; реальные4 архива4.2–4.6МиБ через серверный контракт проверены, общийbuild_id совпал
+- [x] Browser desktop/mobile4upload/download/empty+complete+mixed gates/nooverflow PASS; память/cleanup success+failure/SHA и неподдерживаемые ABI проверены
+- [x] Финальные README/INSTALL/APIS и Memory Bank: канонический build_release.py, особенности ARMv7/mipsel, ресурсы/четыре файла/legacycompat; версия169
+
+Публикация исходников/Release/Pages, deploy админки и установка на живой роутер не запрошены и не выполнялись.
+
+### OpenWrt: периодические отказы Telegram/YouTube/панели (2026-10-14)
+
+- [x] Снять состояние роутера и проверить3прохода PC HTTP204/200/200 через WiFiроутера, без VPNПК
+- [x] Проверить актуальность LANCGI, разрешение Neo11/ПК, nft/IPмаршруты, память/handshake/worker
+- [x] Сверить время WiFiразрывов: пользователь подтвердил ручные переподключения, не считать причиной
+- [x] Проверить Hive/выбраннуюсоту read-only: active/NRestarts0, без ошибок с идентификаторами роутера; сохранить диагноз/снимок, закрыть SSH
+- [ ] Поймать фактический отказ до переключения VPN/WiFi: текущие проверки проходят, первопричина не установлена
+- [ ] Для повторного отказа панели получить точныйURL/HTTPответ: старой wired-only строки в установленномкоде нет
+
+### Android: восстановление сети и состояние плитки (2026-10-13)
+
+- [x] Проверить историю2289e52/f9f354b; actual policy1RED, native same-keyRED, QS4RED иcaptcha4RED
+- [x] Исправить blackout/Wi-Fi↔LTE/NetworkID/IP/RAT/queue/liveness и boundedwake без постоянного CPUlock; shortvalidationblip3.5с/actualpause8с
+- [x] Исправить lifecycle, индикацию/клики и trailing обновление Quick Settings; captcha event updates/exception cleanup
+- [x] 353JVM PASS/0SKIP, QS18/captcha4/nativeharnessPASS; финальныйAndroid12native+PowerManager+network5PASS; debug1.0.169 вreleases/SilentVPN-debug-1.0.169-network-tile-20261013.apk
+- [x] По запросу push+«доделывай» опубликовать27Androidfiles:a54004c51dbb64064ef6fb843191ba727b0133dd вfootballpredictions/Silent/android; remoteSHA совпал, LF/noBOM; старыеversion169/app.zip/logsWIP сохранены
+- [ ] Пользовательская приёмка на телефоне: реальныевышки/слабыйсигнал/Wi-Fi↔LTE/длительныйэкранoff/плитка; emulator не доказываетcarrier/OEMDoze/ночнойdrain
+
+### Общая серверная политика обхода + OpenWrt (2026-10-13)
+
+- [x] Добавить серверную настройку прямых доменов и приоритетных VPN-исключений, перенести существующие списки
+- [x] Добавить редактирование в «Доп. настройки», убрать описание рубильника OpenWrt
+- [x] Добавить проверку ответа, fallback через соты, последнюю рабочую копию, фоновое обновление и восстановление наборов/маршрута без рестарта VPN
+- [x] 104 OpenWrt tests,5 policy/4 selection tests,14 preflight, UI build/browser PASS; задеплоить4Python файла и UI, production public/admin save/validation PASS
+- [x] Применить7малых файлов с backup, native cell fallback/nft/fw4 PASS; оптимизировать876IP в пакет1сек, lost-rule RED→recovery PASS; VPN9064 сохранён
+- [x] Пользователь подтвердил GDZ/сервисы; WB картинки в итоге все загрузились,25/25 проверенныхPC images PASS
+- [x] Запушить backend main:de2b3b6 и OpenWrt openwrt:e421474 в footballpredictions/Silent, remoteSHA совпали; версия169, без публикации Release
+- [ ] При повторе длительного сбоя собрать конкретный URL/IP/состояние правил до переключения: единственная первопричина всех прежних сбоев не доказана
+
+### OpenWrt: gdz-raketa.ru при включённом обходе RU (2026-10-12)
+
+- [x] Воспроизвести WAN timeout и VPN HTTP200 на одном текущем IP155.212.160.137; временное точечное правило ПК удалено
+- [x] Добавить отдельный список VPN-исключений и приоритетный nft-набор, DNS suffix + заполнение старых кэшированных адресов; очистка при отключении/удалении
+- [x] 3 RED до исправления → 98 PASS; diff-check и нативные nft/fw4 проверки PASS
+- [x] Применить три малых файла на роутере с backup, только dnsmasq restart; VPN PID9064 сохранён, HTTP200 и подтверждение пользователя, SSH закрыт
+- [x] По запросу «пуш» опубликовать только исходники footballpredictions/Silent/openwrt:47a4296; remote SHA совпал, версия1.0.169
+- [ ] Релиз с новым GDZ fix и LAN Wi-Fi guard пока не пересобран: текущий запрос разрешал только source push
+
+### ПК: имя панели при Wi-Fi (2026-10-12)
+
+- [x] Уточнить: на телефоне работает, отказ только наПК
+- [x] ВоспроизвестиNXDOMAIN и найтистарыйstaticWiFiDNS192.168.31.1 приLAN192.168.1.x
+- [x] ВернутьтолькоIPv4DNSWiFiнаDHCP192.168.1.1, backupсохранён, VPN/сетьбезперезапуска
+- [x] SystemDNS+HTTP200+настоящийбраузерpanel/accountPASS; временныйhelper удалён
+- [x] Пользователь подтвердил «всё работает»; повторный sourcepush1bcc48d up-to-date, новых кодовых изменений нет
+
+
+### OpenWrt: панель для Wi-Fi устройств в той же LAN (2026-10-12)
+
+- [x] Подтвердить намеренный wired-only отказ: Neo11 guardEXIT1 и оба CGI RED403
+- [x] Разрешить WiFi/cable по фактическому прямомуLANмаршруту, закрыть WAN/guest/VPN/routed сети; IPv6/mappedIPv4/loopback
+- [x] 7runtime tests/93fullPASS; native CGI LAN200 иWAN/VPN403, HTTP сПК200
+- [x] Применить3smallfiles на роутер с backup без рестартов, PID9064 сохранён; SSH закрыт
+- [x] Пользователь подтвердил WiFi доступ по прямому адресу; имя не открывается
+- [x] По запросу «запуш изменения» опубликовать исходники WiFiLAN+remember:1bcc48d в footballpredictions/Silent/openwrt
+- [x] Пользователь уточнил: имя на телефоне работает; наПК исправленстарыйstaticDNSWiFi, HTTP/browser200PASS
+- [ ] Обновлённый релиз сWiFiLANguard пока не запрошен; текущий public169 содержит толькоremember
+
+
+### OpenWrt: запоминать поля после «Выйти» (2026-10-11)
+
+- [x] Уточнить поведение: логин и пароль должны сохраняться после явного выхода
+- [x] 3RED→86PASS; checked/unchecked/logout/reopen/failed-login и реальный UI PASS
+- [x] Применить2файла панели на роутер без перезапуска VPN, PID9064 сохранён
+- [x] Перепаковать1.0.169 с исправлением и обновить silentvpn3 Releases + site main6ff5edb
+- [x] Pages38173863345 SUCCESS; финальный публичный TGZ18179578bytes/SHA5e5d3f… совпал с source build и Release digest
+- [x] Опубликовать3remember sourcefiles вместе сLANWiFi:1bcc48d в footballpredictions/Silent/openwrt
+
+
+### OpenWrt: аккаунт и онлайн-сессии панели (2026-10-11)
+
+- [x] Воспроизвести прочерки после открытия: /status session=true без profile, запрос /profile отсутствует
+- [x] Исправить восстановление аккаунта, повтор при временной ошибке, галочку входа и обновление онлайн-сессий
+- [x] Показывать собственную сессию по живому локальному туннелю и device_id; не менять серверные статусы других устройств
+- [x] Закрыть гонки ответа профиля после logout и переключения VPN; очищать временный CGI/profile response
+- [x] 84 теста PASS; браузерные проверки boot/reload, online и обеих позиций галочки PASS
+- [x] Применить5малых файлов на роутер без перезапуска VPN; PID2470 сохранён, backup /root/sv-panel-backup-20261011; версия1.0.169
+- [x] Опубликовать исходники OpenWrt в footballpredictions/Silent/openwrt:470bea1; новый запрос «пуш код» подтверждён, повторный push up-to-date
+- [x] По предыдущему запросу пересобрать1.0.169 и загрузить архив в silentvpn3/silentvpn3.github.io/Releases; установочную копию +size опубликовать вmain:5dc3939
+- [x] После нового release/site запроса возобновить публикацию: main351b5d7 PagesSUCCESS и публичный SHA4913629… совпал; дополнительное исправление remember — см. новую задачу выше
+- [ ] Повторить диагностику связи при воспроизводимом сбое; сейчас пользователь сообщает, что всё работает. GDZ исправлен по новому контролю 2026-10-12; прежний OOM остаётся нерешённым
+
+### OpenWrt: gdz-raketa.ru и нехватка RAM (2026-10-11)
+
+- [x] Проверить обход: runtime .ru/DNS84.201.187.176/nft/WANroute подтверждены; сайт всё равно TCPtimeout наПК
+- [x] При сообщении «роутер повис» остановить диагностику, удалить временный probe без запуска/маршрутных правок; закрыть SSH, сохранить прежние VPN/config
+- [x] Выявить kernelOOM/spass147MBRSS; routerбезreboot, VPN автоматически восстановлен32049
+- [x] Проверить точечный VPNoverride дляgdz: 2RED->73PASS, liveDNS/nft/WGroute/conntrack подтверждены, сайтнеоткрывается; полностьюоткатитьsource+live, VPN32049сохранён
+- [x] Уточнить: mobile+Silent4 открывает, WiFi+Silent4 не открывает; IPv4Cloudflareсовпадает/AAAAнет; временныйNeoWANrule149 снят, SSH закрыт
+- [x] Новый контроль 2026-10-12 подтвердил WAN timeout / VPN200 на текущем IP; GDZ исправлен на роутере и подтверждён пользователем, source47a4296 опубликован
+- [ ] Отдельно выяснить причину роста памяти spass/OOM; исправление GDZ не считать исправлением памяти
+
+### Лендинг: адрес роутера в инструкции OpenWrt (2026-10-10)
+
+- [x] Заменить пояснение в пункте 04 на «Укажите IP своего роутера», обновить EN перевод; diff --check PASS
+- [x] По запросу «пуш» опубликовать 1088a0c в origin/main; Pages run38066007435 SUCCESS, landing чистый
+
+### Keenetic: отдельная папка и сборка для архитектур (2026-10-10)
+
+- [x] Создать keenetic/; исследовать пользовательскую тему4PDA и первичные Entware/NDM/TUN docs
+- [x] Реализовать автономный агент/panel/transport/WG, LAN policy/DNS exclusions, NDM hooks, lifecycle/installer/rollback/uninstaller без изменения серверов/OpenWrt
+- [x] Собрать14staticELF для7CPU, universal1.0.169 +7individualarchives/checksums; 25Go cases/Linuxvet/8Python checksPASS, archivedbytesMATCH
+- [x] Документировать requirements, IPv4/IPv6, DoH, FastNAT/PPE, fail-open и непроверенность устройства; оставить локально безpush/deploy
+- [x] По следующему запросу опубликовать37source/docsfiles в отдельную origin/keenetic: c2415d5, HEAD/remote0/0, рабочее дерево чистое; архивы осталисьлокально
+- [ ] После предоставления доступа/реального устройства проверить Keenetic LAN traffic/TUN/NDM/PPE/RAM/CPU/supervisor; до этого не объявлять поддержку всех моделей подтверждённой
+
+### OpenWrt: Flashscore мимо VPN (2026-10-10)
+
+- [x] Проверить first-partyдомены: сайты/redirect/данные/картинки; researchnote сохранена
+- [x] Добавить8suffixes source+роутер сbackup, DNSupdateбезрестартаVPN; DIRECTaddresses/WANroute, YouTube/TelegramVPN, PID23529 прежний
+- [x] Сообщить подтверждённую TLSselfsignedошибку припрямомподключении; по следующему запросу опубликовать f845976 в origin/openwrt без пересборки
+- [ ] Проверкаприложенияпользователем: native-onlyAPI и реальныйдоступнапрямую пока не подтверждены
+
+### OpenWrt: периодическая блокировка Школково (2026-10-10)
+
+- [x] Воспроизвести истечение nftIP при DNS-cache в isolated3s probe, REDexit42; определить missing CDN
+- [x] Убрать expiry, атомарно сохранить legacyIP при миграции, добавить exactCDN/alias; 2regressionRED->GREEN/full71PASS
+- [x] Применить на роутере с backup без рестартаVPN/WAN/firewall; 16IP+CDN DIRECT, YouTube/TelegramVPN, fw4checkPASS/PID23529 прежний
+- [x] Очиститьprobe/staging/SSH; push13d136f вopenwrt без пересборки1.0.169
+- [ ] Дождаться проверки страницы/урока пользователем; отдельная CDN TLS SAN mismatch подтверждена, router bypass её не исправляет
+
+### ПК: подключение VK через4G с белыми списками (2026-10-10)
+
+- [x] Воспроизвести точное сообщение скриншота в MainScreen с недоступным public API и отсутствующим конфигом; полный кеш работает
+- [x] Добавить временный VK bootstrap для загрузки конфига, cleanup/отмену/защиту новой сессии; сохранять402/403 как отказ доступа
+- [x] Проверить12новых regression tests, full173PASS/1SKIP, собратьrenderer; оставить исправления локально, предыдущий WIP сохранить
+- [x] По следующему запросу запушить исправление и12regression tests: bbc420c в origin/pc,4старыхWIPфайла сохранены локально
+- [ ] В отдельном релизном запросе собрать обновлённый ПК-клиент и проверить на реальном4G пользователя; installer пока не запрошен
+
+### OpenWrt: Школково мимо VPN (2026-10-10)
+
+- [x] Добавить shkolkovo.online в исходный список, commit/push b83a08f в openwrt
+- [x] Применить на роутере с backup без остановки VPN; DNS10IPv4 DIRECT, WAN route PASS, PID неизменен
+- [x] Оставить версию1.0.169 и релизы без пересборки; правило выйдет в следующем обновлении
+
+### Лендинг: разделить прежнюю анимацию бонусов (2026-10-10)
+
+- [x] По уточнению вернуть прежний вид и описание, разделить на копирование реферальной ссылки и проверку промокода
+- [x] Убрать «стриминг» на главной в RU/EN; проверить обе анимации и мобильную ширину, JS/diff PASS
+- [x] По следующему запросу «пуш»: landing d5cb2fd опубликован в main, пользовательский Mac commit сохранён; Pages SUCCESS, публичные файлы совпадают
+
+### OpenWrt1.0.169: MAX, российские зоны и публикация (2026-10-10)
+
+- [x] Расширить обход на .ru/.su/.рф, MAX и российские CDN; WBstatic liveRED->GREEN,69testsPASS
+- [x] Применить список к живому роутеру без остановки VPN, проверить MAX/WB WAN и YouTube/Telegram VPN; пользователь «теперь лучше»
+- [x] По уточнению сохранить1.0.169; реально пересобрать4ELF/архив, обновитьchecksums/CHANGELOG/BUILD
+- [x] Pushsource24392a1/landingd01d75d, заменитьТОЛЬКОOpenWrtassetv1.0.169; PagesSUCCESS/обаpublicarchivesSHA48d459...MATCH
+
+### OpenWrt: картинки Ozon/Wildberries и российский обход (2026-10-10)
+
+- [x] Воспроизвести DNS->nft отсутствие CDN-IP при рабочем WAN обходе основных доменов
+- [x] Добавить ozone.ru/wbbasket.ru, убрать CRLF из UCI и релизного списка; regression RED->GREEN,69testsPASS
+- [x] Backup и точечный фикс на роутере без остановки VPN, live DNS/nft/маршруты PASS; пользователь подтвердил магазины работают
+- [x] Закрыть SSH/очистить staging; изменения и проверочный архив оставить локальными безpush. Полный список показать пользователю, ВК есть/MAX нет
+
+### Лендинг: текст оплаты (2026-10-10)
+
+- [x] Заменить «ЮMoney» на «платёжная система» в инструкции, демо и переводах; проверить JS и diff; по отдельному запросу «пуш» отправить landing ba9eb3d в main, сохранив новые коммиты пользователя по Android
+
 Формат: `[ ]` — не выполнено, `[x]` — выполнено.  
 Agent приступает к **первой невыполненной** задаче.  
 Статус сверен с коммитами `origin/main`, `origin/pc`, `origin/android` (2026-06-20).
 
 ---
+
+### Клиенты 1.0.169: локальные релизы для самостоятельной публикации (2026-10-10)
+
+- [x] По запросу пользователя обновить Android169/1.0.169 и общийPC/Windows/Linux/Mac1.0.169; iOSproject1.0.169/build3
+- [x] Подготовить простой пользовательский CHANGELOG-1.0.169.md/.txt по изменениям после1.0.168
+- [x] Собрать и проверить подписанный AndroidAPK, WindowsNSIS и LinuxDEB; hashes/versions/native/productionflags, положить в releases/: Android321PASS/PC161PASS1SKIP
+- [x] Записать BUILD/checksums/простойCHANGELOG; Mac собирает пользователь, commit/push/публикацию выполняет пользователь — агент их НЕ делал, PCnative9248 сохранён
+
+### OpenWrt: туннель умирает после ответа CGI (2026-10-10)
+
+- [x] Manual install ENOSPC: read-only /tmp100%/agenttmp64MB, признана причина; selectiveexactBusyBoxextract11MB, private stage/trapcleanup, localinstaller обновлён
+- [x] Пользователь сам повторил установку после ENOSPC и сообщил «теперь все хорошо»; агент установку/удаление не выполняет
+- [x] Добавить df -h /tmp /overlay перед установкой, ориентиры 50/35 МБ и объяснение источника GitHub Pages; локальный preview явно обозначить сервером ПК
+- [x] Подготовить в landing свежие install/uninstall scripts и архив; проверить canonical/local guide и SHA
+- [x] По прямому запросу: версия OpenWrt1.0.169, реальная сборка4ELF и архив, короткая инструкция без адресаПК; source8d3d19b и landingfe4a650 опубликованы
+- [x] Pages deploymentSUCCESS; script/uninstall/archive/site/JS/CSS HTTP200 byteMATCH, VERSION1.0.169/SHA55c436...; public browser five stepsPASS
+- [x] Уточнение: отключитьproductionлоги/кнопки/автооткрытие, пункт4RUbeforeVPN, карточка«Роутер OpenWrt23.05+»/blackbadgev1.0.169; 68testsPASS
+- [x] Обновлённая1.0.169 archiveSHAe52b3c... опубликована/source3a38798/landing984a4f3; Pagesbuilt/public6byteMATCH/actualarchive loggingOFFPASS
+
+- [x] Пользователь подтвердил обычное включение общим тумблером после завершения phone-only probe: «да все работает»
+- [x] RU bypass Ozon: no-nftset/unread snippet/emptychains RED→GREEN; dnsmasq-full+UCI+markrules+fwreload, пользователь Ozon/YouTube/Telegram PASS
+- [x] 64unit PASS, freshinstaller DNS variant guard, uninstall ownedRULE/DNS cleanup и BusyBox ip restore, localarchive updated
+- [x] Начало полного цикла: пользователь включил PC VPN/PID9248; privatebackup, fresharchiveSHA, actual uninstall EXIT0/обычныйWAN HTTPS PASS
+- [x] Чистая установка EXIT0, freshloginrequired, dnsmasq-full nftset и имяпанели проверены; bareIPHTTPprobeEXIT8 требует проверки через инструкцию
+- [ ] Пользователь сам выполняет удаление/установку/вход/включение/обход/выключение по инструкции; автоматические действия остановлены по уточнению, агент только принимает результаты и чинит найденные проблемы
+- [ ] После RU проверки: удаление Silent VPN → чистая установка → вход/включение → сайты/RU bypass → выключение → удаление и проверка восстановления DNS/интернета; ПК VPN сохранить
+
+- [x] Новый лог Neo11: handshake есть, single gateway ping abort до LAN policy; bounded retry и permanent-failure regression, 61test PASS, installed path и local archive обновлены
+- [x] Phone-only live probe Neo11: пользователь подтвердил YouTube/Telegram; conntrack ESTABLISHED/replydst10.66.0.84, nft reply5.86MB; probe убран, routerVPN OFF, PCVPN сохранён
+
+- [x] После пользовательской переустановки: YouTube NXDOMAIN от ISP; выбранный DNS применить к dnsmasq и направить router-origin DNS в VPN
+- [x] Restore DNS при disconnect/reboot, BusyBox IPv4 validator, 60 unit PASS, installed limited DNS+HTTPS YouTube/Telegram PASS; архив и локальная страница обновлены
+- [x] Neo11 по Wi-Fi: пользователь подтвердил YouTube и Telegram при сохранённом PC VPN
+
+- [x] Сверить историю 06.10, установленный AX6S/OpenWrt25.12.5 и локальный WIP; аккаунт/API200, бинарник совпадает
+- [x] Реальный BusyBox+spass: возврат CGI меняет parent PID, transport0; явный child+wait RED→GREEN, stop удаляет child/wrapper
+- [x] Маршрут API gateway /32, abort/cleanup при ошибках, оба forward, порядок nft fallback, сохранение/restore sysctl
+- [x] API mock -qO/-O исправлен; 57 unit PASS, 16 archive shell syntax PASS, 4 ELF прежние, архив1.0.168 пересобран
+- [x] Установить только3script с backup, сверитьSHA, installed native parent regression PASS; текущий ПК VPN/PID7508 сохранён
+- [x] Открыть локальную страницу8765/#openwrt со свежим архивом/local installer; сохранитьПКVPN в preview-инструкции
+- [ ] Физический LAN/Wi-Fi: HTTPS/DNS/egress после возврата CGI и восстановление при выключении; ПК VPN не отключать до проверки
 
 ### Нет нагрузки на Сотах 1/4 (2026-10-10)
 
@@ -1012,3 +2073,23 @@ Runbook: `backend/AI_EXIT_NODE.md`. Выход = WDTT + гигиена ноды.
 ### iOS (`origin/ios`)
 
 - [x] Начальный каркас клиента — `e701e3f` (Swift + SwiftUI + NetworkExtension)
+- [ ] 2026-11-12: iOS TestFlight. Workflow и подпись подготовлены локально, базовые проверки прошли. Ожидаются доступ к GitHub и push workflow, настройка секретов подписи и App Store Connect, первая сборка macOS и одобрение внешнего тестирования для публичной ссылки. Подробности в `ios/TESTFLIGHT.md`.
+
+- [ ] 2026-11-15: iOSоплата27наWi-Fi/LTEвсёещёнеработает; Androidработает. Новыйлог:3выходаWGhandshakeOK,затемприложениеостанавливает;маршрут3GETCONFtimeout30с. e22079eисправляетотличающийсяenforceRoutes,ждётготовностишлюза/HTTPS,логируетэтап+networkcode. UIвыборасерверовкаканалогAndroid(кружок+названиеplainrow),detector[]. НужныCI/TestFlight28,реальнаятестоваяоплатаивнешнийвидиPhone;физическаяпричинаотказа27поканеустановленаоднозначно.
+
+- [ ] 2026-11-15: iOSзависаниепослепростоя. ИсправленияTURN403/437,renewal errors,keepalive cancellationвпубличной1.0.171 (27) APPROVED; Go/Pion/Swift/XcodePASS. Общегоwatchdog-рестартаVPNнет. Проверитьсон/простой10–20миннаiPhoneисменусети; точнаяпричинапервогоразрывастарымжурналомнеподтверждена,новыйжурналпокажеткодrenewalошибки.
+
+- [ ] 2026-11-15: Wi-Fi / сохранённый вход iOS. Исправления в TestFlight1.0.171 (25),65fa027, CI43696231519/43696234391 SUCCESS. Apple APPROVED, обе группы IN_BETA_TESTING,25 в публичной группе, FVCNuq38 HTTP200. Swift loopback200/401/503/зависание/отмена PASS, timeout3,01–3,05с. Осталось измерить холодный вход на Wi-Fi/LTE на iPhone, включая истёкший токен.
+
+- [ ] 2026-11-15: ускорение набора воркеров iOS — TestFlight (25) APPROVED и доступна по FVCNuq38. 7 групп по9 как arm64 Android, DTLS/обработчики/очередь увеличены в пределах iOS, bootstrap3. Все9 Go tests и Xcode PASS. Остались замеры времени до63 и скорости загрузки/отдачи на iPhone.
+
+- [ ] 2026-11-15: iOS 1.0.171 (24), e0e93f9. CI 43692207601 / 43692210427 SUCCESS, Apple fd23333c-ffed-4c75-8c78-4710deaee991 APPROVED, обе группы IN_BETA_TESTING, FVCNuq38 HTTP 200. Пользователь подтвердил 63/63 и 66,46 МиБ трафика на iPhone11,8 iOS18.7.4, но набор занимает 2,5мин. Проверить свайп и обычное сворачивание.
+
+- [ ] 2026-11-15: iOS повторный вход с неподтверждённой почтой: 1.0.171 (23), 35ee148, CI 43689794031 / 43689796711 SUCCESS, Apple APPROVED, две группы IN_BETA_TESTING, публичная ссылка FVCNuq38 HTTP 200. Проверить на iPhone сценарий регистрация → закрыть → открыть → войти → получить письмо через Apple Mail без перезапуска VPN.
+
+- [ ] 2026-11-15: iOS гостевой запуск, задержка GETCONF и журнал Android. Доступны в публичной TestFlight (23). Go-тесты и отмена блокирующего DTLS GETCONF на loopback прошли. Измерить длительность подключения к Серверу 5 на iPhone.
+
+- [ ] 2026-11-15: iOS Apple Mail. Временный VPN экрана подтверждения (120 с доступа, повтор при истечении, остановка при входе) в 1.0.171 (22), dea99c8. CI 43687438360 / 43687441279 SUCCESS, Apple APPROVED, внешнее и внутреннее IN_BETA_TESTING, https://testflight.apple.com/join/FVCNuq38 работает. Нужна проверка на iPhone с мобильной сетью.
+
+- [ ] 2026-11-14: iOS (21) / backend 84b2a89. Проверить на iPhone письмо после регистрации/повтора, счётчики в журнале и свайп из недавних сразу и после длительного фона. Бэкенд запушен и выборочно развёрнут, проверки здоровья прошли. iOS CI 43619436198 / 43619439855 SUCCESS, Apple APPROVED, публичная и внутренняя группы IN_BETA_TESTING, https://testflight.apple.com/join/FVCNuq38 работает.
+

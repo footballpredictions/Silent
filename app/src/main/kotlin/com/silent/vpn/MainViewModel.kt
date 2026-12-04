@@ -51,6 +51,7 @@ import com.silent.vpn.policy.BootstrapOverlayPolicy
 import com.silent.vpn.policy.ConfigSyncSkipPolicy
 import com.silent.vpn.policy.ConnectConfigFetchPolicy
 import com.silent.vpn.policy.EmailConfirmationPolicy
+import com.silent.vpn.policy.NetworkRecoveryPolicy
 import com.silent.vpn.policy.OlcrtcSessionPolicy
 import com.silent.vpn.policy.OtaCheckPolicy
 import com.silent.vpn.update.OtaUpdateDiscovery
@@ -5074,11 +5075,15 @@ class MainViewModel @Inject constructor(
                 launchVpnService(context, relaunchConfig, requireGetconf = requireGetconfAccess)
             }
 
-            val waitTicks = if (repo.isLegacyCaptchaStrategy()) 1200 else 450
+            val waitMs = if (repo.isLegacyCaptchaStrategy()) 120_000L else 45_000L
+            val waitStartedAt = SystemClock.elapsedRealtime()
             var ready = isTunnelReadyForConnect(requireGetconfAccess)
             var escalateEarly = false
-            for (tick in 0 until waitTicks) {
-                if (ready) break
+            while (!ready) {
+                val elapsed = SystemClock.elapsedRealtime() - waitStartedAt
+                val quotaObserved = WdttTunnelManager.hasTurnQuota()
+                if (elapsed >= NetworkRecoveryPolicy.startupTimeoutMs(waitMs, quotaObserved)) break
+                if (quotaObserved) _statusMsg.value = "TURN ограничил новые каналы. Ждём повтора…"
                 delay(100)
                 if (_vpnState.value != VpnState.CONNECTING) return
                 val err = WdttTunnelManager.lastError.value.orEmpty()
@@ -5098,7 +5103,8 @@ class MainViewModel @Inject constructor(
                 }
                 // LEGACY_ESCALATE при 0 воркерах — не ждать 45с с n=63
                 if (
-                    tick >= 30 &&
+                    elapsed >= 3_000 &&
+                    !WdttTunnelManager.hasTurnQuota() &&
                     !repo.isLegacyCaptchaStrategy() &&
                     WdttTunnelManager.activeWorkers.value < 1 &&
                     WdttTunnelManager.consumeFloodEscalate()
@@ -5118,7 +5124,7 @@ class MainViewModel @Inject constructor(
                 return
             }
 
-            if (!allowEscalation || relaunchConfig == null) break
+            if (WdttTunnelManager.hasTurnQuota() || !allowEscalation || relaunchConfig == null) break
             val canEscalate = when (repo.getEffectiveVkCredStrategy()) {
                 SilentRepository.VK_CRED_MANUAL -> false
                 else -> true
@@ -5127,6 +5133,7 @@ class MainViewModel @Inject constructor(
             if (!escalateEarly) WdttTunnelManager.consumeFloodEscalate()
         }
 
+        val quotaObserved = WdttTunnelManager.hasTurnQuota()
         val subDenied = isSubscriptionAccessError(WdttTunnelManager.lastError.value.orEmpty())
         if (!(requireGetconfAccess && subDenied)) logConnectionDiagnostics()
         stopVpnLocally(context)
@@ -5144,6 +5151,7 @@ class MainViewModel @Inject constructor(
             pendingGetconfProfile = null
             _subscriptionProbeActive.value = false
             val err = WdttTunnelManager.lastError.value
+                ?: "TURN ограничил выделение каналов (486)".takeIf { quotaObserved }
                 ?: WdttTunnelManager.stats.value.takeIf { it.isNotBlank() }
                 ?: "Таймаут: VPN не подключился"
             _vpnError.value = err

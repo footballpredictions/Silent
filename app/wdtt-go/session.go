@@ -93,8 +93,9 @@ func RunSession(
 	if err != nil {
 		return false, err
 	}
-	defer turnConn.Close()
-	stopTransport := context.AfterFunc(ctx, func() { _ = turnConn.Close() })
+	closeTransport := sync.OnceFunc(func() { _ = turnConn.Close() })
+	defer closeTransport()
+	stopTransport := context.AfterFunc(ctx, closeTransport)
 	defer stopTransport()
 	turnAddr := net.JoinHostPort(endpoint.Host, endpoint.Port)
 	remoteAddress := turnAddr
@@ -133,16 +134,28 @@ func RunSession(
 
 	relay, err := tc.Allocate()
 	if err != nil {
+		if isTurnQuotaError(err) {
+			if processAllocateGate.pauseForQuota(time.Now(), allocateQuotaCooldown) {
+				log.Println("[TURN] Сервер ограничил новые каналы (486). Повтор не раньше чем через 60 с")
+			}
+			return false, fmt.Errorf("TURN квота: %w", err)
+		}
 		if isAuthError(err) {
 			handleAuthError(creds.CacheStreamID)
 		}
-		errStr := err.Error()
-		if strings.Contains(errStr, "Quota") || strings.Contains(errStr, "486") {
-			return false, fmt.Errorf("TURN квота: %w", err)
-		}
 		return false, fmt.Errorf("TURN Allocate: %w", err)
 	}
-	defer relay.Close()
+	closeRelay := sync.OnceFunc(func() { _ = relay.Close() })
+	defer closeRelay()
+	if !stopTransport() {
+		return false, ctx.Err()
+	}
+	// Closing the relay sends TURN Refresh(LIFETIME=0) over the live socket.
+	stopAllocatedTransport := context.AfterFunc(ctx, func() {
+		closeRelay()
+		closeTransport()
+	})
+	defer stopAllocatedTransport()
 
 	// Reset error count on successful allocation
 	getStreamCache(creds.CacheStreamID).errorCount.Store(0)

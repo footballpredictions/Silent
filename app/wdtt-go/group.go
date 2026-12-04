@@ -173,7 +173,7 @@ func WorkerGroup(
 			attempt := 0
 
 			for {
-				if ctx.Err() != nil {
+				if err := waitTurnAllocate(ctx); err != nil {
 					return
 				}
 
@@ -194,10 +194,6 @@ func WorkerGroup(
 				credsSnapshot := *creds
 				credsSnapshot.TurnURLs = cloneStringSlice(creds.TurnURLs)
 				credsMu.RUnlock()
-
-				if waitErr := waitTurnAllocate(ctx); waitErr != nil {
-					return
-				}
 
 				configDelivered, sessErr := RunSession(ctx, tp, peer, d, localPort,
 					getConf, cc, wid, &credsSnapshot, deviceID, password, stats)
@@ -236,19 +232,21 @@ func WorkerGroup(
 
 					attempt++
 					isWrapHandshakeTimeout := strings.Contains(errStr, "WRAP_AUTH_TIMEOUT")
-					if isQuota {
-						log.Printf("[ВОРКЕР #%d] [TURN] Квота relay, ждём без refresh кредов (попытка %d): %s", wid, attempt, errStr)
-					} else if turnAllocAttrMissing {
+					switch {
+					case isQuota:
+						// RunSession recorded the cooldown. Use the shared Allocate queue for retries.
+						continue
+					case turnAllocAttrMissing:
 						log.Printf("[ВОРКЕР #%d] [TURN] Allocate вернул неполный ответ, обновляем TURN-креды и повторяем (попытка %d): %s", wid, attempt, errStr)
 						refreshCreds("TURN Allocate attribute-not-found")
-					} else if turnCredRefreshNeeded {
+					case turnCredRefreshNeeded:
 						log.Printf("[ВОРКЕР #%d] [TURN] Ошибка allocation/кредов, обновляем TURN-креды и повторяем (попытка %d): %s", wid, attempt, errStr)
 						refreshCreds("TURN allocation error")
-					} else if isWrapHandshakeTimeout {
+					case isWrapHandshakeTimeout:
 						if attempt == 1 || attempt%5 == 0 {
 							log.Printf("[ВОРКЕР #%d] DTLS handshake — повтор %d", wid, attempt)
 						}
-					} else {
+					default:
 						log.Printf("[ВОРКЕР #%d] Ошибка (попытка %d): %s", wid, attempt, errStr)
 					}
 

@@ -6,6 +6,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NetworkRecoveryPolicyTest {
+    @Test fun `only a TURN quota rejection extends the initial connection timeout`() {
+        assertEquals(45_000L, NetworkRecoveryPolicy.startupTimeoutMs(45_000L, false))
+        assertEquals(110_000L, NetworkRecoveryPolicy.startupTimeoutMs(45_000L, true))
+        assertEquals(110_000L, NetworkRecoveryPolicy.startupTimeoutMs(35_000L, true))
+        assertEquals(120_000L, NetworkRecoveryPolicy.startupTimeoutMs(120_000L, true))
+    }
 
     @Test fun `a live handover process with zero workers and failed VK dial can try the physical network once`() {
         val reason = NetworkRecoveryPolicy.VK_STARTUP_NETWORK_STALLED

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"errors"
 	"math/rand"
 	"strings"
 	"time"
+
+	"github.com/pion/stun/v3"
 )
 
 func shouldStopWorker(errStrLower string, attempt int) bool {
@@ -13,13 +16,8 @@ func shouldStopWorker(errStrLower string, attempt int) bool {
 }
 
 func isTurnQuotaError(err error) bool {
-	if err == nil {
-		return false
-	}
-	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "quota") ||
-		strings.Contains(s, "486") ||
-		strings.Contains(s, "квота")
+	var response *stun.TurnError
+	return errors.As(err, &response) && response.ErrorCodeAttr.Code == stun.CodeAllocQuotaReached
 }
 
 func shouldRefreshTurnCreds(errStrLower string) bool {
@@ -45,9 +43,6 @@ func sessionRetryDelay(sessErr error) time.Duration {
 	}
 	if strings.Contains(sessErr.Error(), "WRAP_AUTH_TIMEOUT") {
 		return time.Duration(300+rand.Intn(700)) * time.Millisecond
-	}
-	if isTurnQuotaError(sessErr) {
-		return time.Duration(30+rand.Intn(31)) * time.Second
 	}
 	return time.Duration(5+rand.Intn(11)) * time.Second
 }

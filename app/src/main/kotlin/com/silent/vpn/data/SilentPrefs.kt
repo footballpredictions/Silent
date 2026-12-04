@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.silent.vpn.BuildConfig
 import javax.crypto.AEADBadTagException
 
 /** Единое хранилище настроек (encrypted + fallback), как в [Repository]. */
@@ -23,6 +24,27 @@ object SilentPrefs {
             cached = createPrefs(appCtx)
             return cached!!
         }
+    }
+
+    fun totalWorkers(prefs: SharedPreferences, activeHashCount: Int): Int {
+        val fallback = HashChannelHelper.defaultTotalWorkers(activeHashCount)
+        if (!BuildConfig.DEBUG) return fallback
+
+        if (prefs.contains(SilentRepository.PREF_HASH_TOTAL_WORKERS)) {
+            val saved = prefs.getInt(SilentRepository.PREF_HASH_TOTAL_WORKERS, fallback)
+            return HashChannelHelper.normalizeTotalWorkers(
+                if (saved == 63) fallback else saved,
+                activeHashCount,
+            )
+        }
+        if (!prefs.getBoolean(SilentRepository.PREF_HASH_LEGACY_MIGRATED, false) &&
+            prefs.contains(SilentRepository.PREF_HASH_CHANNELS_PER_HASH)
+        ) {
+            val legacy = prefs.getInt(SilentRepository.PREF_HASH_CHANNELS_PER_HASH, fallback)
+            return HashChannelHelper.migrateLegacyPerHash(legacy, activeHashCount)
+        }
+        // A temporary reduction in available hashes must not persist a lower target.
+        return fallback
     }
 
     private fun createPrefs(context: Context): SharedPreferences {

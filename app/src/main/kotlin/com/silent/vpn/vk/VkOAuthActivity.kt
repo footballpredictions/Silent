@@ -16,6 +16,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
 import com.silent.vpn.util.DebugLog
 import java.io.ByteArrayInputStream
 import java.util.concurrent.Executors
@@ -32,6 +33,19 @@ class VkOAuthActivity : ComponentActivity() {
     private val io = Executors.newSingleThreadExecutor()
     private var authUrl: String = ""
     private var webView: WebView? = null
+    private val returnWait by lazy {
+        VkLoginReturnWait(lifecycleScope) {
+            if (!isFinishing && !isDestroyed && finished.compareAndSet(false, true)) {
+                mainHandler.removeCallbacks(monitor)
+                DebugLog.i(TAG, "login window closed: local result timeout")
+                setResult(
+                    Activity.RESULT_CANCELED,
+                    Intent().putExtra(EXTRA_ERROR, "Приложение завершило ожидание, не получив результат входа."),
+                )
+                finish()
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -81,8 +95,16 @@ class VkOAuthActivity : ComponentActivity() {
                 DebugLog.w(TAG, "WebView error ${error?.errorCode} ${error?.description}")
             }
 
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                returnWait.pageVisible(url)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
-                DebugLog.i(TAG, "page ${url?.substringBefore('#')?.substringBefore("access_token")}")
+                if (finished.get() || isFinishing) return
+                if (url == view?.url && VkOAuthRedirect.isBlankPage(url.orEmpty())) {
+                    returnWait.pageVisible(url)
+                }
+                DebugLog.i(TAG, "page finished")
                 if (tryFinish(url.orEmpty())) return
                 if (bounceSiteHome(view, url.orEmpty())) return
                 view?.evaluateJavascript("(function(){return location.href;})();") { href ->
@@ -162,6 +184,7 @@ class VkOAuthActivity : ComponentActivity() {
         io.execute {
             val result = VkAccountTokenScraper.scrape(cookies, ua, url)
             mainHandler.post {
+                if (finished.get() || isFinishing || isDestroyed) return@post
                 result.onSuccess { succeed(it.accessToken, it.userId) }
                     .onFailure {
                         scraping.set(false)
@@ -188,6 +211,7 @@ class VkOAuthActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        returnWait.cancel()
         mainHandler.removeCallbacks(monitor)
         io.shutdownNow()
         super.onDestroy()

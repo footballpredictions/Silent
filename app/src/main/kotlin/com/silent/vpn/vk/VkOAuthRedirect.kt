@@ -5,11 +5,8 @@ import java.net.URI
 object VkOAuthRedirect {
     fun isBlankPage(url: String): Boolean {
         val parsed = runCatching { URI(url.trim()) }.getOrNull() ?: return false
-        val path = parsed.path.orEmpty()
-        if (!path.endsWith("/blank.html") && path != "blank.html") return false
-        val host = parsed.host.orEmpty()
-        return host.contains("oauth.vk") ||
-            host.endsWith("vk.ru") ||
-            host.endsWith("vk.com")
+        if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.rawPath != "/blank.html") return false
+        val host = parsed.host?.lowercase() ?: return false
+        return host == "vk.ru" || host.endsWith(".vk.ru") || host == "vk.com" || host.endsWith(".vk.com")
     }
 }

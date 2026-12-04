@@ -4,6 +4,11 @@ import com.silent.vpn.policy.VpnNetworkConstants.MIN_TRANSPORT_RESTART_INTERVAL_
 
 object NetworkRecoveryPolicy {
     const val VK_STARTUP_NETWORK_STALLED = "vk_startup_network_stalled"
+    private const val TURN_QUOTA_STARTUP_TIMEOUT_MS = 110_000L
+
+    /** Gives one TURN cooldown and retry time to finish before startup is stopped. */
+    fun startupTimeoutMs(normalMs: Long, turnQuotaObserved: Boolean): Long =
+        if (turnQuotaObserved) maxOf(normalMs, TURN_QUOTA_STARTUP_TIMEOUT_MS) else normalMs
 
     /** Карман/doze: radio на секунды теряет INTERNET — не убиваем libclient сразу. */
     const val PAUSE_AFTER_NO_INTERNET_MS = 8_000L

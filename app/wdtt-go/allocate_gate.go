@@ -9,6 +9,9 @@ import (
 const allocateMinGap = 100 * time.Millisecond
 const allocateAccountGap = 160 * time.Millisecond
 
+// RFC 8656 §7.4 recommends waiting at least a minute after TURN error 486.
+const allocateQuotaCooldown = time.Minute
+
 var processAllocateGate = newAllocateGate()
 
 func waitTurnAllocate(ctx context.Context) error {
@@ -23,33 +26,58 @@ func waitTurnAllocate(ctx context.Context) error {
 }
 
 type allocateGate struct {
-	mu   sync.Mutex
-	last time.Time
-	gap  time.Duration
+	slot       chan struct{}
+	mu         sync.Mutex
+	last       time.Time
+	gap        time.Duration
+	quotaUntil time.Time
 }
 
 func newAllocateGate() *allocateGate {
-	return &allocateGate{gap: allocateMinGap}
+	return &allocateGate{slot: make(chan struct{}, 1), gap: allocateMinGap}
+}
+
+func (g *allocateGate) pauseForQuota(now time.Time, cooldown time.Duration) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	first := !now.Before(g.quotaUntil)
+	if until := now.Add(cooldown); until.After(g.quotaUntil) {
+		g.quotaUntil = until
+	}
+	return first
 }
 
 func (g *allocateGate) Wait(ctx context.Context) error {
 	if g == nil {
 		return nil
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if !g.last.IsZero() {
-		wait := g.gap - time.Since(g.last)
-		if wait > 0 {
-			timer := time.NewTimer(wait)
-			defer timer.Stop()
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-timer.C:
-			}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case g.slot <- struct{}{}:
+	}
+	defer func() { <-g.slot }()
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		g.mu.Lock()
+		now := time.Now()
+		wait := max(g.last.Add(g.gap).Sub(now), g.quotaUntil.Sub(now))
+		if wait <= 0 {
+			g.last = now
+			g.mu.Unlock()
+			return nil
+		}
+		g.mu.Unlock()
+
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
 		}
 	}
-	g.last = time.Now()
-	return nil
 }

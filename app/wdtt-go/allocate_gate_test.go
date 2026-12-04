@@ -2,9 +2,38 @@ package main
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
+
+func TestQuotaPausesAllocatesAcrossWorkers(t *testing.T) {
+	g := newAllocateGate()
+	g.gap = 0
+	now := time.Now()
+	if allocateQuotaCooldown < time.Minute {
+		t.Fatal("TURN 486 cooldown must be at least one minute")
+	}
+	if !g.pauseForQuota(now, allocateQuotaCooldown) ||
+		g.pauseForQuota(now.Add(time.Second), allocateQuotaCooldown) {
+		t.Fatal("only the first rejection should start a visible quota pause")
+	}
+	if !g.quotaUntil.Equal(now.Add(time.Second + allocateQuotaCooldown)) {
+		t.Fatal("cooldown must honor the most recent rejection")
+	}
+	for range 2 {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
+		err := g.Wait(ctx)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("other workers must also wait out the quota pause, got %v", err)
+		}
+	}
+	g.quotaUntil = time.Now().Add(-time.Second)
+	if err := g.Wait(context.Background()); err != nil {
+		t.Fatalf("Allocate must be allowed when the cooldown expires: %v", err)
+	}
+}
 
 func TestAllocateGateSpacesSecondCall(t *testing.T) {
 	g := newAllocateGate()

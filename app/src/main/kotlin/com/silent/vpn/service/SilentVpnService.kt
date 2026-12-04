@@ -58,7 +58,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -486,10 +485,10 @@ class SilentVpnService : Service() {
             }
             ACTION_EXTERNAL_REVOKED -> {
                 SessionTrace.warn("SilentVpnService", "EXTERNAL_REVOKED")
-                DebugLog.w("VpnService", "DISCONNECT — VPN revoked by another app (full teardown)")
+                DebugLog.w("VpnService", "DISCONNECT — Android revoked the VPN interface")
                 // Даже при stale isRunning — гасим FGS + libclient (иначе два уведомления debug/release).
                 if (isRunning || WdttTunnelManager.running.value) {
-                    disconnect()
+                    disconnectAfterVpnRevoked()
                 } else {
                     clearVpnNotification()
                     VpnServiceTracker.markSessionActive(this, false)
@@ -613,7 +612,7 @@ class SilentVpnService : Service() {
                 if (configWorkers != null) {
                     HashChannelHelper.workersForLibclient(configWorkers, activeHashCount)
                 } else {
-                    repoResolveTotalWorkers(activeHashCount)
+                    SilentPrefs.totalWorkers(SilentPrefs.open(this), activeHashCount)
                 }
             }
             val libclientHashes = if (isBootstrap) {
@@ -694,7 +693,18 @@ class SilentVpnService : Service() {
         }
     }
 
-    private fun disconnect() {
+    private fun disconnectAfterVpnRevoked() {
+        WdttTunnelManager.prepareForShutdown()
+        WdttTunnelManager.logUi(
+            "vpn_revoked",
+            "Android отключил VPN. Останавливаем фоновые подключения.",
+            priority = 99,
+            isError = true,
+        )
+        disconnect(notifyBackendBeforeStop = false)
+    }
+
+    private fun disconnect(notifyBackendBeforeStop: Boolean = true) {
         if (
             !isRunning &&
             !WdttTunnelManager.running.value &&
@@ -761,18 +771,15 @@ class SilentVpnService : Service() {
         tunnelProxyStarted = false
         disconnectJob = scope.launch(Dispatchers.IO) {
             try {
-                val repo = EntryPointAccessors.fromApplication(
-                    applicationContext,
-                    AppEntryPoint::class.java,
-                ).silentRepository()
-                val notifyJob = if (repo.isLoggedIn() && WdttTunnelManager.tunnelReady.value) {
-                    async {
-                        runCatching { VpnBackendSync.notifyDisconnect(this@SilentVpnService) }
+                if (notifyBackendBeforeStop && WdttTunnelManager.tunnelReady.value) {
+                    val repo = EntryPointAccessors.fromApplication(
+                        applicationContext,
+                        AppEntryPoint::class.java,
+                    ).silentRepository()
+                    if (repo.isLoggedIn()) {
+                        VpnBackendSync.notifyDisconnect(this@SilentVpnService)
                     }
-                } else {
-                    null
                 }
-                withTimeoutOrNull(1_500L) { notifyJob?.await() }
                 if (epoch != disconnectEpoch) {
                     SessionTrace.mark("SilentVpnService.disconnect", "superseded — tile reconnect")
                     return@launch
@@ -2015,7 +2022,10 @@ class SilentVpnService : Service() {
                 val owner = VpnNetworkHelper.vpnOwnerUid(cm, network)
                 if (owner <= 0 || owner == ourUid) return
                 DebugLog.w("VpnService", "Another VPN owns network (uid=$owner) — stopping Silent")
-                disconnect()
+                val callback = this
+                scope.launch {
+                    if (isRunning && vpnOwnerCallback === callback) disconnectAfterVpnRevoked()
+                }
             }
         }
         val request = NetworkRequest.Builder()
@@ -2332,6 +2342,11 @@ class SilentVpnService : Service() {
             delay(TILE_CONNECT_START_TIMEOUT_MS)
             if (!isRunning) return@launch
             if (WdttTunnelManager.tunnelReady.value || VpnSessionState.isActive()) return@launch
+            val quotaWaitMs = NetworkRecoveryPolicy.startupTimeoutMs(
+                TILE_CONNECT_START_TIMEOUT_MS, WdttTunnelManager.hasTurnQuota(),
+            ) - TILE_CONNECT_START_TIMEOUT_MS
+            if (quotaWaitMs > 0) delay(quotaWaitMs)
+            if (!isRunning || WdttTunnelManager.tunnelReady.value || VpnSessionState.isActive()) return@launch
             val workers = WdttTunnelManager.activeWorkers.value
             if (workers > 0) return@launch
             SessionTrace.warn("SilentVpnService.CONNECT", "tile timeout no tunnel/workers")
@@ -2364,39 +2379,4 @@ class SilentVpnService : Service() {
     }
 
     private fun loadSavedActiveServerHashCount(): Int = loadSavedServerHashes().size
-
-    private fun repoResolveTotalWorkers(activeHashCount: Int): Int {
-        val activeHashes = activeHashCount.coerceIn(1, HashChannelHelper.MAX_HASHES)
-        val freshDefault = HashChannelHelper.defaultTotalWorkers(activeHashes)
-        if (!BuildConfig.DEBUG) {
-            return HashChannelHelper.workersForLibclient(freshDefault, activeHashes)
-        }
-        val prefs = SilentPrefs.open(this)
-        val max = HashChannelHelper.maxTotalWorkers(activeHashes)
-        val saved = when {
-            prefs.contains(SilentRepository.PREF_HASH_TOTAL_WORKERS) -> {
-                val raw = prefs.getInt(
-                    SilentRepository.PREF_HASH_TOTAL_WORKERS,
-                    HashChannelHelper.WORKERS_PER_GROUP,
-                )
-                val use = if (raw == 63) freshDefault else raw
-                if (use > max) max else HashChannelHelper.normalizeTotalWorkers(use, activeHashes)
-            }
-            prefs.contains(SilentRepository.PREF_HASH_CHANNELS_PER_HASH) &&
-                !prefs.getBoolean(SilentRepository.PREF_HASH_LEGACY_MIGRATED, false) -> {
-                HashChannelHelper.migrateLegacyPerHash(
-                    prefs.getInt(
-                        SilentRepository.PREF_HASH_CHANNELS_PER_HASH,
-                        HashChannelHelper.WORKERS_PER_GROUP,
-                    ),
-                    activeHashes,
-                )
-            }
-            else -> HashChannelHelper.normalizeTotalWorkers(
-                freshDefault,
-                activeHashes,
-            )
-        }
-        return HashChannelHelper.workersForLibclient(saved, activeHashes)
-    }
 }

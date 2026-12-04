@@ -1,5 +1,7 @@
 package com.silent.vpn.data
 
+import android.content.SharedPreferences
+import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -116,6 +118,32 @@ class HashChannelHelperTest {
         assertEquals(54, HashChannelHelper.normalizeTotalWorkers(HashChannelHelper.DEFAULT_TOTAL_WORKERS, 2))
         assertEquals(18, HashChannelHelper.defaultTotalWorkers(1))
         assertEquals(36, HashChannelHelper.defaultTotalWorkers(2))
+    }
+
+    @Test
+    fun `temporary single hash does not become the saved default`() {
+        val prefs = readOnlyWorkerPrefs(emptyMap())
+        assertEquals(18, SilentPrefs.totalWorkers(prefs, 1))
+        assertEquals(72, SilentPrefs.totalWorkers(prefs, 4))
+    }
+
+    @Test
+    fun `temporary cap does not overwrite a selected target`() {
+        val prefs = readOnlyWorkerPrefs(mapOf(SilentRepository.PREF_HASH_TOTAL_WORKERS to 72))
+        assertEquals(27, SilentPrefs.totalWorkers(prefs, 1))
+        assertEquals(72, SilentPrefs.totalWorkers(prefs, 4))
+    }
+
+    private fun readOnlyWorkerPrefs(values: Map<String, Int>): SharedPreferences {
+        val type = SharedPreferences::class.java
+        return Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args ->
+            when (method.name) {
+                "contains" -> values.containsKey(args[0] as String)
+                "getInt" -> values[args[0] as String] ?: args[1]
+                "getBoolean" -> args[1]
+                else -> error("Worker count must not write to preferences: ${method.name}")
+            }
+        } as SharedPreferences
     }
 
     @Test

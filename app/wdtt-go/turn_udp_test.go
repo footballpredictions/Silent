@@ -53,19 +53,7 @@ func TestUDPRejectsStreamEndpointsAndInvalidAddresses(t *testing.T) {
 
 // Real allocation and bidirectional datagrams through the same Android adapter.
 func TestUDPActualRelayWithMobileNet(t *testing.T) {
-	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	addr := conn.LocalAddr().String()
-	server, err := turn.NewServer(turn.ServerConfig{Realm: "transport.test", AuthHandler: func(a *turn.RequestAttributes) (string, []byte, bool) {
-		return a.Username, turn.GenerateAuthKey(a.Username, a.Realm, "fixture-pass"), true
-	}, PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: conn, RelayAddressGenerator: &turn.RelayAddressGeneratorStatic{RelayAddress: net.ParseIP("127.0.0.1"), Address: "127.0.0.1"}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer server.Close()
+	_, addr := newLocalTURNServer(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	transport, _, err := dialUDPTURN(ctx, []string{"turn:" + addr + "?transport=udp"}, 0, &TurnParams{})
@@ -109,6 +97,68 @@ func TestUDPActualRelayWithMobileNet(t *testing.T) {
 		n, _, err = relay.ReadFrom(buf)
 		if err != nil || !bytes.Equal(buf[:n], payload) {
 			t.Fatalf("downstream datagram: %v", err)
+		}
+	}
+}
+
+func newLocalTURNServer(t *testing.T) (*turn.Server, string) {
+	t.Helper()
+	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	addr := conn.LocalAddr().String()
+	server, err := turn.NewServer(turn.ServerConfig{Realm: "transport.test", AuthHandler: func(a *turn.RequestAttributes) (string, []byte, bool) {
+		return a.Username, turn.GenerateAuthKey(a.Username, a.Realm, "fixture-pass"), true
+	}, PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: conn, RelayAddressGenerator: &turn.RelayAddressGeneratorStatic{RelayAddress: net.ParseIP("127.0.0.1"), Address: "127.0.0.1"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	return server, addr
+}
+
+func TestCancelSessionReleasesTURNAllocation(t *testing.T) {
+	server, addr := newLocalTURNServer(t)
+	peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = RunSession(ctx, &TurnParams{}, peer.LocalAddr().(*net.UDPAddr),
+			&Dispatcher{}, "", false, nil, 0,
+			&Credentials{TurnURLs: []string{"turn:" + addr + "?transport=udp"}, User: "fixture", Pass: "fixture-pass"},
+			"", "", &Stats{})
+	}()
+
+	// The peer sees DTLS only after a real TURN allocation has been created.
+	_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := peer.ReadFromUDP(make([]byte, 2048)); err != nil {
+		t.Fatalf("waiting for the relayed handshake: %v", err)
+	}
+	if got := server.AllocationCount(); got != 1 {
+		t.Fatalf("allocations before cancellation: %d, want 1", got)
+	}
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("session did not stop after cancellation")
+	}
+	deadline := time.After(time.Second)
+	for server.AllocationCount() != 0 {
+		select {
+		case <-deadline:
+			t.Fatal("TURN still holds the allocation after the session stopped")
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
 }

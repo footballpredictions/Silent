@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,6 +33,8 @@ fun VkLoginSection(
         enabled = !vkBusy,
         modifier = Modifier
             .fillMaxWidth()
+            .wrapContentWidth()
+            .widthIn(min = 144.dp)
             .height(buttonHeight),
         shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(
@@ -45,7 +49,7 @@ fun VkLoginSection(
                 strokeWidth = 2.dp,
             )
         } else {
-            Text("Войти", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text("Вход в ВК", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
         }
     }
     Spacer(modifier = Modifier.height(12.dp))

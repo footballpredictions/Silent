@@ -69,6 +69,7 @@ object WdttTunnelManager {
     @Volatile var isLoggingEnabled = true
 
     @Volatile private var process: Process? = null
+    @Volatile private var turnQuotaProcess: Process? = null
     private var readerJob: Job? = null
     private var watchdogJob: Job? = null
     private var russianPolicyJob: Job? = null
@@ -970,6 +971,9 @@ object WdttTunnelManager {
                         .replace(Regex("^\\d{4}/\\d{2}/\\d{2}\\s\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?\\s"), "")
                         .trim()
                     appendStderrLine(lineTrim)
+                    if (lineTrim.startsWith("[TURN] Сервер ограничил новые каналы (486).")) {
+                        turnQuotaProcess = owner
+                    }
                     if (lineTrim.contains("VK_ACCOUNT_REQUIRED")) {
                         DebugLog.w(TAG, lineTrim.take(280))
                         val group = VkAuthLogPolicy.accountRequiredGroup(lineTrim)
@@ -1674,7 +1678,9 @@ object WdttTunnelManager {
                                     processStartedAtMs > 0L &&
                                     System.currentTimeMillis() - processStartedAtMs < 120_000
                                 ) {
-                                    60_000L
+                                    com.silent.vpn.policy.NetworkRecoveryPolicy.startupTimeoutMs(
+                                        60_000L, hasTurnQuota(),
+                                    )
                                 } else {
                                     180_000L
                                 }
@@ -1956,6 +1962,8 @@ object WdttTunnelManager {
         val total = lastParams?.workers ?: return false
         return activeWorkers.value in 1 until total
     }
+
+    fun hasTurnQuota(): Boolean = process?.let { it === turnQuotaProcess } == true
 
     fun isApiOverlayActive(): Boolean = apiOverlayActive
     fun isNetworkRecoverySuppressed(): Boolean {
@@ -2265,6 +2273,7 @@ object WdttTunnelManager {
         readerJob?.cancel()
         val proc = process
         process = null
+        turnQuotaProcess = null
         vkStartupDialFailedProcess = null
         if (proc != null) {
             runCatching {
@@ -2318,8 +2327,8 @@ object WdttTunnelManager {
         wgApplyScheduled = false
         cancelAllCaptchaSolvers()
         withContext(NonCancellable + Dispatchers.IO) {
-            TunnelApiProxy.stopAndAwait()
             killProcess()
+            TunnelApiProxy.stopAndAwait()
             wgHelper?.stopTunnel()
             CaptchaWebViewManager.onTunnelStop()
             ManlCaptchaWebViewManager.cancelCaptcha()
@@ -2330,10 +2339,10 @@ object WdttTunnelManager {
             appliedWgConfigSource = WgConfigSource.NONE
             lastGetconfErrorMs = 0L
             wgApplyJob?.cancel()
+            activeWorkers.value = 0
             running.value = false
             tunnelReady.value = false
             liveGetconfApplied.value = false
-            activeWorkers.value = 0
             stats.value = ""
             lastError.value = reason
         }

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pion/stun/v3"
 )
 
 func TestShouldNotStopWorkerOnTurnRetransmit(t *testing.T) {
@@ -37,16 +39,21 @@ func TestOtherSessionErrorRetriesSeconds(t *testing.T) {
 	}
 }
 
-func TestQuotaErrorWaitsHalfMinuteWithoutRefresh(t *testing.T) {
-	err := fmt.Errorf("TURN квота: 486 Allocate Quota")
+func TestQuotaErrorDoesNotRefreshCredentials(t *testing.T) {
+	response := &stun.TurnError{
+		ErrorCodeAttr: stun.ErrorCodeAttribute{Code: stun.CodeAllocQuotaReached},
+	}
+	err := fmt.Errorf("TURN квота: %w", response)
 	if !isTurnQuotaError(err) {
 		t.Fatal("486 quota must be detected")
 	}
 	if shouldRefreshTurnCreds(strings.ToLower(err.Error())) {
 		t.Fatal("quota must not invalidate TURN creds")
 	}
-	d := sessionRetryDelay(err)
-	if d < 30*time.Second || d > 61*time.Second {
-		t.Fatalf("quota wait want 30-61s, got %v", d)
+}
+
+func TestQuotaRequiresAnActualTURNRejection(t *testing.T) {
+	if isTurnQuotaError(fmt.Errorf("dial udp [2001:db8::486]:3478: i/o timeout")) {
+		t.Fatal("an address containing 486 must not trigger a quota pause")
 	}
 }

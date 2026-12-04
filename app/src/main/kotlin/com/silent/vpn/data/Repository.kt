@@ -2990,40 +2990,8 @@ suspend fun resolveOlcrtcConfigForConnect(): OlcrtcPublicConfig? {
         },
     )
 
-    fun getTotalWorkers(activeHashCount: Int = getSavedHashItems().activeServerHashCount().coerceAtLeast(1)): Int {
-        val capped = activeHashCount.coerceIn(1, HashChannelHelper.MAX_HASHES)
-        val freshDefault = HashChannelHelper.defaultTotalWorkers(capped)
-        if (!BuildConfig.DEBUG) {
-            return freshDefault
-        }
-        val max = HashChannelHelper.maxTotalWorkers(capped)
-        if (prefs.contains(PREF_HASH_TOTAL_WORKERS)) {
-            val raw = prefs.getInt(PREF_HASH_TOTAL_WORKERS, HashChannelHelper.WORKERS_PER_GROUP)
-            val use = if (raw == 63) freshDefault else raw
-            if (use > max) {
-                saveTotalWorkers(max, capped)
-                return max
-            }
-            if (use != raw) {
-                saveTotalWorkers(use, capped)
-            }
-            return HashChannelHelper.normalizeTotalWorkers(use, capped)
-        }
-        if (!prefs.getBoolean(PREF_HASH_LEGACY_MIGRATED, false) &&
-            prefs.contains(PREF_HASH_CHANNELS_PER_HASH)
-        ) {
-            val legacyPer = prefs.getInt(PREF_HASH_CHANNELS_PER_HASH, HashChannelHelper.WORKERS_PER_GROUP)
-            val migrated = HashChannelHelper.migrateLegacyPerHash(legacyPer, capped)
-            prefs.edit()
-                .putInt(PREF_HASH_TOTAL_WORKERS, migrated)
-                .putBoolean(PREF_HASH_LEGACY_MIGRATED, true)
-                .apply()
-            return migrated
-        }
-        val firstInstall = HashChannelHelper.defaultTotalWorkers(capped)
-        saveTotalWorkers(firstInstall, capped)
-        return firstInstall
-    }
+    fun getTotalWorkers(activeHashCount: Int = getSavedHashItems().activeServerHashCount().coerceAtLeast(1)): Int =
+        SilentPrefs.totalWorkers(prefs, activeHashCount)
 
     fun saveTotalWorkers(value: Int, activeHashCount: Int = getSavedHashItems().activeServerHashCount().coerceAtLeast(1)) {
         prefs.edit()

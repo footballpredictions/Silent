@@ -33,6 +33,7 @@ struct PaymentPreview { let plan: String }
 struct PaymentMainSnapshot: Codable { let account: String; let config: TunnelConfig }
 struct Profile { let id = "fixture" }
 enum KeychainHelper { static func set(_ value: String, key: String) {} }
+enum VkSession { static var accessToken: String? = nil }
 enum PublicApiFailover {
     static let tunnelAPI = "http://10.66.66.1:8000"
     static let paymentPublicBases = ["https://public.fixture.invalid"]

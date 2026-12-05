@@ -118,8 +118,11 @@ private struct VkLoginWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            guard let url = navigationAction.request.url else { return nil }
-            if VkOAuthUrls.isAuthChallenge(url.absoluteString) { return nil }
+            guard !finished, let url = navigationAction.request.url else { return nil }
+            if VkOAuthUrls.isAuthChallenge(url.absoluteString) {
+                fail("Не удалось открыть окно подтверждения ВК.")
+                return nil
+            }
             webView.load(URLRequest(url: url))
             return nil
         }

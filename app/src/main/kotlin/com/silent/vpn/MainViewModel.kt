@@ -1406,8 +1406,8 @@ class MainViewModel @Inject constructor(
         silentBootstrapSync = true
         try {
             repo.clearTunnelApiBase()
-            // LTE: публичный bootstrapConfig почти всегда таймаут — сразу локальный boot-хеш.
-            var config = if (onMobile) {
+            // Splash и LTE не ждут публичный bootstrapConfig: туннель должен подняться на анимации.
+            var config = if (onMobile || forLaunch) {
                 bootstrapLaunchConfig(BootstrapVpnConfig.build(boot, fp))
             } else {
                 runCatching {
@@ -1498,19 +1498,15 @@ class MainViewModel @Inject constructor(
         } finally {
             val userTookOver = ephemeralShouldYieldToUser()
             silentBootstrapSync = false
+            val keepForSplash = forLaunch && !userTookOver && !paymentBootstrapHeld
             // A payment can acquire the existing bootstrap while API sync is finishing.
-            if (!userTookOver && !paymentBootstrapHeld && WdttTunnelManager.isBootstrapMode()) {
+            if (keepForSplash) {
+                DebugLog.i("MainViewModel", "launch bootstrap stays up until splash finishes")
+            } else if (!userTookOver && !paymentBootstrapHeld && WdttTunnelManager.isBootstrapMode()) {
                 stopVpnLocally(context.applicationContext)
                 repo.clearTunnelApiBase()
-                if (forLaunch) {
-                    waitVpnServiceDown()
-                }
-                // ensureCleanSlate только вне splash: на launch teardown делает finishLaunchBootstrapTunnel
-                // лёгким wait — второй clean slate ломал первый connect тумблера.
-                if (!forLaunch) {
-                    withContext(Dispatchers.IO) {
-                        VpnConnectHelper.ensureCleanSlate(context.applicationContext)
-                    }
+                withContext(Dispatchers.IO) {
+                    VpnConnectHelper.ensureCleanSlate(context.applicationContext)
                 }
             } else if (!userTookOver) {
                 repo.clearTunnelApiBase()
@@ -2409,7 +2405,12 @@ class MainViewModel @Inject constructor(
             if (fetch.vpnConfig == null) {
                 rememberWarmConnectFromCache()
             }
-            prefetchAllServerSlotsAtLaunch(fp)
+            if (WdttTunnelManager.isBootstrapMode() && WdttTunnelManager.tunnelReady.value) {
+                runCatching { withEphemeralBackendApi { prefetchAllServerSlotsAtLaunch(fp) } }
+                    .onFailure { e -> DebugLog.w("MainViewModel", "launch slot prefetch: ${e.message}") }
+            } else {
+                prefetchAllServerSlotsAtLaunch(fp)
+            }
             if (userOwnsMainVpn()) {
                 DebugLog.i("MainViewModel", "launch prefetch finished after user connect — keep GETCONF")
             }

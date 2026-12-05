@@ -529,7 +529,8 @@ final class MainViewModel: ObservableObject {
             let tunnelActive = await vpn.isApiTunnelActive()
             if !tunnelActive { await startBootstrap(reportFailure: false) }
             guard !Task.isCancelled, !loggedIn else { return }
-            let tunnelReady = bootstrapDeadline != nil || await vpn.isApiTunnelActive()
+            var tunnelReady = bootstrapDeadline != nil
+            if !tunnelReady { tunnelReady = await vpn.isApiTunnelActive() }
             if tunnelReady {
                 await restoreSavedAccount(quickPublicAttempt: false)
                 if loggedIn { return }

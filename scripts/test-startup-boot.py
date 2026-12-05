@@ -92,8 +92,9 @@ enum BootstrapLaunch {
  func prepareForegroundScene() async {}
  func refresh() async {}
  func isApiTunnelActive() async ->Bool{state == .connected}
+ var failAllCells=false
  func connect(_ config:TunnelConfig,timeout:TimeInterval?=nil) async throws {
-   if !clock.hasNetwork || config.serverIP=="cell1" {clock.record("connect:"+config.serverIP,timeout ?? 50);throw APIError.network}
+   if failAllCells || !clock.hasNetwork || config.serverIP=="cell1" {clock.record("connect:"+config.serverIP,timeout ?? 50);throw APIError.network}
    clock.record("connect:cell2",1.2);state = .connected
  }
  func disconnect() async {if cachePersisted?() == true {clock.record("cache-persisted-before-stop")};clock.record("stop");state = .disconnected}
@@ -368,6 +369,13 @@ METHODS
       exit(1)
    }
    print("PASS: working reserve temporary cell restores profile and config before stopping the tunnel; virtual seconds=\(blocked.clock.elapsed)")
+   let cellsDown=VM(publicHealthy:false)
+   cellsDown.vpn.failAllCells=true
+   await cellsDown.run()
+   if cellsDown.clock.events.contains("bootstrap:https-fallback") ||
+      !cellsDown.clock.events.contains("connect:cell1") || !cellsDown.clock.events.contains("connect:cell2") {
+      failures.append("dead temporary cells asked the public server for settings instead of raising the channel through the temporary VPN; trace=\(cellsDown.clock.events)")
+   } else {print("PASS: channel stays on the temporary VPN when both cells fail; public settings are not requested")}
    let nextLaunch=VM(publicHealthy:false)
    await nextLaunch.run()
    if !nextLaunch.loggedIn || !nextLaunch.clock.events.contains("connect:cell2") ||

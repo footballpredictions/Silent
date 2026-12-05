@@ -374,15 +374,18 @@ final class MainViewModel: ObservableObject {
         bootstrapMailReady = false
         if launchStage != nil { launchStage = .configuration }
         defer { bootstrapStarting = false }
-        var stage = "Не удалось получить настройки временного VPN"
+        var stage = "Не удалось запустить временный VPN"
         let discardCount = vpn.sceneDiscardCount
         do {
             let cells = [bootstrapCell, (bootstrapCell + 1) % BootstrapLaunch.cellHosts.count]
+            var startedLocal = false
+            var lastLocalError: Error?
             for cell in cells {
                 guard let local = BootstrapLaunch.configuration(hash: bootstrapHash, fingerprint: api.deviceFingerprint,
                                                                  password: bootstrapPassword, cell: cell,
                                                                  registrationRouting: registrationRouting) else { break }
-                logConnection("Временный VPN: запуск через Соту \(cell + 1) без запроса HTTPS")
+                startedLocal = true
+                logConnection("Временный VPN: канал через Соту \(cell + 1)")
                 stage = "Не удалось запустить временный VPN"
                 do {
                     try await connectBootstrap(local)
@@ -390,12 +393,16 @@ final class MainViewModel: ObservableObject {
                     UserDefaults.standard.set(local.serverIP, forKey: "ios-bootstrap-cell-host")
                     return
                 } catch {
+                    lastLocalError = error
                     await vpn.disconnect()
                     try Task.checkCancellation()
                     guard discardCount == vpn.sceneDiscardCount else { throw CancellationError() }
                     guard vpn.state == .disconnected else { throw error }
-                    logConnection("Временный VPN: Сота \(cell + 1) не подтвердила подключение", level: .error)
+                    logConnection("Временный VPN: Сота \(cell + 1) не подняла канал", level: .error)
                 }
+            }
+            if startedLocal {
+                throw lastLocalError ?? APIError.server("Временный VPN не поднял канал")
             }
 
             stage = "Не удалось получить настройки временного VPN"
@@ -439,8 +446,19 @@ final class MainViewModel: ObservableObject {
         try await vpn.connect(config)
         let deadline = Date().addingTimeInterval(TimeInterval(config.bootstrapDuration ?? BootstrapLaunch.duration))
         if launchStage != nil { launchStage = .data }
-        try await api.checkTunnelGateway()
         guard vpn.state == .connected else { throw APIError.network }
+        var gatewayReady = false
+        for attempt in 0..<4 {
+            guard vpn.state == .connected else { throw APIError.network }
+            do {
+                try await api.checkTunnelGateway()
+                gatewayReady = true
+                break
+            } catch {
+                if attempt == 3 { break }
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
         bootstrapDeadline = deadline
         bootstrapMailReady = config.registrationRouting == true
         if let data = try? JSONEncoder().encode(BootstrapCache(savedAt: Date(), config: config)) {
@@ -448,7 +466,10 @@ final class MainViewModel: ObservableObject {
         }
         logConnection(config.registrationRouting == true
                       ? "Временный VPN для почты · маршрут включён"
-                      : "Временный VPN готов: шлюз ответил · \(elapsedConnectionTime(since: started))", level: .success)
+                      : (gatewayReady
+                         ? "Временный VPN готов: шлюз ответил · \(elapsedConnectionTime(since: started))"
+                         : "Временный VPN подключён, шлюз ещё не ответил · \(elapsedConnectionTime(since: started))"),
+                      level: .success)
     }
 
     private func stopBootstrap() async {

@@ -163,7 +163,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             self?.log("Настройки маршрутизации применены. Ожидание WireGuard")
             guard let self else { completionHandler(CancellationError()); return }
             self.handshakeCheck = Task { [weak self] in
-                for _ in 0..<60 {
+                let handshakeAttempts = config.bootstrapDuration == nil ? 60 : 120
+                for _ in 0..<handshakeAttempts {
                     guard !Task.isCancelled else { completionHandler(CancellationError()); return }
                     if wdtt_has_handshake() != 0 {
                         do { try AppIdentity.markTunnelReady(for: config.launchID) }

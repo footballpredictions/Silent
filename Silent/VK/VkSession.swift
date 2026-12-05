@@ -40,6 +40,8 @@ enum VkSession {
         let unique = created.compactMap(VkHash.extract).reduce(into: [String]()) { list, hash in
             if !list.contains(hash) { list.append(hash) }
         }
+        UserDefaults.standard.removeObject(forKey: bootstrapKey)
+        UserDefaults.standard.removeObject(forKey: mainKey)
         guard unique.count >= 5 else { return }
         UserDefaults.standard.set(unique[0], forKey: bootstrapKey)
         let main = Array(unique.dropFirst().prefix(4))

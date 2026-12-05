@@ -84,6 +84,7 @@ struct TunnelConfig: Codable {
     var paymentAPIOnly: Bool? = nil
     var registrationRouting: Bool? = nil
     var launchID: String? = nil
+    var vkAccessToken: String? = nil
 
     var bootstrapRoutesInternet: Bool {
         registrationRouting == true || (paymentRouting == true && paymentAPIOnly != true)

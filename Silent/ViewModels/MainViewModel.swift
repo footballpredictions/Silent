@@ -109,6 +109,7 @@ final class MainViewModel: ObservableObject {
     private let serverConfigCacheKey = "ios-server-configs-v1"
 
     private var bootstrapHash: String {
+        if VkSession.accessToken?.isEmpty == false { return VkSession.bootstrapHash }
         if !VkSession.bootstrapHash.isEmpty { return VkSession.bootstrapHash }
         return BootstrapLaunch.callHash(Bundle.main.object(forInfoDictionaryKey: "SilentBootstrapVKHash") as? String ?? "") ?? ""
     }
@@ -381,9 +382,10 @@ final class MainViewModel: ObservableObject {
             var startedLocal = false
             var lastLocalError: Error?
             for cell in cells {
-                guard let local = BootstrapLaunch.configuration(hash: bootstrapHash, fingerprint: api.deviceFingerprint,
+                guard var local = BootstrapLaunch.configuration(hash: bootstrapHash, fingerprint: api.deviceFingerprint,
                                                                  password: bootstrapPassword, cell: cell,
                                                                  registrationRouting: registrationRouting) else { break }
+                local.vkAccessToken = VkSession.accessToken
                 startedLocal = true
                 logConnection("Временный VPN: канал через Соту \(cell + 1)")
                 stage = "Не удалось запустить временный VPN"
@@ -715,6 +717,10 @@ final class MainViewModel: ObservableObject {
             do {
                 let created = try await VkCallClient.createHashes(accessToken: grant.accessToken)
                 VkSession.apply(created: created)
+                guard VkSession.usesDeviceHashes else {
+                    vkMessage = "Не удалось заменить старые хеши VK"
+                    return
+                }
                 vkMessage = ""
                 bootstrapAttempted = false
                 bootstrapActive = false
@@ -985,8 +991,9 @@ final class MainViewModel: ObservableObject {
             var lastError: Error = APIError.network
             for cell in BootstrapLaunch.cellHosts.indices {
                 guard discardCount == vpn.sceneDiscardCount else { throw CancellationError() }
-                guard let route = BootstrapLaunch.configuration(hash: bootstrapHash, fingerprint: api.deviceFingerprint,
+                guard var route = BootstrapLaunch.configuration(hash: bootstrapHash, fingerprint: api.deviceFingerprint,
                                                                  password: bootstrapPassword, cell: cell) else { break }
+                route.vkAccessToken = VkSession.accessToken
                 do {
                     try await vpn.connect(route)
                     try await api.checkTunnelGateway()
@@ -1052,7 +1059,8 @@ final class MainViewModel: ObservableObject {
             excludeCIDRs: bootstrapDuration == nil ? siteRules : [],
             sitesWhitelist: bootstrapDuration == nil && sitesWhitelist,
             russian: bootstrapDuration == nil ? RussianServices.policy(enabled: russianDirect) : nil,
-            bootstrapDuration: bootstrapDuration
+            bootstrapDuration: bootstrapDuration,
+            vkAccessToken: VkSession.accessToken
         )
     }
 
@@ -1142,8 +1150,10 @@ final class MainViewModel: ObservableObject {
             (BootstrapLaunch.paymentHosts[$1] == preferredExit ? 0 : 1, $1)
         }
         let candidates = orderedHosts.compactMap { index in
-            BootstrapLaunch.configuration(hash: bootstrapHash, fingerprint: api.deviceFingerprint,
-                                          password: bootstrapPassword, cell: index, payment: true)
+            var config = BootstrapLaunch.configuration(hash: bootstrapHash, fingerprint: api.deviceFingerprint,
+                                                       password: bootstrapPassword, cell: index, payment: true)
+            config?.vkAccessToken = VkSession.accessToken
+            return config
         }
         guard !candidates.isEmpty else {
             throw APIError.server("Не удалось проверить доступ к ЮMoney и API оплаты. Попробуйте другую сеть.")

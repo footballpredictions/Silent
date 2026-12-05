@@ -106,6 +106,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         wdtt_set_output(silent_packet_out)
         wdtt_set_journal(silent_relay_event)
         wdtt_set_start_timeout(config.paymentRouting == true ? 12 : 0)
+        (config.vkAccessToken ?? "").withCString { wdtt_set_vk_user_token($0) }
         let code = config.hashes.joined(separator: ",").withCString { hashes in
             config.password.withCString { password in
                 config.deviceId.withCString { deviceId in
@@ -407,6 +408,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         var config = original
         let work = AppIdentity.workURL?.path ?? NSTemporaryDirectory()
         wdtt_set_start_timeout(12)
+        (config.vkAccessToken ?? "").withCString { wdtt_set_vk_user_token($0) }
         let code = config.hashes.joined(separator: ",").withCString { hashes in
             config.password.withCString { password in
                 config.deviceId.withCString { deviceId in

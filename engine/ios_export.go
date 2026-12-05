@@ -278,6 +278,15 @@ func stopIOSEngine() {
 	log.SetOutput(io.Discard)
 }
 
+//export wdtt_set_vk_user_token
+func wdtt_set_vk_user_token(token *C.char) {
+	if token == nil {
+		setVKUserAccessToken("")
+		return
+	}
+	setVKUserAccessToken(C.GoString(token))
+}
+
 //export wdtt_start
 func wdtt_start(
 	serverIP *C.char,
@@ -337,6 +346,11 @@ func wdtt_start(
 	SetActiveFingerprint("ios")
 	_ = setCaptchaMode("auto")
 	_ = setVKAuthMode("vkcalls")
+	if token := getVKUserAccessToken(); token != "" {
+		writeIOSJournal(fmt.Sprintf("[VK] Токен аккаунта передан в туннель, символов=%d", len(token)), 0)
+	} else {
+		writeIOSJournal("[VK] Токен аккаунта в туннель не передан", 2)
+	}
 
 	wrapKey, err := deriveWrapKey(pass)
 	if err != nil {

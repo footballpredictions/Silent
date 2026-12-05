@@ -61,7 +61,7 @@ struct Subscription:Codable { var is_active=true }
 struct DeviceInfo:Codable {var id="fixture-main-device"}
 struct UserProfile:Codable { var id="fixture-startup-account";var is_admin=true;var subscription=Subscription();var current_device_id:String?;var devices=[DeviceInfo()] }
 struct VpnConfig:Codable {var device_id="fixture-main-device";var selected_server:String?="server1";var wg_private_key="fixture-private";var server_ip="127.0.0.1";var server_port=56000;var wdtt_password="fixture";var vk_hashes=["fixture-hash"]}
-struct TunnelConfig:Codable { var deviceId="boot:fixture";var serverIP="";var hashes=["fixture-hash"];var bootstrapDuration:Int?=300;var registrationRouting:Bool?;var paymentRouting:Bool?;var dns:[String]=[] }
+struct TunnelConfig:Codable { var deviceId="boot:fixture";var serverIP="";var hashes=["fixture-hash"];var bootstrapDuration:Int?=300;var registrationRouting:Bool?;var paymentRouting:Bool?;var dns:[String]=[];var vkAccessToken:String?=nil }
 struct BootstrapCache:Codable {var savedAt:Date;var config:TunnelConfig}
 enum AppIdentity {static func readTunnelConfig()->TunnelConfig?{nil}}
 SERVER_CACHE
@@ -73,7 +73,7 @@ enum PublicApiFailover {
 }
 enum RegistrationTunnelRoute {static let internetDNS=["1.1.1.1"]}
 enum KeychainHelper {static var values:[String:String]=[:];static func get(_ key:String)->String?{values[key]};static func set(_ value:String,key:String){values[key]=value} }
-enum VkSession { static var usesDeviceHashes=false }
+enum VkSession { static var usesDeviceHashes=false; static var accessToken:String?=nil; static var bootstrapHash="" }
 enum BootstrapLaunch {
  static let cellHosts=["cell1","cell2"]; static let duration=300
  static func configuration(hash:String,fingerprint:String,password:String,cell:Int,registrationRouting:Bool=false)->TunnelConfig? {

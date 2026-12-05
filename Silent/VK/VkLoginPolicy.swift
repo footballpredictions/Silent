@@ -116,12 +116,19 @@ enum VkHash {
             if !ok.contains("://"), !ok.contains("/"), (6...256).contains(ok.count) { return ok }
         }
         if let hash = extract(joinLink) { return hash }
-        let last = joinLink.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: "?").first.map(String.init)?
-            .split(separator: "#").first.map(String.init)?
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .split(separator: "/").last.map(String.init) ?? ""
+        let last = pathTail(joinLink)
         return isToken(last) && (6...128).contains(last.count) ? last : nil
+    }
+
+    private static func pathTail(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let beforeQuery = text.split(separator: "?").first else { return "" }
+        text = String(beforeQuery)
+        guard let beforeHash = text.split(separator: "#").first else { return "" }
+        text = String(beforeHash)
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let segment = text.split(separator: "/").last else { return "" }
+        return String(segment)
     }
 
     private static func isToken(_ value: String) -> Bool {

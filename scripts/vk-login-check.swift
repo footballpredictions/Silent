@@ -20,6 +20,8 @@ enum VkLoginCheck {
 
         precondition(VkHash.extract("https://vk.ru/call/join/Example_VK-hash-123456789") == "Example_VK-hash-123456789")
         precondition(VkHash.fromStartedCall(okJoinLink: "room-hash", joinLink: "") == "room-hash")
+        precondition(VkHash.fromStartedCall(okJoinLink: "", joinLink: "?Example_VK-hash-123456789") == "Example_VK-hash-123456789")
+        precondition(VkHash.fromStartedCall(okJoinLink: "", joinLink: "short") == nil)
         print("PASS: VK login grant, site page and call hash")
     }
 }

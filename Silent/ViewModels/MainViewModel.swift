@@ -363,6 +363,7 @@ final class MainViewModel: ObservableObject {
 
     private func startBootstrap(registrationRouting: Bool = false, reportFailure: Bool = true,
                                 reuseLogSession: Bool = false) async {
+        guard !Task.isCancelled else { return }
         guard !bootstrapHash.isEmpty, !loggedIn, (!authLoading || registrationRouting),
               !bootstrapActive, !bootstrapAttempted, !bootstrapExpired else { return }
         if !reuseLogSession { beginVPNLogSession() }
@@ -526,7 +527,9 @@ final class MainViewModel: ObservableObject {
         }
         guard !hadSavedAccount || networkAvailable != false else { return }
         if launchStage != nil, hadSavedAccount, networkAvailable == true {
+            guard !Task.isCancelled else { return }
             let tunnelActive = await vpn.isApiTunnelActive()
+            guard !Task.isCancelled else { return }
             if !tunnelActive { await startBootstrap(reportFailure: false) }
             guard !Task.isCancelled, !loggedIn else { return }
             var tunnelReady = bootstrapDeadline != nil

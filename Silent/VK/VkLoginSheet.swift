@@ -53,6 +53,7 @@ private struct VkLoginWebView: UIViewRepresentable {
         let onFinish: (Result<VkGrant.Accepted, Error>) -> Void
         weak var webView: WKWebView?
         private weak var rootWebView: WKWebView?
+        private var popupStack: [WKWebView] = []
         private var finished = false
         private var accountShown = false
         private var scrapeAttempts = 0
@@ -127,28 +128,35 @@ private struct VkLoginWebView: UIViewRepresentable {
                 if accountShown { Task { await openAccountPage() } }
                 return nil
             }
-            let popup = WKWebView(frame: webView.bounds, configuration: configuration)
+            configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+            let anchor = rootWebView ?? webView
+            let popup = WKWebView(frame: anchor.bounds, configuration: configuration)
             popup.navigationDelegate = self
             popup.uiDelegate = self
             popup.customUserAgent = webView.customUserAgent ?? Self.mobileBrowserAgent()
             popup.isOpaque = true
             popup.backgroundColor = .white
+            popup.scrollView.backgroundColor = .white
             popup.translatesAutoresizingMaskIntoConstraints = false
-            webView.addSubview(popup)
+            let container = anchor.superview ?? anchor
+            container.addSubview(popup)
             NSLayoutConstraint.activate([
-                popup.leadingAnchor.constraint(equalTo: webView.leadingAnchor),
-                popup.trailingAnchor.constraint(equalTo: webView.trailingAnchor),
-                popup.topAnchor.constraint(equalTo: webView.topAnchor),
-                popup.bottomAnchor.constraint(equalTo: webView.bottomAnchor),
+                popup.leadingAnchor.constraint(equalTo: anchor.leadingAnchor),
+                popup.trailingAnchor.constraint(equalTo: anchor.trailingAnchor),
+                popup.topAnchor.constraint(equalTo: anchor.topAnchor),
+                popup.bottomAnchor.constraint(equalTo: anchor.bottomAnchor),
             ])
+            container.bringSubviewToFront(popup)
+            popupStack.append(popup)
             self.webView = popup
             return popup
         }
 
         func webViewDidClose(_ webView: WKWebView) {
             webView.removeFromSuperview()
+            popupStack.removeAll { $0 === webView }
             if self.webView === webView {
-                self.webView = rootWebView
+                self.webView = popupStack.last ?? rootWebView
             }
         }
 

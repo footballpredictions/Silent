@@ -73,7 +73,7 @@ enum VkOAuthUrls {
 
     static func isAuthChallenge(_ url: String) -> Bool {
         let raw = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if raw.isEmpty { return false }
+        if raw.isEmpty || raw == "about:blank" || raw.hasPrefix("about:") { return true }
         if raw.contains("not_robot") || raw.contains("captcha") { return true }
         if raw.contains("/login") || raw.contains("act=auth") { return true }
         let idHost = raw.contains("id.vk.ru") || raw.contains("id.vk.com")

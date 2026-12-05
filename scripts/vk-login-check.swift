@@ -7,6 +7,7 @@ enum VkLoginCheck {
         precondition(VkOAuthUrls.isAuthChallenge("https://id.vk.ru/not_robot_captcha") == true)
         precondition(VkOAuthUrls.isAuthChallenge("https://id.vk.ru/auth?uuid=1") == true)
         precondition(VkOAuthUrls.isAuthChallenge("https://id.vk.ru/") == false)
+        precondition(VkOAuthUrls.isAuthChallenge("about:blank") == true)
         precondition(VkOAuthUrls.isAuthChallenge("https://m.vk.ru/login") == true)
         precondition(VkOAuthUrls.isAuthChallenge("https://vk.ru/feed") == false)
         precondition(VkOAuthUrls.interactiveAuthorizeURL(VkOAuthUrls.authorizeURL()).contains("display=page"))

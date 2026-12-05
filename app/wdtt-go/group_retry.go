@@ -37,6 +37,44 @@ func shouldRefreshTurnCreds(errStrLower string) bool {
 		strings.Contains(errStrLower, "error 508")
 }
 
+func sameTURNURLSet(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	seen := make(map[string]int, len(left))
+	for _, item := range left {
+		seen[item]++
+	}
+	for _, item := range right {
+		seen[item]--
+		if seen[item] < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// nextHashCredentials moves a quota-blocked group to another hash.
+// 27-per-hash is only the old client slider, not a VK quota, so a paused
+// grant must not keep the workers on that hash's TURN servers.
+func nextHashCredentials(hashCount, cursor int, paused []string, fetch func(int) (*Credentials, error)) (*Credentials, int, bool) {
+	if hashCount < 2 || fetch == nil {
+		return nil, cursor, false
+	}
+	for step := 1; step <= hashCount; step++ {
+		index := (cursor + step) % hashCount
+		creds, err := fetch(index)
+		if err != nil || creds == nil || len(creds.TurnURLs) == 0 {
+			continue
+		}
+		if sameTURNURLSet(creds.TurnURLs, paused) {
+			continue
+		}
+		return creds, index, true
+	}
+	return nil, cursor, false
+}
+
 func sessionRetryDelay(sessErr error) time.Duration {
 	if sessErr == nil {
 		return time.Duration(5+rand.Intn(11)) * time.Second

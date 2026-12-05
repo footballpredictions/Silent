@@ -642,7 +642,8 @@ class SilentVpnService : Service() {
             val connectHashes = if (isBootstrap) {
                 libclientHashes
             } else {
-                HashChannelHelper.hashesForLibclient(wdttHashes, connectWorkers)
+                val selected = HashChannelHelper.hashesForLibclient(wdttHashes, connectWorkers)
+                if (com.silent.vpn.BuildConfig.ACCOUNT_GRANT_LAB) selected.take(1) else selected
             }
 
             WdttTunnelManager.traceApp(
@@ -664,6 +665,7 @@ class SilentVpnService : Service() {
                     vkAuthMode = vkCred.vkAuthMode,
                     vkAccessToken = launchRepo.getVkAccessToken().orEmpty(),
                     adaptiveRelays = com.silent.vpn.BuildConfig.UDP_RELAY_QUALITY && !isBootstrap,
+                    oneCallGrants = com.silent.vpn.BuildConfig.ACCOUNT_GRANT_LAB && !isBootstrap,
                     apiWgConfig = apiWg,
                     isBootstrap = isBootstrap,
                     payment = isBootstrap && obj.optBoolean("payment_tunnel", false),

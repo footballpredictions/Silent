@@ -10,7 +10,7 @@ import (
 )
 
 const allocateMinGap = 100 * time.Millisecond
-const allocateAccountGap = 160 * time.Millisecond
+const allocateAccountGap = 100 * time.Millisecond
 const allocateRecoveryWait = 2 * time.Second
 
 // RFC 8656 §7.4 recommends waiting at least a minute after TURN error 486.

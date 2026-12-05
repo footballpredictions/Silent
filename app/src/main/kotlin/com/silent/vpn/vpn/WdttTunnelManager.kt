@@ -179,6 +179,7 @@ object WdttTunnelManager {
         val vkAuthMode: String = "vkcalls",
         val vkAccessToken: String = "",
         val adaptiveRelays: Boolean = false,
+        val oneCallGrants: Boolean = false,
         val apiWgConfig: String? = null,
         val isBootstrap: Boolean = false,
         val payment: Boolean = false,
@@ -563,9 +564,10 @@ object WdttTunnelManager {
                     }
 
                     val libDir = appContext.applicationInfo.nativeLibraryDir
-                    val tokenEnv = params.vkAccessToken.trim().takeIf { it.isNotBlank() }
-                        ?.let { mapOf("WDTT_VK_ACCESS_TOKEN" to it) }
-                        .orEmpty()
+                    val tokenEnv = buildMap {
+                        params.vkAccessToken.trim().takeIf { it.isNotBlank() }?.let { put("WDTT_VK_ACCESS_TOKEN", it) }
+                        if (params.oneCallGrants && !params.isBootstrap) put("WDTT_ONE_CALL_GRANTS", "1")
+                    }
                     DebugLog.i(
                         "WdttTunnelManager",
                         "libclient env token=${tokenEnv.isNotEmpty()} chars=${params.vkAccessToken.trim().length} bootstrap=${params.isBootstrap}",

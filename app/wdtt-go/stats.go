@@ -10,10 +10,12 @@ import (
 // «unaligned 64-bit atomic operation» при atomic.AddInt64.
 type Stats struct {
 	turnLimit            *turnCapacity
+	turnSparesReady      chan struct{}
 	totalBytesUp         atomic.Int64
 	totalBytesDown       atomic.Int64
 	activeConnections    atomic.Int32
 	allocatedRelays      atomic.Int32
+	turnCooldownWaiters  atomic.Int32
 	readyGroups          atomic.Int32
 	groupsWithAlternates atomic.Int32
 }
@@ -58,8 +60,9 @@ func (s *Stats) RunLoop(shutdown <-chan struct{}, workers, groups int) {
 			if active < int32(workers) && now.Sub(lastProgressReport) >= 10*time.Second {
 				lastProgressReport = now
 				progress := processAllocateGate.progress(now)
+				waiting := s.turnCooldownWaiters.Load()
 				log.Printf("[TURN] Набор · параметры %d/%d групп (резерв у %d) · очередь %d (квота %d) · запросы %d · выделено %d · готово %d/%d · отказы 486 — %d",
-					s.readyGroups.Load(), groups, s.groupsWithAlternates.Load(), progress.queued, progress.quotaQueued, progress.inFlight,
+					s.readyGroups.Load(), groups, s.groupsWithAlternates.Load(), progress.queued+waiting, progress.quotaQueued+waiting, progress.inFlight,
 					s.allocatedRelays.Load(), active, workers, progress.rejected)
 			}
 		}

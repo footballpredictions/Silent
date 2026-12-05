@@ -211,6 +211,11 @@ func main() {
 	if len(hashes) == 0 {
 		log.Fatal("[КЛИЕНТ] Нет хешей VK")
 	}
+	if oneCallGrantsEnabled() {
+		hashes = hashes[:1]
+		accountGrants = newAccountGrantBroker(hashes[0], fetchLiveAccountGrant)
+		log.Printf("[КЛИЕНТ] Тест одного звонка: до %d наборов TURN", maxAccountGrants)
+	}
 
 	if *connPassword == "" {
 		log.Fatal("[КЛИЕНТ] Нужен -password: WRAP ключ теперь выводится из пароля подключения")
@@ -312,6 +317,7 @@ func main() {
 	stats := NewStats()
 	if hasVKUserAccessToken() && runtime.GOARCH != "arm" && numGroups > 1 {
 		stats.turnLimit = newTurnCapacity(*numW)
+		stats.turnSparesReady = make(chan struct{})
 	}
 	var shutdownOnce sync.Once
 	shutdownCh := make(chan struct{})
@@ -376,6 +382,7 @@ func main() {
 	if hashCount < 1 {
 		hashCount = 1
 	}
+	workersByHash := make([]int, hashCount)
 
 	for g := 0; g < numGroups; g++ {
 		ids := make([]int, workersPerGroup)
@@ -384,8 +391,10 @@ func main() {
 			workerIDCounter++
 		}
 		if stats.turnLimit != nil {
-			// The spare uses this group's existing TURN grant.
-			ids = append(ids, *numW+g+1)
+			// Spare candidates use this group's existing TURN grant.
+			for spare := range spareTURNWorkersForGroup(g, numGroups, workersPerGroup, hashCount) {
+				ids = append(ids, *numW+g*maxSpareTurnWorkersPerGroup+spare+1)
+			}
 		}
 
 		gID := g + 1
@@ -399,9 +408,12 @@ func main() {
 		if g < numGroups-1 {
 			signalNext = make(chan struct{})
 			groupGate = signalNext
+		} else {
+			signalNext = stats.turnSparesReady
 		}
 
 		startHashIndex := g % hashCount
+		workersByHash[startHashIndex] += workersPerGroup
 		wg.Add(1)
 		isFirstGroup := true
 		configChan := cc
@@ -415,6 +427,7 @@ func main() {
 				isFirstGroup, configChan, workerIds, &pauseFlag, *deviceID, *connPassword, stats, wait, signal)
 		})
 	}
+	log.Printf("[КЛИЕНТ] Воркеры по хешам: %v", workersByHash)
 
 	wg.Wait()
 	var configCloseOnce sync.Once

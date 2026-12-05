@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/pion/dtls/v3"
+	"github.com/pion/dtls/v3/pkg/crypto/selfsign"
 	"github.com/pion/stun/v3"
 	"github.com/pion/turn/v5"
 )
@@ -110,6 +114,87 @@ func TestUDPActualRelayWithMobileNet(t *testing.T) {
 	}
 }
 
+// Verify that the Android relay path can complete all 72 real Allocate and
+// DTLS handshakes when its TURN server grants that capacity.
+func TestFullWorkerTargetWithLocalTURN(t *testing.T) {
+	const target = 72
+	server, endpoint := newLocalTURNServer(t, nil)
+	cert, err := selfsign.GenerateSelfSigned()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := dtls.Listen("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, &dtls.Config{
+		Certificates:         []tls.Certificate{cert},
+		ExtendedMasterSecret: dtls.RequireExtendedMasterSecret,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var peerSessions sync.WaitGroup
+	peerSessions.Go(func() {
+		for {
+			conn, acceptErr := peer.Accept()
+			if acceptErr != nil {
+				return
+			}
+			peerSessions.Go(func() {
+				defer conn.Close()
+				if conn.(*dtls.Conn).HandshakeContext(ctx) == nil {
+					<-ctx.Done()
+				}
+			})
+		}
+	})
+	savedGate := processAllocateGate
+	processAllocateGate = newAllocateScheduler()
+	defer func() { processAllocateGate = savedGate }()
+	savedToken := getVKUserAccessToken()
+	setVKUserAccessToken("local-test")
+	defer setVKUserAccessToken(savedToken)
+
+	stats := &Stats{turnLimit: newTurnCapacity(target)}
+	dispatcher := &Dispatcher{}
+	slots := []*WorkerSlot{}
+	dispatcher.workers.Store(&slots)
+	credentials := &Credentials{User: "fixture", Pass: "fixture-pass", TurnURLs: []string{"turn:" + endpoint}}
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		workers.Wait()
+		_ = peer.Close()
+		peerSessions.Wait()
+	}()
+	failed := make(chan error, target)
+	for id := 1; id <= target; id++ {
+		workers.Go(func() {
+			_, runErr := RunSession(ctx, &TurnParams{}, peer.Addr().(*net.UDPAddr), dispatcher, "",
+				false, nil, id, credentials, "", "", stats)
+			if ctx.Err() == nil {
+				failed <- runErr
+			}
+		})
+	}
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for stats.activeConnections.Load() < target {
+		select {
+		case runErr := <-failed:
+			t.Fatalf("worker exited during startup: %v", runErr)
+		case <-ctx.Done():
+			t.Fatalf("ready %d/%d, allocated %d", stats.activeConnections.Load(), target, server.AllocationCount())
+		case <-tick.C:
+		}
+	}
+	if allocations := server.AllocationCount(); allocations != target {
+		t.Fatalf("TURN allocations %d, want %d", allocations, target)
+	}
+	t.Logf("registered %d/%d DTLS channels with %d live allocations", stats.activeConnections.Load(), target, server.AllocationCount())
+}
+
 func newLocalTURNServer(t *testing.T, quota turn.QuotaHandler) (*turn.Server, string) {
 	return newLocalTURNServerOn(t, "127.0.0.1", quota)
 }
@@ -125,9 +210,14 @@ func newLocalTURNServerOn(t *testing.T, host string, quota turn.QuotaHandler) (*
 
 func startLocalTURNServer(t *testing.T, host string, conn net.PacketConn, quota turn.QuotaHandler) (*turn.Server, string) {
 	t.Helper()
+	return startLocalTURNServerWithLifetime(t, host, conn, quota, 0)
+}
+
+func startLocalTURNServerWithLifetime(t *testing.T, host string, conn net.PacketConn, quota turn.QuotaHandler, lifetime time.Duration) (*turn.Server, string) {
+	t.Helper()
 	t.Cleanup(func() { _ = conn.Close() })
 	addr := conn.LocalAddr().String()
-	server, err := turn.NewServer(turn.ServerConfig{Realm: "transport.test", AuthHandler: func(a *turn.RequestAttributes) (string, []byte, bool) {
+	server, err := turn.NewServer(turn.ServerConfig{Realm: "transport.test", AllocationLifetime: lifetime, AuthHandler: func(a *turn.RequestAttributes) (string, []byte, bool) {
 		return a.Username, turn.GenerateAuthKey(a.Username, a.Realm, "fixture-pass"), true
 	}, QuotaHandler: quota, PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: conn, RelayAddressGenerator: &turn.RelayAddressGeneratorStatic{RelayAddress: net.ParseIP(host), Address: host}}}})
 	if err != nil {
@@ -135,6 +225,66 @@ func startLocalTURNServer(t *testing.T, host string, conn net.PacketConn, quota 
 	}
 	t.Cleanup(func() { _ = server.Close() })
 	return server, addr
+}
+
+type unconfirmedTURNRenewal struct {
+	net.PacketConn
+	seen atomic.Bool
+}
+
+func (c *unconfirmedTURNRenewal) WriteTo(buf []byte, addr net.Addr) (int, error) {
+	if !stun.IsMessage(buf) {
+		return c.PacketConn.WriteTo(buf, addr)
+	}
+	reply := &stun.Message{Raw: buf}
+	if reply.Decode() != nil || reply.Type != stun.NewType(stun.MethodRefresh, stun.ClassSuccessResponse) {
+		return c.PacketConn.WriteTo(buf, addr)
+	}
+	value, err := reply.Get(stun.AttrLifetime)
+	if err != nil || len(value) != 4 || binary.BigEndian.Uint32(value) == 0 {
+		return c.PacketConn.WriteTo(buf, addr)
+	}
+	key := stun.MessageIntegrity(turn.GenerateAuthKey("fixture", "transport.test", "fixture-pass"))
+	incomplete := stun.MustBuild(stun.NewTransactionIDSetter(reply.TransactionID), reply.Type, key, stun.Fingerprint)
+	c.seen.Store(true)
+	return c.PacketConn.WriteTo(incomplete.Raw, addr)
+}
+
+func TestUnconfirmedTURNRenewalReleasesWorker(t *testing.T) {
+	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unconfirmed := &unconfirmedTURNRenewal{PacketConn: conn}
+	server, addr := startLocalTURNServerWithLifetime(t, "127.0.0.1", unconfirmed, nil, 4*time.Second)
+	peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	stats := &Stats{turnLimit: newTurnCapacity(1)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = RunSession(ctx, &TurnParams{}, peer.LocalAddr().(*net.UDPAddr),
+			&Dispatcher{}, "", false, nil, 0,
+			&Credentials{TurnURLs: []string{"turn:" + addr}, User: "fixture", Pass: "fixture-pass"},
+			"", "", stats)
+	}()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-done:
+	case <-time.After(3500 * time.Millisecond):
+		t.Fatalf("TURN renewal failed (%t), but the worker kept the allocation", unconfirmed.seen.Load())
+	}
+	if !unconfirmed.seen.Load() || server.AllocationCount() != 0 {
+		t.Fatal("failed renewal did not release the TURN allocation")
+	}
+	if err := stats.turnLimit.reserve(); err != nil {
+		t.Fatalf("replacement worker cannot take the released slot: %v", err)
+	}
 }
 
 type dropFirstRelease struct {
@@ -208,6 +358,29 @@ func TestCancelSessionReleasesTURNAllocation(t *testing.T) {
 			t.Fatal("TURN still holds the allocation after the session stopped")
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+}
+
+func TestTURNParametersExpiringInQueueAreNotSent(t *testing.T) {
+	var allocations atomic.Int32
+	_, endpoint := newLocalTURNServer(t, func(_, _ string, _ net.Addr) bool {
+		allocations.Add(1)
+		return false
+	})
+	savedGate := processAllocateGate
+	processAllocateGate = newAllocateScheduler()
+	defer func() { processAllocateGate = savedGate }()
+
+	now := time.Now()
+	processAllocateGate.forServer("127.0.0.1").pauseForQuota(now.Add(-allocateQuotaCooldown + 250*time.Millisecond))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := RunSession(ctx, &TurnParams{}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4321},
+		&Dispatcher{}, "", false, nil, 0,
+		&Credentials{User: "fixture", Pass: "fixture-pass", TurnURLs: []string{"turn:" + endpoint}, ExpiresAt: now.Add(100 * time.Millisecond)},
+		"", "", &Stats{})
+	if count := allocations.Load(); count != 0 || !errors.Is(err, errTurnCredentialsExpired) {
+		t.Fatalf("retry after expiry sent %d Allocate requests, returned %v", count, err)
 	}
 }
 
@@ -296,8 +469,14 @@ func TestRunSessionHonorsQuotaWithoutBlockingIndependentServer(t *testing.T) {
 	if err := startSession(limited, "first-user", 2*time.Second); !isTurnQuotaError(err) {
 		t.Fatalf("expected TURN error 486 from the server, got %v", err)
 	}
-	if err := startSession(limited, "other-user", 250*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("another TURN username must honor the same server's cooldown, got %v", err)
+	secondStarted := time.Now()
+	err := startSession(limited, "other-user", 250*time.Millisecond)
+	var paused *turnAllocationPause
+	if !errors.As(err, &paused) {
+		t.Fatalf("another TURN username must skip the paused server, got %v", err)
+	}
+	if time.Since(secondStarted) > 200*time.Millisecond {
+		t.Fatalf("paused TURN server held the next attempt for %s", time.Since(secondStarted))
 	}
 	if got := rejected.Load(); got != 1 {
 		t.Fatalf("TURN received %d Allocate requests, want only the rejected one", got)
@@ -350,4 +529,144 @@ func TestRunSessionTriesAnotherGrantedTURNEndpoint(t *testing.T) {
 	if got := rejected.Load(); got != 1 {
 		t.Fatalf("paused TURN endpoint received %d requests, want only the first request", got)
 	}
+}
+
+func TestSpareTURNWorkerFillsTargetWithoutExceedingIt(t *testing.T) {
+	var limitedRequests, availableRequests atomic.Int32
+	limitedServer, limited := newLocalTURNServer(t, func(_, _ string, _ net.Addr) bool {
+		return limitedRequests.Add(1) == 1
+	})
+	availableServer, available := newLocalTURNServerOn(t, "127.0.0.2", func(_, _ string, _ net.Addr) bool {
+		availableRequests.Add(1)
+		return true
+	})
+	savedGate := processAllocateGate
+	processAllocateGate = newAllocateScheduler()
+	t.Cleanup(func() { processAllocateGate = savedGate })
+
+	peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	ctx, stopAll := context.WithCancel(context.Background())
+	var workers sync.WaitGroup
+	defer func() { stopAll(); workers.Wait() }()
+	stats := &Stats{turnLimit: newTurnCapacity(4)}
+	run := func(ctx context.Context, addr string) error {
+		_, err := RunSession(ctx, &TurnParams{}, peer.LocalAddr().(*net.UDPAddr),
+			&Dispatcher{}, "", false, nil, 0,
+			&Credentials{TurnURLs: []string{"turn:" + addr}, User: "fixture", Pass: "fixture-pass"},
+			"", "", stats)
+		return err
+	}
+	start := func(addr string) context.CancelFunc {
+		workerCtx, cancel := context.WithCancel(ctx)
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			_ = run(workerCtx, addr)
+		}()
+		return cancel
+	}
+
+	start(limited)
+	start(limited)
+	start(available)
+	releaseAvailable := start(available)
+	start(available) // The spare fills the slot left by the limited group.
+	deadline := time.After(3 * time.Second)
+	for limitedServer.AllocationCount() != 1 || availableServer.AllocationCount() != 3 {
+		select {
+		case <-deadline:
+			t.Fatalf("ready allocations: limited %d, available %d", limitedServer.AllocationCount(), availableServer.AllocationCount())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	fullCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	var full *turnCapacityWait
+	if err := run(fullCtx, available); !errors.As(err, &full) {
+		t.Fatalf("full target returned %v", err)
+	}
+	if got := availableRequests.Load(); got != 3 {
+		t.Fatalf("excess allocation request: got %d requests, want 3", got)
+	}
+	releaseAvailable()
+	select {
+	case <-full.room:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("workers were not woken after a TURN allocation was released")
+	}
+	if got := availableServer.AllocationCount(); got != 2 {
+		t.Fatalf("capacity released before its TURN allocation: got %d live", got)
+	}
+}
+
+func TestWaitForAvailableTURNEndpointRechecksAfterAnotherRejection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		start := time.Now()
+		first := udpEndpoint{"first", "3478"}
+		second := udpEndpoint{"second", "3478"}
+		firstUntil := start.Add(time.Second)
+		secondUntil := start.Add(2 * time.Second)
+		attempt := func(endpoint udpEndpoint, waitQuota bool) (bool, error) {
+			until := secondUntil
+			if endpoint == first {
+				until = firstUntil
+				if !time.Now().Before(firstUntil) {
+					// The first probe was refused again while other workers waited.
+					firstUntil = start.Add(time.Minute)
+					until = firstUntil
+				}
+			}
+			if waitQuota {
+				return false, sleepCtx(ctx, time.Minute)
+			}
+			if time.Now().Before(until) {
+				return false, &turnAllocationPause{until: until}
+			}
+			return true, nil
+		}
+		stats := NewStats()
+		ready, err := runOnGrantedTURNEndpoints(ctx, []udpEndpoint{first, second}, stats, attempt, nil)
+		var paused *turnAllocationPause
+		if ready || !errors.As(err, &paused) || time.Since(start) != 0 {
+			t.Fatalf("paused TURN servers should be skipped immediately, ready=%v err=%v elapsed=%s", ready, err, time.Since(start))
+		}
+	})
+}
+
+func TestPausedTURNGrantTriesTheNextParameterSetImmediately(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		start := time.Now()
+		paused := udpEndpoint{"paused", "3478"}
+		fresh := udpEndpoint{"fresh", "3478"}
+		renewed := false
+		attempt := func(endpoint udpEndpoint, waitQuota bool) (bool, error) {
+			if waitQuota {
+				t.Fatal("a paused TURN server must not hold the queue")
+			}
+			if endpoint == fresh {
+				return true, nil
+			}
+			return false, &turnAllocationPause{until: start.Add(time.Minute)}
+		}
+		renew := func(current []udpEndpoint) ([]udpEndpoint, bool) {
+			if renewed || sameTURNEndpoints(current, []udpEndpoint{fresh}) {
+				return nil, false
+			}
+			renewed = true
+			return []udpEndpoint{fresh}, true
+		}
+		ready, err := runOnGrantedTURNEndpoints(ctx, []udpEndpoint{paused}, NewStats(), attempt, renew)
+		if err != nil || !ready || !renewed || time.Since(start) != 0 {
+			t.Fatalf("next parameter set should run without the quota wait, ready=%v err=%v renewed=%v elapsed=%s", ready, err, renewed, time.Since(start))
+		}
+	})
 }

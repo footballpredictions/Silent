@@ -328,19 +328,25 @@ func vkDelayRandom(minMs, maxMs int) {
 
 // в”Ђв”Ђв”Ђ Cached credential fetcher в”Ђв”Ђв”Ђ
 
-func getVkCredsCached(ctx context.Context, link string, streamID int) (string, string, []string, error) {
+func getVkCredsCached(ctx context.Context, link string, streamID int) (result TurnCredentials, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[FATAL] panic GetCreds stream %d: %v", streamID, r)
+			err = fmt.Errorf("creds panic: %v", r)
+		}
+	}()
 	cache := getStreamCache(streamID)
 	cacheID := getCacheID(streamID)
 
 	cache.mutex.RLock()
-	if cache.creds.Link == link && time.Now().Before(cache.creds.ExpiresAt) && len(cache.creds.ServerAddrs) > 0 {
-		expires := time.Until(cache.creds.ExpiresAt)
-		u, p := cache.creds.Username, cache.creds.Password
-		addr := cache.creds.ServerAddrs[streamID%len(cache.creds.ServerAddrs)]
-		addrs := cloneStringSlice(cache.creds.ServerAddrs)
+	if cache.creds.Link == link && time.Now().Before(cache.creds.ExpiresAt.Round(0)) && len(cache.creds.ServerAddrs) > 0 {
+		result := cache.creds
 		cache.mutex.RUnlock()
-		log.Printf("[STREAM %d] [VK Auth] Using cached credentials (cache=%d, expires in %v, selected=%s, urls=%d)", streamID, cacheID, expires.Truncate(time.Second), addr, len(addrs))
-		return u, p, addrs, nil
+		result.ServerAddrs = cloneStringSlice(result.ServerAddrs)
+		expires := time.Until(result.ExpiresAt.Round(0))
+		addr := result.ServerAddrs[streamID%len(result.ServerAddrs)]
+		log.Printf("[STREAM %d] [VK Auth] Using cached credentials (cache=%d, expires in %v, selected=%s, urls=%d)", streamID, cacheID, expires.Truncate(time.Second), addr, len(result.ServerAddrs))
+		return result, nil
 	}
 	cache.mutex.RUnlock()
 
@@ -348,13 +354,15 @@ func getVkCredsCached(ctx context.Context, link string, streamID int) (string, s
 	defer cache.mutex.Unlock()
 
 	// Double-check inside lock
-	if cache.creds.Link == link && time.Now().Before(cache.creds.ExpiresAt) && len(cache.creds.ServerAddrs) > 0 {
-		return cache.creds.Username, cache.creds.Password, cloneStringSlice(cache.creds.ServerAddrs), nil
+	if cache.creds.Link == link && time.Now().Before(cache.creds.ExpiresAt.Round(0)) && len(cache.creds.ServerAddrs) > 0 {
+		result := cache.creds
+		result.ServerAddrs = cloneStringSlice(result.ServerAddrs)
+		return result, nil
 	}
 
 	user, pass, addrs, err := fetchVkCredsSerialized(ctx, link, streamID)
 	if err != nil {
-		return "", "", nil, err
+		return TurnCredentials{}, err
 	}
 
 	cache.creds = TurnCredentials{
@@ -364,7 +372,9 @@ func getVkCredsCached(ctx context.Context, link string, streamID int) (string, s
 		ExpiresAt:   time.Now().Add(credentialLifetime - cacheSafetyMargin),
 		Link:        link,
 	}
-	return user, pass, cloneStringSlice(addrs), nil
+	result = cache.creds
+	result.ServerAddrs = cloneStringSlice(result.ServerAddrs)
+	return result, nil
 }
 
 // в”Ђв”Ђв”Ђ Serialized (throttled) fetcher в”Ђв”Ђв”Ђ
@@ -863,14 +873,9 @@ func isWebViewCaptchaTimeout(err error) bool {
 
 // в”Ђв”Ђв”Ђ GetCreds returns TURN credentials for a given stream в”Ђв”Ђв”Ђ
 
-func GetCreds(ctx context.Context, link string, streamID int) (user, pass string, urls []string, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			log.Printf("[FATAL] panic GetCreds stream %d: %v", streamID, r)
-			err = fmt.Errorf("creds panic: %v", r)
-		}
-	}()
-	return getVkCredsCached(ctx, link, streamID)
+func GetCreds(ctx context.Context, link string, streamID int) (string, string, []string, error) {
+	creds, err := getVkCredsCached(ctx, link, streamID)
+	return creds.Username, creds.Password, creds.ServerAddrs, err
 }
 
 // в”Ђв”Ђв”Ђ DNS dialer setup в”Ђв”Ђв”Ђ

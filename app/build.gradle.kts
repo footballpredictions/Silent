@@ -70,9 +70,11 @@ val androidAuditTest = providers.gradleProperty("androidAuditTest").orNull == "t
 
 val whitelistCatalogTest = providers.gradleProperty("whitelistCatalogTest").orNull == "true"
 val transportLab = providers.gradleProperty("transportLab").orNull == "true"
+val accountGrantLab = providers.gradleProperty("accountGrantLab").orNull == "true"
 val udpRelayQuality = providers.gradleProperty("udpRelayQuality").orNull == "true"
 require(!udpRelayQuality || transportLab) { "udpRelayQuality requires the isolated transportLab debug build" }
 require(!transportLab || !whitelistCatalogTest) { "Choose only one private debug variant" }
+require(!accountGrantLab || (!transportLab && !whitelistCatalogTest)) { "accountGrantLab is a separate debug app" }
 if (transportLab) {
     gradle.taskGraph.whenReady {
         require(allTasks.none { it.name.contains("Release", ignoreCase = true) }) {
@@ -123,6 +125,7 @@ android {
     buildTypes {
         release {
             buildConfigField("boolean", "TRANSPORT_LAB", "false")
+            buildConfigField("boolean", "ACCOUNT_GRANT_LAB", "false")
             buildConfigField("boolean", "UDP_RELAY_QUALITY", "false")
             buildConfigField("boolean", "WHITELIST_CATALOG_TEST", "false")
             isMinifyEnabled = true
@@ -143,11 +146,23 @@ android {
         }
         debug {
             buildConfigField("boolean", "TRANSPORT_LAB", transportLab.toString())
+            buildConfigField("boolean", "ACCOUNT_GRANT_LAB", accountGrantLab.toString())
             buildConfigField("boolean", "UDP_RELAY_QUALITY", udpRelayQuality.toString())
             isMinifyEnabled = false
-            applicationIdSuffix = when { transportLab -> ".transporttest"; whitelistCatalogTest -> ".catalogtest"; else -> ".debug" }
+            applicationIdSuffix = when {
+                accountGrantLab -> ".granttest"
+                transportLab -> ".transporttest"
+                whitelistCatalogTest -> ".catalogtest"
+                else -> ".debug"
+            }
             if (transportLab) versionNameSuffix = "-udp-20261102"
-            resValue("string", "app_name", when { transportLab -> "Silent VPN (UDP-тест)"; whitelistCatalogTest -> "Silent VPN (каталог-тест)"; else -> "Silent VPN (debug)" })
+            if (accountGrantLab) versionNameSuffix = "-onecall"
+            resValue("string", "app_name", when {
+                accountGrantLab -> "Silent VPN (1 звонок)"
+                transportLab -> "Silent VPN (UDP-тест)"
+                whitelistCatalogTest -> "Silent VPN (каталог-тест)"
+                else -> "Silent VPN (debug)"
+            })
             buildConfigField("boolean", "WHITELIST_CATALOG_TEST", whitelistCatalogTest.toString())
             buildConfigField("String", "BOOTSTRAP_VK_HASH", "\"${requestedBootstrapVkHash ?: debugBootstrapVkHash}\"")
             // Debug: пустые pins → AppIntegrity пропускает проверки

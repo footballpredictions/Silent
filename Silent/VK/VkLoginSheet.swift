@@ -37,7 +37,9 @@ private struct VkLoginWebView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(authorizeURL: authorizeURL, onFinish: onFinish) }
 
     func makeUIView(context: Context) -> WKWebView {
-        let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let configuration = WKWebViewConfiguration()
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         context.coordinator.attach(view)
@@ -118,12 +120,14 @@ private struct VkLoginWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            guard !finished, let url = navigationAction.request.url else { return nil }
-            if VkOAuthUrls.isAuthChallenge(url.absoluteString) {
-                fail("Не удалось открыть окно подтверждения ВК.")
+            let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
+            if ["vkontakte", "intent", "market"].contains(scheme) {
+                if accountShown { Task { await openAccountPage() } }
                 return nil
             }
-            webView.load(URLRequest(url: url))
+            if navigationAction.targetFrame == nil {
+                webView.load(navigationAction.request)
+            }
             return nil
         }
 

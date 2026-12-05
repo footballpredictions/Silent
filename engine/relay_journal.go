@@ -70,7 +70,7 @@ func relayJournalEvent(line string) (message string, level int) {
 		return "", 0
 	}
 	id, _ := strconv.Atoi(m[2])
-	if id == 0 || id > 63 {
+	if id == 0 || id > 108 {
 		return "", 0
 	}
 	prefix := fmt.Sprintf("Воркер №%d · ", id)

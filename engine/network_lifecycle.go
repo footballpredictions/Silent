@@ -228,8 +228,8 @@ func runIOSBindingLoop(ctx context.Context, id int, probe func() (net.Addr, erro
 			if activity != nil {
 				previousReceive = activity.received.Load()
 			}
-			// Spread 63 wake probes instead of creating one radio/CPU burst.
-			timer := time.NewTimer(time.Duration(id%63) * 50 * time.Millisecond)
+			// Spread wake probes across the full worker range instead of one burst.
+			timer := time.NewTimer(time.Duration(id%108) * 50 * time.Millisecond)
 			select {
 			case <-ctx.Done():
 				timer.Stop()

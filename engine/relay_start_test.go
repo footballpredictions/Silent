@@ -10,9 +10,18 @@ import (
 
 func TestIOSMainRampUsesAndroidSizedGroups(t *testing.T) {
 	groupSize, _, handshakeCap, writers, _, _ := platformLimits()
-	groups := planIOSWorkerGroups([]string{"a", "b", "c", "d"}, "a", 63, groupSize)
-	if len(groups) != 7 || groupSize != 9 {
-		t.Fatalf("63 workers need 7 groups of 9, got %d groups of %d", len(groups), groupSize)
+	groups := planIOSWorkerGroups([]string{"a", "b", "c", "d"}, "a", 72, groupSize)
+	if len(groups) != 8 || groupSize != 9 {
+		t.Fatalf("72 workers need 8 groups of 9, got %d groups of %d", len(groups), groupSize)
+	}
+	perHash := map[string]int{}
+	for _, group := range groups {
+		perHash[group.hash] += group.size
+	}
+	for _, hash := range []string{"a", "b", "c", "d"} {
+		if perHash[hash] != 18 {
+			t.Fatalf("hash %s has %d workers, want 18: %v", hash, perHash[hash], perHash)
+		}
 	}
 	if handshakeCap < groupSize || writers < 4 {
 		t.Fatalf("handshake=%d writers=%d constrain the worker ramp", handshakeCap, writers)
@@ -31,7 +40,8 @@ func TestIOSWorkerPlanRespectsGlobalAndPerHashLimits(t *testing.T) {
 		want       int
 		wantHashes int
 	}{
-		{[]string{"a", "b", "c", "d"}, 108, 63, 4},
+		{[]string{"a", "b", "c", "d"}, 72, 72, 4},
+		{[]string{"a", "b", "c", "d"}, 108, 108, 4},
 		{[]string{"a", "b"}, 63, 54, 2},
 		{[]string{"a"}, 63, 27, 1},
 		{[]string{"a"}, 3, 3, 1},

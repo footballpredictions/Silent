@@ -31,6 +31,9 @@ jobs:
           python3 scripts/test-registration-tunnel.py
           swiftc -parse-as-library Silent/VK/VkLoginPolicy.swift scripts/vk-login-check.swift -o /tmp/vk-login-check
           /tmp/vk-login-check
+          python3 scripts/test-ios-allocate-quota.py
+          swiftc -parse-as-library Shared/WorkerPlan.swift scripts/worker-plan-check.swift -o /tmp/worker-plan-check
+          /tmp/worker-plan-check
 
   build:
     needs: startup-regression

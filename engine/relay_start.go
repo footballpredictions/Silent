@@ -9,7 +9,7 @@ import (
 var errIOSRelayConfigTimeout = errors.New("Ретрансляторы не получили конфигурацию VPN вовремя")
 
 const (
-	iosMaxWorkers        = 63
+	iosMaxWorkers        = 108
 	iosMaxWorkersPerHash = 27
 	iosBootstrapWorkers  = 3
 )

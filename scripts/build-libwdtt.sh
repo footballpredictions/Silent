@@ -58,6 +58,11 @@ sed '1s/!android || !arm/(!android || !arm) \&\& !ios/' "$SRC/platform_limits_de
 # The shared client targets large Android traffic bursts. Keep the per-worker
 # packet queue bounded independently in the smaller iOS extension process.
 python3 "$ROOT/scripts/adapt-ios-session.py" "$SRC/session.go" "$TMP/session.go"
+python3 "$ROOT/scripts/test-ios-allocate-quota.py"
+python3 "$ROOT/scripts/adapt-ios-allocate-quota.py" "$TMP/session.go" "$TMP/allocate_gate.go"
+if grep -q 'func waitTurnAllocate' "$TMP/allocate_gate.go"; then
+  go test "$TMP/allocate_gate.go" "$ROOT/engine/allocate_quota_test.go"
+fi
 python3 "$ROOT/scripts/test-ios-session-lifecycle.py" "$TMP/session.go"
 python3 "$ROOT/scripts/adapt-ios-relay-credentials.py" "$SRC" "$TMP"
 python3 "$ROOT/scripts/test-ios-relay-credentials.py" "$TMP/group.go" -race

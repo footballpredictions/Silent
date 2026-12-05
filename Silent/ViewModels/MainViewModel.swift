@@ -1045,13 +1045,16 @@ final class MainViewModel: ObservableObject {
         } else {
             dns = cfg.wg_dns.split { $0 == "," || $0 == " " }.map { String($0) }.filter { !$0.isEmpty }
         }
-        let workers = max(1, min(cfg.stream_count, 63))
+        let hashes = bootstrapDuration == nil && !VkSession.mainHashes.isEmpty ? VkSession.mainHashes : cfg.vk_hashes
+        let workers = bootstrapDuration == nil
+            ? WorkerPlan.mainTotal(hashCount: hashes.count, serverStreamCount: cfg.stream_count)
+            : min(max(cfg.stream_count, 1), WorkerPlan.bootstrap)
         return TunnelConfig(
             deviceId: bootstrapDuration == nil ? cfg.device_id : "boot:\(api.deviceFingerprint)",
             serverIP: cfg.server_ip,
             serverPort: cfg.server_port,
             password: cfg.wdtt_password,
-            hashes: bootstrapDuration == nil && !VkSession.mainHashes.isEmpty ? VkSession.mainHashes : cfg.vk_hashes,
+            hashes: hashes,
             workers: workers,
             address: cfg.wg_address,
             dns: dns,

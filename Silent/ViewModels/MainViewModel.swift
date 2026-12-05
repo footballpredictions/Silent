@@ -543,7 +543,10 @@ final class MainViewModel: ObservableObject {
         await restoreSavedAccount(quickPublicAttempt: !tunnelActive)
         guard !Task.isCancelled, !loggedIn, !(api.isLoggedIn && networkAvailable == false) else { return }
         if !api.isLoggedIn { launchStage = nil }
-        await startBootstrap(reportFailure: false)
+        let startLoginTunnel = api.isLoggedIn || VkSession.usesDeviceHashes
+        if startLoginTunnel {
+            await startBootstrap(reportFailure: false)
+        }
         guard !Task.isCancelled, !hadSavedAccount || networkAvailable != false else { return }
         // If bootstrap failed, retain the full public fallback for networks where
         // a reserve API is reachable but TURN is not.

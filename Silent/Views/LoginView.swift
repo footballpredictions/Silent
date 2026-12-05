@@ -104,10 +104,7 @@ struct LoginView: View {
                 .foregroundColor(p.link)
         } else {
             if vm.registrationEmail == nil && !vm.bootstrapExpired {
-                primaryButton("Войти", p: p, busy: vm.vkBusy) {
-                    Task { await vm.beginVkLogin() }
-                }
-                .disabled(vm.vkBusy || vm.bootstrapStarting || vm.authLoading)
+                vkEntryButton(p: p)
                 if !vm.vkMessage.isEmpty {
                     Text(vm.vkMessage)
                         .font(AppFont.text(12))
@@ -339,6 +336,24 @@ struct LoginView: View {
         .background(p.fg.opacity(0.05))
         .cornerRadius(12)
         .foregroundColor(p.fg)
+    }
+
+    private func vkEntryButton(p: Palette) -> some View {
+        Button {
+            Task { await vm.beginVkLogin() }
+        } label: {
+            HStack(spacing: 8) {
+                if vm.vkBusy { ProgressView().tint(p.bg) }
+                if !vm.vkBusy { Text("Войти") }
+            }
+            .font(AppFont.text(14, weight: .semibold))
+            .foregroundColor(p.bg)
+            .padding(.horizontal, 22)
+            .frame(minWidth: 144, minHeight: 40)
+            .background(p.fg, in: RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .disabled(vm.vkBusy || vm.authLoading || vm.bootstrapExpired)
     }
 
     private func primaryButton(_ title: String, p: Palette, busy: Bool? = nil, action: @escaping () -> Void) -> some View {

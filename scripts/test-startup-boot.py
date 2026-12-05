@@ -73,6 +73,7 @@ enum PublicApiFailover {
 }
 enum RegistrationTunnelRoute {static let internetDNS=["1.1.1.1"]}
 enum KeychainHelper {static var values:[String:String]=[:];static func get(_ key:String)->String?{values[key]};static func set(_ value:String,key:String){values[key]=value} }
+enum VkSession { static var usesDeviceHashes=false }
 enum BootstrapLaunch {
  static let cellHosts=["cell1","cell2"]; static let duration=300
  static func configuration(hash:String,fingerprint:String,password:String,cell:Int,registrationRouting:Bool=false)->TunnelConfig? {

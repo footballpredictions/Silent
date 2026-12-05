@@ -4,21 +4,25 @@ import java.net.URLEncoder
 
 /** Вход VK: сначала сайт, затем token через implicit OAuth клиента звонков. */
 object VkOAuthUrls {
-    const val SITE_LOGIN = "https://vk.ru/"
+    const val SITE_LOGIN = "https://m.vk.ru/login"
 
-    /** Лента / главная VK — не форма входа. Уже авторизованных нельзя оставлять внутри сайта. */
+    /** Лента уже после входа. Голая главная — это ещё форма, не сессия. */
     fun isLoggedInSitePage(url: String): Boolean {
         val raw = url.trim().substringBefore('#').substringBefore('?').lowercase()
-        if (raw.isBlank()) return false
+        if (raw.isBlank() || isAuthChallenge(url)) return false
         if (raw.contains("oauth.vk") || raw.contains("/authorize") || raw.contains("id.vk")) return false
-        if (raw.contains("/login") || raw.contains("act=auth")) return false
         val hostPath = raw.removePrefix("https://").removePrefix("http://").trimEnd('/')
-        if (hostPath == "vk.ru" || hostPath == "vk.com" || hostPath == "m.vk.ru" || hostPath == "m.vk.com") {
-            return true
-        }
-        return hostPath.contains("/feed") ||
-            hostPath.endsWith("/im") ||
-            hostPath.contains("/feed/")
+        return hostPath.contains("/feed") || hostPath.endsWith("/im") || hostPath.contains("/feed/")
+    }
+
+    /** Пароль, VK ID и проверка «не робот» — со страницы нельзя уходить. */
+    fun isAuthChallenge(url: String): Boolean {
+        val raw = url.trim().lowercase()
+        if (raw.isBlank()) return false
+        if (raw.contains("not_robot") || raw.contains("captcha")) return true
+        if (raw.contains("/login") || raw.contains("act=auth")) return true
+        val idHost = raw.contains("id.vk.ru") || raw.contains("id.vk.com")
+        return idHost && (raw.contains("auth") || raw.contains("login"))
     }
 
     fun scrapeAuthorizeUrl(): String {
@@ -37,4 +41,12 @@ object VkOAuthUrls {
         val encodedState = URLEncoder.encode(state, Charsets.UTF_8.name())
         return scrapeAuthorizeUrl() + "&state=$encodedState"
     }
+
+    /** Страница с именем аккаунта и «Продолжить», без мобильного спиннера. */
+    fun interactiveAuthorizeUrl(authorizeUrl: String): String =
+        if (authorizeUrl.contains("display=mobile")) {
+            authorizeUrl.replace("display=mobile", "display=page")
+        } else {
+            authorizeUrl
+        }
 }

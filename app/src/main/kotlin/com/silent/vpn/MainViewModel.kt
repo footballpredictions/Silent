@@ -843,22 +843,34 @@ class MainViewModel @Inject constructor(
         repo.useApiBase(tunnel)
         runCatching {
             val fp = repo.getDeviceFingerprint()
-            var cfg = runCatching {
-                val res = repo.getApi().getConfig(fp, repo.getPreferredServer())
-                if (res.isSuccessful) res.body() else null
-            }.getOrNull()
-            if (cfg == null && registerIfNeeded) {
-                val reg = repo.getApi().registerDevice(
-                    DeviceRegisterRequest(
-                        repo.getDeviceDisplayName(),
-                        repo.getApiDeviceType(),
-                        fp,
-                        null,
-                        repo.getBootstrapHash(),
-                        repo.getPreferredServer(),
-                    ),
-                )
-                if (reg.isSuccessful) cfg = reg.body()
+            var cfg: com.silent.vpn.data.VpnConfig? = null
+            for (attempt in 0 until 3) {
+                val res = runCatching { repo.getApi().getConfig(fp, repo.getPreferredServer()) }.getOrNull()
+                if (res != null && res.isSuccessful && res.body() != null) {
+                    cfg = res.body()
+                    break
+                }
+                DebugLog.w("MainViewModel", "login getConfig attempt=${attempt + 1} http=${res?.code()}")
+                if ((res == null || res.code() == 404) && registerIfNeeded) {
+                    val reg = runCatching {
+                        repo.getApi().registerDevice(
+                            DeviceRegisterRequest(
+                                repo.getDeviceDisplayName(),
+                                repo.getApiDeviceType(),
+                                fp,
+                                null,
+                                repo.getBootstrapHash(),
+                                repo.getPreferredServer(),
+                            ),
+                        )
+                    }.getOrNull()
+                    if (reg != null && reg.isSuccessful && reg.body() != null) {
+                        cfg = reg.body()
+                        break
+                    }
+                    DebugLog.w("MainViewModel", "login register http=${reg?.code()}")
+                }
+                if (attempt < 2) delay(700)
             }
             if (cfg != null) {
                 repo.saveSessionDeviceId(cfg.device_id)
@@ -4153,9 +4165,9 @@ class MainViewModel @Inject constructor(
         val detail = parseError(bodyStr)
         if (res.code() == 503 && detail?.startsWith("VPN-хеши ещё готовятся.") == true) {
             if (repo.usesDeviceVkHashes()) {
-                DebugLog.i("MainViewModel", "register 503 ignored: device hashes ready")
+                DebugLog.i("MainViewModel", "register 503 with device hashes, config will be read again")
                 _vpnError.value = null
-                return true
+                return false
             }
             _vpnError.value = detail
             return true
@@ -5083,7 +5095,7 @@ class MainViewModel @Inject constructor(
                 val elapsed = SystemClock.elapsedRealtime() - waitStartedAt
                 val quotaObserved = WdttTunnelManager.hasTurnQuota()
                 if (elapsed >= NetworkRecoveryPolicy.startupTimeoutMs(waitMs, quotaObserved)) break
-                if (quotaObserved) _statusMsg.value = "TURN ограничил новые каналы. Ждём повтора…"
+                if (quotaObserved) _statusMsg.value = "Часть каналов ограничена. Остальные продолжают набор…"
                 delay(100)
                 if (_vpnState.value != VpnState.CONNECTING) return
                 val err = WdttTunnelManager.lastError.value.orEmpty()

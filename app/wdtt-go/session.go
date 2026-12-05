@@ -132,14 +132,14 @@ func RunSession(
 		return false, fmt.Errorf("TURN Listen: %w", err)
 	}
 
-	if err = waitTurnAllocate(ctx); err != nil {
+	if err = waitTurnAllocate(ctx, creds.User); err != nil {
 		return false, err
 	}
 	relay, err := tc.Allocate()
 	if err != nil {
 		if isTurnQuotaError(err) {
-			if processAllocateGate.pauseForQuota(time.Now(), allocateQuotaCooldown) {
-				log.Println("[TURN] Сервер ограничил новые каналы (486). Повтор не раньше чем через 60 с")
+			if processAllocateGate.pauseForQuota(creds.User, time.Now(), allocateQuotaCooldown) {
+				log.Printf("[TURN] Канал %s ограничен (486). Он повторит через 60 с, остальные продолжают", shortTurnUser(creds.User))
 			}
 			return false, fmt.Errorf("TURN квота: %w", err)
 		}

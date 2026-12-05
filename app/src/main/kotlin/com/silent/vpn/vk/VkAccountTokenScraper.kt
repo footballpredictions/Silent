@@ -24,8 +24,9 @@ object VkAccountTokenScraper {
                 if (code in 300..399) {
                     val next = connection.getHeaderField("Location")
                         ?: throw IllegalStateException("редирект без Location")
-                    VkOAuthToken.parse(next)?.let { return@runCatching it }
-                    endpoint = next
+                    val resolved = nextUrl(endpoint, next)
+                    VkOAuthToken.parse(resolved)?.let { return@runCatching it }
+                    endpoint = resolved
                     return@repeat
                 }
                 if (code != 200) {
@@ -35,19 +36,26 @@ object VkAccountTokenScraper {
                 val jsTarget = Regex("location\\.href\\s*=\\s*[\"']([^\"']+)[\"']")
                     .find(html)?.groupValues?.getOrNull(1)
                 if (jsTarget != null) {
-                    VkOAuthToken.parse(jsTarget)?.let { return@runCatching it }
-                    endpoint = jsTarget
+                    val resolved = nextUrl(endpoint, jsTarget)
+                    VkOAuthToken.parse(resolved)?.let { return@runCatching it }
+                    endpoint = resolved
                     return@repeat
                 }
                 val grant = Regex("""(https://login\.vk\.(?:com|ru)/\?act=grant_access[^"'\\\s<]+)""")
-                    .find(html)?.groupValues?.getOrNull(1)?.replace("&amp;", "&")
+                    .find(html)?.groupValues?.getOrNull(1)
                 if (grant != null) {
-                    endpoint = grant
+                    endpoint = nextUrl(endpoint, grant)
                     return@repeat
                 }
                 throw IllegalStateException("не удалось перехватить access_token")
             }
             error("не удалось перехватить access_token")
         }
+    }
+
+    internal fun nextUrl(base: String, location: String): String {
+        val cleaned = location.trim().replace("&amp;", "&")
+        if (cleaned.startsWith("https://") || cleaned.startsWith("http://")) return cleaned
+        return URL(URL(base), cleaned).toString()
     }
 }

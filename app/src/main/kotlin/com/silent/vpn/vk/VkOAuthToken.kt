@@ -1,7 +1,7 @@
 package com.silent.vpn.vk
 
 object VkOAuthToken {
-    data class Result(val accessToken: String, val userId: Long)
+    data class Result(val accessToken: String, val userId: Long, val expiresIn: Long = 0L)
 
     fun parse(url: String): Result? {
         val raw = url.trim()
@@ -18,6 +18,7 @@ object VkOAuthToken {
         val token = params["access_token"]?.trim().orEmpty()
         if (token.isBlank()) return null
         val userId = params["user_id"]?.toLongOrNull() ?: 0L
-        return Result(accessToken = token, userId = userId)
+        val expiresIn = params["expires_in"]?.toLongOrNull() ?: 0L
+        return Result(accessToken = token, userId = userId, expiresIn = expiresIn)
     }
 }

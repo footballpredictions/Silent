@@ -27,12 +27,25 @@ class VkOAuthUrlsTest {
     }
 
     @Test
+    fun `interactive page keeps the same grant and shows the account`() {
+        val interactive = VkOAuthUrls.interactiveAuthorizeUrl(VkOAuthUrls.buildAuthorizeUrl("st1"))
+        assertTrue(interactive.contains("display=page"))
+        assertFalse(interactive.contains("display=mobile"))
+        assertTrue(interactive.contains("state=st1"))
+        assertTrue(interactive.contains("response_type=token"))
+    }
+
+    @Test
     fun `logged-in feed is site content not the login form`() {
         assertTrue(VkOAuthUrls.isLoggedInSitePage("https://m.vk.ru/feed"))
-        assertTrue(VkOAuthUrls.isLoggedInSitePage("https://vk.ru/"))
         assertTrue(VkOAuthUrls.isLoggedInSitePage("https://vk.ru/feed?section=news"))
+        assertFalse(VkOAuthUrls.isLoggedInSitePage("https://vk.ru/"))
+        assertFalse(VkOAuthUrls.isLoggedInSitePage("https://m.vk.ru/"))
         assertFalse(VkOAuthUrls.isLoggedInSitePage("https://m.vk.ru/login"))
         assertFalse(VkOAuthUrls.isLoggedInSitePage("https://id.vk.ru/auth?app_id=7793118"))
+        assertTrue(VkOAuthUrls.isAuthChallenge("https://id.vk.ru/not_robot_captcha?domain=vk.com"))
+        assertTrue(VkOAuthUrls.isAuthChallenge("https://m.vk.ru/login"))
+        assertFalse(VkOAuthUrls.isAuthChallenge("https://m.vk.ru/feed"))
         assertFalse(VkOAuthUrls.isLoggedInSitePage(VkOAuthUrls.scrapeAuthorizeUrl()))
     }
 }

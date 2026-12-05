@@ -14,7 +14,7 @@ const allocateQuotaCooldown = time.Minute
 
 var processAllocateGate = newAllocateGate()
 
-func waitTurnAllocate(ctx context.Context) error {
+func waitTurnAllocate(ctx context.Context, account string) error {
 	gap := allocateMinGap
 	if hasVKUserAccessToken() {
 		gap = allocateAccountGap
@@ -22,7 +22,7 @@ func waitTurnAllocate(ctx context.Context) error {
 	processAllocateGate.mu.Lock()
 	processAllocateGate.gap = gap
 	processAllocateGate.mu.Unlock()
-	return processAllocateGate.Wait(ctx)
+	return processAllocateGate.Wait(ctx, account)
 }
 
 type allocateGate struct {
@@ -30,54 +30,96 @@ type allocateGate struct {
 	mu         sync.Mutex
 	last       time.Time
 	gap        time.Duration
-	quotaUntil time.Time
+	quotaUntil map[string]time.Time
 }
 
 func newAllocateGate() *allocateGate {
-	return &allocateGate{slot: make(chan struct{}, 1), gap: allocateMinGap}
+	return &allocateGate{
+		slot:       make(chan struct{}, 1),
+		gap:        allocateMinGap,
+		quotaUntil: map[string]time.Time{},
+	}
 }
 
-func (g *allocateGate) pauseForQuota(now time.Time, cooldown time.Duration) bool {
+func shortTurnUser(user string) string {
+	if len(user) <= 4 {
+		return user
+	}
+	return user[:4]
+}
+
+func quotaKey(account string) string {
+	if account == "" {
+		return "*"
+	}
+	return account
+}
+
+func (g *allocateGate) pauseForQuota(account string, now time.Time, cooldown time.Duration) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	first := !now.Before(g.quotaUntil)
-	if until := now.Add(cooldown); until.After(g.quotaUntil) {
-		g.quotaUntil = until
+	key := quotaKey(account)
+	until := g.quotaUntil[key]
+	first := !now.Before(until)
+	if next := now.Add(cooldown); next.After(until) {
+		g.quotaUntil[key] = next
 	}
 	return first
 }
 
-func (g *allocateGate) Wait(ctx context.Context) error {
-	if g == nil {
+func sleepCtx(ctx context.Context, wait time.Duration) error {
+	if wait <= 0 {
 		return nil
 	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case g.slot <- struct{}{}:
+	case <-timer.C:
+		return nil
 	}
-	defer func() { <-g.slot }()
+}
 
+func (g *allocateGate) Wait(ctx context.Context, account string) error {
+	if g == nil {
+		return nil
+	}
+	key := quotaKey(account)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		g.mu.Lock()
+		quotaWait := g.quotaUntil[key].Sub(time.Now())
+		g.mu.Unlock()
+		if quotaWait > 0 {
+			if err := sleepCtx(ctx, quotaWait); err != nil {
+				return err
+			}
+			continue
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case g.slot <- struct{}{}:
+		}
+
+		g.mu.Lock()
 		now := time.Now()
-		wait := max(g.last.Add(g.gap).Sub(now), g.quotaUntil.Sub(now))
-		if wait <= 0 {
+		quotaWait = g.quotaUntil[key].Sub(now)
+		gapWait := g.last.Add(g.gap).Sub(now)
+		if quotaWait <= 0 && gapWait <= 0 {
 			g.last = now
 			g.mu.Unlock()
+			<-g.slot
 			return nil
 		}
 		g.mu.Unlock()
-
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		<-g.slot
+		if err := sleepCtx(ctx, max(quotaWait, gapWait)); err != nil {
+			return err
 		}
 	}
 }

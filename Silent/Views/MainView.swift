@@ -11,7 +11,7 @@ struct RootView: View {
         Group {
             if let stage = vm.launchStage {
                 LaunchSplash(stage: stage, palette: vm.palette)
-            } else if vm.loggedIn {
+            } else if vm.loggedIn || vm.savedAccountPending {
                 MainView()
             } else {
                 LoginView()
@@ -94,7 +94,7 @@ struct MainView: View {
                 BigToggle(
                     isOn: vm.vpnState == .connected,
                     isLoading: vm.vpnState != .connected && vm.vpnState != .disconnected,
-                    isDisabled: !vm.canLogout || vm.vpnState == .connecting || vm.vpnState == .disconnecting,
+                    isDisabled: !vm.canLogout || vm.savedAccountPending || vm.vpnState == .connecting || vm.vpnState == .disconnecting,
                     onColor: p.on, offColor: p.off, bg: p.bg,
                     progressColor: p.dark ? Color(white: 0.65) : Color(white: 0.34),
                     status: statusText,
@@ -122,7 +122,22 @@ struct MainView: View {
 
     @ViewBuilder
     private func accessFooter(_ p: Palette) -> some View {
-        if let profile = vm.profile {
+        if vm.savedAccountPending {
+            if vm.retryingSavedAccount {
+                ProgressView().tint(p.fg).accessibilityLabel("Загрузка аккаунта")
+            } else {
+                VStack(spacing: 8) {
+                    accessStatus(vm.networkAvailable == false ? "Нет подключения к интернету" : "Не удалось загрузить аккаунт",
+                                 detail: "Вход сохранён", color: p.fg, palette: p)
+                    if vm.networkAvailable == true {
+                        Button("Повторить") { Task { await vm.retrySavedAccount() } }
+                            .font(.footnote.weight(.semibold))
+                            .foregroundColor(p.fg)
+                            .frame(minHeight: 44)
+                    }
+                }
+            }
+        } else if let profile = vm.profile {
             let subscription = profile.subscription
             if profile.is_admin || (subscription.is_active && subscription.plan_type == "unlimited") {
                 accessStatus("Бессрочно", detail: "Полный доступ", color: p.success, glow: p.successGlow, palette: p)
@@ -217,6 +232,7 @@ struct MainView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(vm.savedAccountPending && (page == .subscription || page == .bonuses || page == .devices))
                     }
                     #if DEBUG
                     if let proxy = vm.theme?.telegram_proxy_url.nilIfEmpty {

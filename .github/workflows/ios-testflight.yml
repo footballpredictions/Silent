@@ -29,6 +29,8 @@ jobs:
           python3 scripts/test-logout-handoff.py
           python3 scripts/test-login-expiration.py
           python3 scripts/test-registration-tunnel.py
+          swiftc -parse-as-library Silent/VK/VkLoginPolicy.swift scripts/vk-login-check.swift -o /tmp/vk-login-check
+          /tmp/vk-login-check
 
   build:
     needs: startup-regression
@@ -36,7 +38,7 @@ jobs:
     timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      IOS_ANDROID_SHA: 2a646dd85b58182c9fea46a23f0a315f6ab59952
+      IOS_ANDROID_SHA: caba3a9aa55d0da735cff95d3506e31d10c4a291
     steps:
       - name: Check out iOS
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

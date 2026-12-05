@@ -1,4 +1,4 @@
-"""Replay the real saved-account/bootstrap/load-account call chain on macOS.
+"""Replay the real iOS saved-account/bootstrap/load-account call chain.
 
 OS VPN setup and network responses are fixtures. Production orchestration is
 extracted unchanged; a virtual clock exposes serial network waits immediately.
@@ -26,7 +26,7 @@ def method(name, text=source):
     return text[start:end]
 
 methods = '\n'.join(method(name) for name in [
-    'sceneDidBecomeActive',
+    'sceneDidBecomeActive', 'startNetworkMonitoring', 'retrySavedAccount',
     'loadInitialData', 'restoreSavedAccount', 'startBootstrap', 'connectBootstrap',
     'loadAccount', 'stopBootstrap', 'rememberLoginSession', 'elapsedConnectionTime',
     'loadServerConfigCache', 'cachedServerConfig', 'saveServerConfig', 'persistServerConfigCache',
@@ -46,13 +46,24 @@ fixture = r'''import Foundation
 enum APIError:Error { case network, unauthorized, http(Int,String), server(String), bootstrapUnavailable(String) }
 enum Stage { case configuration, session, tunnel, data, complete }
 enum State { case connected, disconnected }
+struct NetworkPath: Sendable { enum Status { case satisfied, unsatisfied }; let status:Status }
+final class NWPathMonitor {
+ var pathUpdateHandler:(@Sendable (NetworkPath)->Void)?
+ var initialStatus=NetworkPath.Status.unsatisfied
+ func start(queue:DispatchQueue){emit(initialStatus)}
+ func emit(_ status:NetworkPath.Status){pathUpdateHandler?(NetworkPath(status:status))}
+}
+@MainActor final class UIApplication {
+ enum State {case active, background}
+ static let shared=UIApplication();var applicationState=State.active
+}
 struct Subscription:Codable { var is_active=true }
 struct DeviceInfo:Codable {var id="fixture-main-device"}
 struct UserProfile:Codable { var id="fixture-startup-account";var is_admin=true;var subscription=Subscription();var current_device_id:String?;var devices=[DeviceInfo()] }
 struct VpnConfig:Codable {var device_id="fixture-main-device";var selected_server:String?="server1";var wg_private_key="fixture-private";var server_ip="127.0.0.1";var server_port=56000;var wdtt_password="fixture";var vk_hashes=["fixture-hash"]}
 struct TunnelConfig:Codable { var deviceId="boot:fixture";var serverIP="";var hashes=["fixture-hash"];var bootstrapDuration:Int?=300;var registrationRouting:Bool?;var paymentRouting:Bool?;var dns:[String]=[] }
 struct BootstrapCache:Codable {var savedAt:Date;var config:TunnelConfig}
-enum AppIdentity {static func readTunnelConfig()->TunnelConfig?{TunnelConfig()}}
+enum AppIdentity {static func readTunnelConfig()->TunnelConfig?{nil}}
 SERVER_CACHE
 enum LocalStore {static var preferredServer="server1"}
 struct ServerSlot {let key:String}
@@ -70,7 +81,7 @@ enum BootstrapLaunch {
  }
 }
 @MainActor final class Clock {
- var elapsed=0.0;var events:[String]=[]
+ var elapsed=0.0;var events:[String]=[];var hasNetwork=true
  func record(_ event:String,_ duration:Double=0){events.append(event);elapsed += duration}
  var configRequests:[String]{events.filter{$0.hasPrefix("config-preview:") || $0.hasPrefix("config-main:")}}
 }
@@ -81,7 +92,7 @@ enum BootstrapLaunch {
  func refresh() async {}
  func isApiTunnelActive() async ->Bool{state == .connected}
  func connect(_ config:TunnelConfig,timeout:TimeInterval?=nil) async throws {
-   if config.serverIP=="cell1" {clock.record("connect:cell1",timeout ?? 50);throw APIError.network}
+   if !clock.hasNetwork || config.serverIP=="cell1" {clock.record("connect:"+config.serverIP,timeout ?? 50);throw APIError.network}
    clock.record("connect:cell2",1.2);state = .connected
  }
  func disconnect() async {if cachePersisted?() == true {clock.record("cache-persisted-before-stop")};clock.record("stop");state = .disconnected}
@@ -93,8 +104,9 @@ enum BootstrapLaunch {
  init(_ vpn:VPN,_ clock:Clock,publicHealthy:Bool){self.vpn=vpn;self.clock=clock;self.publicHealthy=publicHealthy}
  func probeSavedProfile() async throws ->UserProfile? {
    try Task.checkCancellation()
-   clock.record("public-probe",publicHealthy ? 0.1:3)
-   return publicHealthy ? UserProfile():nil
+   let reachable=publicHealthy && clock.hasNetwork
+   clock.record("public-probe",reachable ? 0.1:3)
+   return reachable ? UserProfile():nil
  }
  func request<T:Decodable>(_ path:String,tunnelOnly:Bool=false) async throws ->T {
    try Task.checkCancellation()
@@ -129,8 +141,10 @@ PREVIEW_CONFIG
 @MainActor final class VM {
  let api:API;let vpn:VPN;let clock:Clock
  var loggedIn=false;var authLoading=false;var launchStage:Stage? = .configuration
- var didStartInitialData=false;var paymentTunnelActive=false;let paymentRestoreKey="fixture-payment"
+ var savedAccountPending=false;var networkAvailable:Bool?=true
+ var retryingSavedAccount=false;var vpnActionInProgress=false;var didStartInitialData=false;let networkMonitor=NWPathMonitor()
  var restartExpiredLoginOnOpen=false;var bootstrapExpired=false;var forgotSent=false
+ var paymentTunnelActive=false;let paymentRestoreKey="fixture-payment"
  var authError:String?;var authLoadingTitle="";var profile:UserProfile?;var selectedServer="server1"
  var servers=(1...5).map{ServerSlot(key:"server\($0)")}
  var bootstrapActive=false;var bootstrapAttempted=false;var bootstrapStarting=false
@@ -190,9 +204,54 @@ METHODS
    let direct=VM(publicHealthy:true)
    await direct.run()
    precondition(direct.loggedIn && !direct.bootstrapActive)
-   precondition(!direct.clock.events.contains(where:{$0.hasPrefix("connect:")}))
-   print("PASS: healthy direct profile restores account without temporary VPN")
+   precondition(direct.clock.events.contains("connect:cell2"))
+   print("PASS: launch animation starts temporary VPN on a healthy network before the saved account loads")
    var failures:[String]=[]
+   let offline=VM(publicHealthy:true)
+   offline.networkAvailable=nil;offline.clock.hasNetwork=false
+   await offline.sceneDidBecomeActive()
+   if !offline.savedAccountPending || offline.loggedIn || !offline.api.isLoggedIn || offline.launchStage != nil ||
+      offline.profile != nil || offline.clock.events.contains(where:{!$0.hasPrefix("log:")}) {
+      failures.append("cold start with a saved login and no network opens the login form or attempts network routes; trace=\(offline.clock.events)")
+   } else {print("PASS: offline cold start keeps the saved account without requesting a network route")}
+   offline.clock.hasNetwork=true
+   offline.networkAvailable=true
+   offline.vpnActionInProgress=true
+   await offline.retrySavedAccount()
+   precondition(!offline.loggedIn && !offline.clock.events.contains("public-probe"))
+   offline.vpnActionInProgress=false
+   offline.networkAvailable=false
+   offline.networkMonitor.emit(.satisfied)
+   for _ in 0..<250 where !offline.loggedIn { try? await Task.sleep(nanoseconds:2_000_000) }
+   if !offline.loggedIn || offline.savedAccountPending || offline.profile == nil ||
+      offline.clock.events.filter({$0=="public-probe"}).count != 1 {
+      failures.append("returning connectivity did not restore the offline account exactly once; trace=\(offline.clock.events)")
+   } else {print("PASS: restoring connectivity automatically loads the saved account once")}
+   let offlineRevoked=VM(publicHealthy:false)
+   offlineRevoked.networkAvailable=nil;offlineRevoked.clock.hasNetwork=false
+   await offlineRevoked.sceneDidBecomeActive()
+   offlineRevoked.api.revokeProfile=true
+   offlineRevoked.clock.hasNetwork=true
+   offlineRevoked.networkMonitor.emit(.satisfied)
+   for _ in 0..<250 where offlineRevoked.savedAccountPending { try? await Task.sleep(nanoseconds:2_000_000) }
+   if offlineRevoked.loggedIn || offlineRevoked.savedAccountPending || offlineRevoked.api.isLoggedIn || offlineRevoked.profile != nil ||
+      !offlineRevoked.clock.events.contains("profile:revoked") {
+      failures.append("saved offline account survived definitive revocation; trace=\(offlineRevoked.clock.events)")
+   } else {print("PASS: confirmed revocation after reconnect clears the saved account")}
+   UserDefaults.standard.removeObject(forKey:bootstrapKey)
+   let unreachable=VM(publicHealthy:false)
+   unreachable.clock.hasNetwork=false
+   await unreachable.run()
+   if !unreachable.savedAccountPending || !unreachable.api.isLoggedIn || unreachable.loggedIn ||
+      !unreachable.clock.events.contains("profile:public-failover") {
+      failures.append("a network path without working internet lost the saved account; trace=\(unreachable.clock.events)")
+   } else {print("PASS: a configured network path with no reachable servers also preserves the saved account")}
+   let signedOut=VM(publicHealthy:false)
+   signedOut.api.isLoggedIn=false;signedOut.clock.hasNetwork=false;signedOut.networkAvailable=false
+   await signedOut.run()
+   if signedOut.loggedIn || signedOut.savedAccountPending {
+      failures.append("offline launch with no saved session skipped the login form")
+   } else {print("PASS: offline launch without a saved session still requires login")}
    let background=VM(publicHealthy:false)
    _ = try! await background.api.previewVpnConfig(server:"server1",tunnelActive:true)
    if background.api.previewRefreshFlags != [false] || background.api.previewSameBaseFlags != [false] {

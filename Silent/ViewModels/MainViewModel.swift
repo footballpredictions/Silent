@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import Combine
+import Network
 import NetworkExtension
 
 enum MenuPage: String {
@@ -20,9 +21,15 @@ final class MainViewModel: ObservableObject {
     @Published var theme: ThemeData?
     @Published var errorMessage: String?
     @Published var loggedIn = false
+    @Published private(set) var savedAccountPending = false
+    @Published private(set) var networkAvailable: Bool?
+    @Published private(set) var retryingSavedAccount = false
     @Published private(set) var launchStage: ConnectionStage? = .configuration
     @Published var authLoading = false
     @Published var authLoadingTitle = "Вход…"
+    @Published var showVkLogin = false
+    @Published private(set) var vkBusy = false
+    @Published var vkMessage = ""
     @Published var authError: String?
     @Published var bootstrapDeadline: Date?
     @Published var bootstrapStarting = false
@@ -87,18 +94,24 @@ final class MainViewModel: ObservableObject {
     private var bootstrapCell = BootstrapLaunch.cellHosts.firstIndex(of:
         UserDefaults.standard.string(forKey: "ios-bootstrap-cell-host") ?? "") ?? 0
     @Published private var vpnActionInProgress = false
-    var canLogout: Bool { !vpnActionInProgress && paymentTask == nil && !paymentTunnelActive && !paymentCleanupActive }
+    var canLogout: Bool {
+        !retryingSavedAccount && !vpnActionInProgress && paymentTask == nil && !paymentTunnelActive && !paymentCleanupActive
+    }
     private var connectedAt: Date?
     private var canRecoverTunnel = false
     private var didStartInitialData = false
     private var restartExpiredLoginOnOpen = false
+    private let networkMonitor = NWPathMonitor()
     private var tunnelRecovery: Task<Void, Never>?
     private var serverSelectionVersion = 0
     private var prefetchTask: Task<Void, Never>?
     private var serverConfigCache: ServerConfigCache?
     private let serverConfigCacheKey = "ios-server-configs-v1"
 
-    private let bootstrapHash = BootstrapLaunch.callHash(Bundle.main.object(forInfoDictionaryKey: "SilentBootstrapVKHash") as? String ?? "") ?? ""
+    private var bootstrapHash: String {
+        if !VkSession.bootstrapHash.isEmpty { return VkSession.bootstrapHash }
+        return BootstrapLaunch.callHash(Bundle.main.object(forInfoDictionaryKey: "SilentBootstrapVKHash") as? String ?? "") ?? ""
+    }
     private let bootstrapPassword: String = {
         guard let encoded = Bundle.main.object(forInfoDictionaryKey: "SilentBootstrapTransport") as? String,
               let bytes = Data(base64Encoded: encoded), let password = String(data: bytes, encoding: .utf8) else { return "" }
@@ -134,6 +147,8 @@ final class MainViewModel: ObservableObject {
         }
     }
 
+    deinit { networkMonitor.cancel() }
+
     func sceneDidBecomeActive() async {
         await vpn.prepareForegroundScene()
         guard !didStartInitialData else {
@@ -148,15 +163,17 @@ final class MainViewModel: ObservableObject {
                 forgotSent = false
                 await startBootstrap()
             }
+            await retrySavedAccount()
             return
         }
         didStartInitialData = true
+        await startNetworkMonitoring()
         let config = AppIdentity.readTunnelConfig()
         bootstrapActive = config?.bootstrapDuration != nil
         await vpn.refresh()
         if config?.paymentRouting == true || KeychainHelper.get(paymentRestoreKey) != nil {
             bootstrapActive = false
-            let account = api.isLoggedIn ? (try? await api.getProfile())?.id : nil
+            let account = api.isLoggedIn && networkAvailable != false ? (try? await api.getProfile())?.id : nil
             paymentTunnelActive = true
             await finishPaymentTunnel(account: account)
         } else if bootstrapActive && (!api.isLoggedIn || vpn.state == .disconnected) {
@@ -165,14 +182,38 @@ final class MainViewModel: ObservableObject {
             await vpn.disconnect()
         }
         let launchStarted = ProcessInfo.processInfo.systemUptime
+        let startedOffline = networkAvailable == false
         await loadInitialData()
         logConnection("Подготовка приложения завершена · \(elapsedConnectionTime(since: launchStarted))", key: "launch-duration")
+        if savedAccountPending {
+            launchStage = nil
+            if startedOffline { await retrySavedAccount() }
+            return
+        }
         if launchStage != nil {
             launchStage = .complete
             try? await Task.sleep(nanoseconds: 260_000_000)
             launchStage = nil
         }
         await loadAppearanceAndServers()
+    }
+
+    private func startNetworkMonitoring() async {
+        await withCheckedContinuation { (firstPath: CheckedContinuation<Void, Never>) in
+            networkMonitor.pathUpdateHandler = { [weak self] path in
+                let available = path.status != .unsatisfied
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let previous = self.networkAvailable
+                    self.networkAvailable = available
+                    if previous == nil { firstPath.resume() }
+                    if previous == false && available && UIApplication.shared.applicationState == .active {
+                        await self.retrySavedAccount()
+                    }
+                }
+            }
+            networkMonitor.start(queue: .main)
+        }
     }
 
     private func onSceneDiscard() {
@@ -479,15 +520,39 @@ final class MainViewModel: ObservableObject {
     }
 
     private func loadInitialData() async {
+        let hadSavedAccount = api.isLoggedIn
+        defer {
+            if !Task.isCancelled { savedAccountPending = hadSavedAccount && api.isLoggedIn && !loggedIn }
+        }
+        guard !hadSavedAccount || networkAvailable != false else { return }
+        if launchStage != nil, hadSavedAccount, networkAvailable == true {
+            let tunnelActive = await vpn.isApiTunnelActive()
+            if !tunnelActive { await startBootstrap(reportFailure: false) }
+            guard !Task.isCancelled, !loggedIn else { return }
+            if bootstrapDeadline != nil || await vpn.isApiTunnelActive() {
+                await restoreSavedAccount(quickPublicAttempt: false)
+                if loggedIn { return }
+            }
+        }
         let tunnelActive = await vpn.isApiTunnelActive()
         await restoreSavedAccount(quickPublicAttempt: !tunnelActive)
-        guard !Task.isCancelled, !loggedIn else { return }
+        guard !Task.isCancelled, !loggedIn, !(api.isLoggedIn && networkAvailable == false) else { return }
         if !api.isLoggedIn { launchStage = nil }
         await startBootstrap(reportFailure: false)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, !hadSavedAccount || networkAvailable != false else { return }
         // If bootstrap failed, retain the full public fallback for networks where
         // a reserve API is reachable but TURN is not.
         if bootstrapDeadline != nil || api.isLoggedIn { await restoreSavedAccount() }
+    }
+
+    func retrySavedAccount() async {
+        guard launchStage == nil, savedAccountPending, networkAvailable == true,
+              !retryingSavedAccount, !vpnActionInProgress else { return }
+        retryingSavedAccount = true
+        bootstrapAttempted = false
+        await loadInitialData()
+        retryingSavedAccount = false
+        if loggedIn { await loadAppearanceAndServers() }
     }
 
     private func restoreSavedAccount(quickPublicAttempt: Bool = false) async {
@@ -497,7 +562,7 @@ final class MainViewModel: ObservableObject {
             logConnection("Восстановление сохранённого входа")
         }
         authLoading = true
-        launchStage = .session
+        if launchStage != nil { launchStage = .session }
         defer { authLoading = false }
         do {
             if quickPublicAttempt {
@@ -512,11 +577,9 @@ final class MainViewModel: ObservableObject {
             authError = nil
         } catch is CancellationError {
             return
-        } catch APIError.unauthorized {
+        } catch APIError.unauthorized, APIError.http(401, _) {
             api.logout()
-            authError = nil
-        } catch APIError.http(401, _) {
-            api.logout()
+            profile = nil
             authError = nil
         } catch {
             logConnection("Не удалось восстановить сохранённый вход · \(error.localizedDescription)", level: .error)
@@ -597,6 +660,42 @@ final class MainViewModel: ObservableObject {
     private func loadAppearanceAndServers() async {
         theme = (try? await api.getTheme()) ?? theme
         if loggedIn { await refreshServers() }
+    }
+
+    func beginVkLogin() async {
+        guard !vkBusy, !authLoading, !bootstrapExpired else { return }
+        vkMessage = ""
+        vkBusy = true
+        await vpn.disconnect()
+        bootstrapActive = false
+        bootstrapDeadline = nil
+        bootstrapAttempted = true
+        VkSession.clear()
+        showVkLogin = true
+    }
+
+    func completeVkLogin(_ result: Result<VkGrant.Accepted, Error>) async {
+        showVkLogin = false
+        defer { vkBusy = false }
+        switch result {
+        case .failure(let error):
+            vkMessage = error.localizedDescription
+        case .success(let grant):
+            VkSession.accessToken = grant.accessToken
+            if grant.userId > 0 { VkSession.userId = grant.userId }
+            do {
+                let created = try await VkCallClient.createHashes(accessToken: grant.accessToken)
+                VkSession.apply(created: created)
+                vkMessage = ""
+                bootstrapAttempted = false
+                bootstrapActive = false
+                await startBootstrap(reportFailure: true)
+            } catch {
+                vkMessage = error.localizedDescription
+                bootstrapAttempted = false
+                await startBootstrap(reportFailure: false)
+            }
+        }
     }
 
     func login(email: String, password: String, remember: Bool) async {
@@ -697,7 +796,7 @@ final class MainViewModel: ObservableObject {
     }
 
     func logout() {
-        guard loggedIn, canLogout else { return }
+        guard (loggedIn || savedAccountPending), canLogout else { return }
         vpnActionInProgress = true
         canRecoverTunnel = false
         errorMessage = nil
@@ -733,6 +832,7 @@ final class MainViewModel: ObservableObject {
             bootstrapFailed = false
             bootstrapExpired = false
             profile = nil
+            savedAccountPending = false
             servers = ServerCatalog.fixedList
             serverHint = ""
             menuOpen = false
@@ -915,7 +1015,7 @@ final class MainViewModel: ObservableObject {
             serverIP: cfg.server_ip,
             serverPort: cfg.server_port,
             password: cfg.wdtt_password,
-            hashes: cfg.vk_hashes,
+            hashes: bootstrapDuration == nil && !VkSession.mainHashes.isEmpty ? VkSession.mainHashes : cfg.vk_hashes,
             workers: workers,
             address: cfg.wg_address,
             dns: dns,

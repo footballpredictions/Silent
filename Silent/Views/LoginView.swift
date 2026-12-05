@@ -48,6 +48,11 @@ struct LoginView: View {
             catch { return }
             vm.expireBootstrap(at: deadline)
         }
+        .sheet(isPresented: $vm.showVkLogin) {
+            VkLoginSheet { result in
+                Task { await vm.completeVkLogin(result) }
+            }
+        }
         .alert("Закройте приложение", isPresented: $closeFailed) {
             Button("Понятно", role: .cancel) {}
         } message: {
@@ -63,19 +68,19 @@ struct LoginView: View {
                 .font(AppFont.text(12, weight: .medium))
                 .foregroundStyle(p.success)
                 .shadow(color: p.successGlow, radius: 4)
-        } else if vm.bootstrapStarting {
-            Text(vm.registrationEmail == nil ? "Подключение временного VPN…" : "Настраиваем интернет для почты…")
-                .font(.footnote)
-                .foregroundColor(p.fg.opacity(0.7))
-        } else if let deadline = vm.bootstrapDeadline {
+        } else if let deadline = vm.bootstrapDeadline, vm.registrationEmail == nil {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let seconds = max(0, Int(ceil(deadline.timeIntervalSince(context.date))))
-                let title = vm.bootstrapMailReady ? "Интернет для почты" : "Временный интернет"
-                Label("\(title) · \(seconds / 60):\(String(format: "%02d", seconds % 60))", systemImage: "timer")
-                    .font(.footnote.weight(.medium).monospacedDigit())
+                Text("Канал готов. Осталось \(seconds / 60):\(String(format: "%02d", seconds % 60))")
+                    .font(AppFont.text(12, weight: .medium))
+                    .monospacedDigit()
                     .foregroundStyle(p.success)
                     .shadow(color: p.successGlow, radius: 4)
             }
+        } else if vm.bootstrapStarting && vm.registrationEmail != nil {
+            Text("Настраиваем интернет для почты…")
+                .font(.footnote)
+                .foregroundColor(p.fg.opacity(0.7))
         }
 
         if forgot {
@@ -98,6 +103,17 @@ struct LoginView: View {
                 .font(AppFont.text(13, weight: .medium))
                 .foregroundColor(p.link)
         } else {
+            if vm.registrationEmail == nil && !vm.bootstrapExpired {
+                primaryButton("Войти", p: p, busy: vm.vkBusy) {
+                    Task { await vm.beginVkLogin() }
+                }
+                .disabled(vm.vkBusy || vm.bootstrapStarting || vm.authLoading)
+                if !vm.vkMessage.isEmpty {
+                    Text(vm.vkMessage)
+                        .font(AppFont.text(12))
+                        .foregroundColor(.red)
+                }
+            }
             HStack(spacing: 8) {
                 chip("Войти", on: tab == "login", p: p) { returnToLogin() }
                 chip("Регистрация", on: tab == "register", p: p) {
@@ -325,11 +341,12 @@ struct LoginView: View {
         .foregroundColor(p.fg)
     }
 
-    private func primaryButton(_ title: String, p: Palette, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func primaryButton(_ title: String, p: Palette, busy: Bool? = nil, action: @escaping () -> Void) -> some View {
+        let spinning = busy ?? vm.authLoading
+        return Button(action: action) {
             HStack(spacing: 8) {
-                if vm.authLoading { ProgressView().tint(p.bg) }
-                Text(vm.authLoading ? vm.authLoadingTitle : title)
+                if spinning { ProgressView().tint(p.bg) }
+                if !spinning || busy == nil { Text(busy == nil && vm.authLoading ? vm.authLoadingTitle : title) }
             }
                 .font(AppFont.text(14, weight: .semibold))
                 .foregroundColor(p.bg)
@@ -338,6 +355,6 @@ struct LoginView: View {
                 .background(p.fg)
                 .cornerRadius(14)
         }
-        .disabled(vm.authLoading || vm.bootstrapStarting)
+        .disabled(vm.authLoading || vm.bootstrapStarting || spinning)
     }
 }

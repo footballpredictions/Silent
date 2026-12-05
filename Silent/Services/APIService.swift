@@ -109,6 +109,9 @@ class APIService: ObservableObject {
         if auth, let token = accessOverride ?? accessToken {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
+        if VkSession.usesDeviceHashes {
+            req.setValue("1", forHTTPHeaderField: "X-Device-Owned-Hashes")
+        }
         if let body { req.httpBody = try JSONEncoder().encode(AnyEncodable(body)) }
 
         let cfg = URLSessionConfiguration.ephemeral

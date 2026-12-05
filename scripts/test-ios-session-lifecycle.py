@@ -95,10 +95,12 @@ func launchBinding(parent context.Context, tc *testTURNConnection) (context.Cont
 }
 '''
     (target / "binding.go").write_text(binding_prefix + binding_loop + binding_suffix, encoding="utf-8")
-    registration = source[source.index("\td.Register(slot)"):source.index("\n\t// Proxy DTLS")]
+    registration_start = source.index("\td.Register(slot)")
+    registration_end = source.index("\tdefer removeSlot()\n", registration_start) + len("\tdefer removeSlot()\n")
+    registration = source[registration_start:registration_end]
     imports = '"context"; "sync"' if 'sync.' in registration else '"context"'
     wrapper = f'package main\nimport ({imports})\n'
-    wrapper += 'func holdRegistration(sessCtx context.Context,d *testDispatcher,slot *testWorkerSlot,ready chan struct{},hold <-chan struct{}) {\nactivity := &iosSessionActivity{}\n_ = activity\n'
+    wrapper += 'func holdRegistration(sessCtx context.Context,d *testDispatcher,slot *testWorkerSlot,stats *testWorkerStats,ready chan struct{},hold <-chan struct{}) {\nactivity := &iosSessionActivity{}\n'
     wrapper += registration + '\nclose(ready)\n<-hold\n}\n'
     (target / "registration.go").write_text(wrapper, encoding="utf-8")
     shutil.copyfile(root / "engine/network_lifecycle.go", target / "network_lifecycle.go")

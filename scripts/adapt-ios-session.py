@@ -23,12 +23,6 @@ def adapt(source):
     replace_once("\tdefer dtlsConn.Close()\n", "\tdefer rawDTLSConn.Close()\n")
     replace_once("\terr = dtlsConn.HandshakeContext(hctx)\n",
                  "\terr = rawDTLSConn.HandshakeContext(hctx)\n")
-    replace_once("\tstats.IncActive()\n",
-                 "\tdtlsConn := newIOSDTLSConn(rawDTLSConn, func() {\n"
-                 '\t\tlog.Printf("[ВОРКЕР #%d] DTLS: срок простоя канала истёк, новое рукопожатие", sessionID)\n'
-                 "\t\tsessCancel()\n"
-                 "\t})\n\n\tstats.IncActive()\n")
-
     # GETCONF and the proxy must both unblock on session cancellation.
     old = ("\tstopDTLS := context.AfterFunc(sessCtx, func() {\n"
            "\t\t_ = dtlsConn.SetDeadline(time.Now())\n"
@@ -36,6 +30,10 @@ def adapt(source):
     replace_once(old, "")
     before_getconf = "\tif getConfig && configCh != nil {\n"
     replace_once(before_getconf,
+                 "\tdtlsConn := newIOSDTLSConn(rawDTLSConn, func() {\n"
+                 '\t\tlog.Printf("[ВОРКЕР #%d] DTLS: срок простоя канала истёк, новое рукопожатие", sessionID)\n'
+                 "\t\tsessCancel()\n"
+                 "\t})\n\n"
                  "\tstopDTLS := context.AfterFunc(sessCtx, func() { _ = pipeB.Close() })\n"
                  "\tdefer stopDTLS()\n\n" + before_getconf)
 
@@ -79,18 +77,41 @@ def adapt(source):
     replace_once(context_setup, "")
     marker = "\tturnConn, endpoint, err := dialUDPTURN(ctx, creds.TurnURLs, sessionID, tp)\n"
     replace_once(marker, context_setup + "\tactivity := &iosSessionActivity{}\n" + marker)
-    replace_once("\tdefer turnConn.Close()\n\tstopTransport := context.AfterFunc(ctx, func() { _ = turnConn.Close() })",
-                 "\ttransport := newIOSTURNTransport(turnConn)\n\tdefer transport.close()\n"
-                 "\tstopTransport := context.AfterFunc(sessCtx, transport.close)")
-    replace_once("\tdefer relay.Close()\n",
-                 "\tif !transport.attach(relay) { return false, sessCtx.Err() }\n\tdefer transport.close()\n")
+    replace_once(
+        "\tcloseTransport := sync.OnceFunc(func() { _ = turnConn.Close() })\n"
+        "\tdefer closeTransport()\n"
+        "\tstopTransport := context.AfterFunc(ctx, closeTransport)\n",
+        "\ttransport := newIOSTURNTransport(turnConn)\n"
+        "\tdefer transport.close()\n"
+        "\tstopTransport := context.AfterFunc(sessCtx, transport.close)\n",
+    )
+    # iOS keeps the relay and socket under one owner across Allocate.
+    replace_once(
+        "\tcloseRelay := sync.OnceFunc(func() { _ = relay.Close() })\n"
+        "\tdefer closeRelay()\n"
+        "\tif !stopTransport() {\n"
+        "\t\treturn false, ctx.Err()\n"
+        "\t}\n"
+        "\t// Closing the relay sends TURN Refresh(LIFETIME=0) over the live socket.\n"
+        "\tstopAllocatedTransport := context.AfterFunc(ctx, func() {\n"
+        "\t\tcloseRelay()\n"
+        "\t\tcloseTransport()\n"
+        "\t})\n"
+        "\tdefer stopAllocatedTransport()\n",
+        "\tif !transport.attach(relay) { return false, sessCtx.Err() }\n"
+        "\tdefer transport.close()\n",
+    )
     replace_once("\tdefer tc.Close()\n", "\tdefer tc.Close()\n"
                  "\tstopTransactions := context.AfterFunc(sessCtx, tc.Close)\n\tdefer stopTransactions()\n")
-    replace_once("\td.Register(slot)\n\tdefer d.Unregister(slot)\n",
+    replace_once("\td.Register(slot)\n\tstats.IncActive()\n"
+                 "\tdefer func() {\n\t\td.Unregister(slot)\n\t\tstats.DecActive()\n\t}()\n",
                  "\td.Register(slot)\n"
+                 "\tstats.IncActive()\n"
                  "\tactivity.markReady()\n"
-                 "\tvar removeOnce sync.Once\n"
-                 "\tremoveSlot := func() { removeOnce.Do(func() { d.Unregister(slot) }) }\n"
+                 "\tremoveSlot := sync.OnceFunc(func() {\n"
+                 "\t\td.Unregister(slot)\n"
+                 "\t\tstats.DecActive()\n"
+                 "\t})\n"
                  "\tstopSlot := context.AfterFunc(sessCtx, removeSlot)\n"
                  "\tdefer stopSlot()\n\tdefer removeSlot()\n")
     begin = source.index("\tgo func() {", source.index("// Keepalive goroutine (TURN binding request)"))

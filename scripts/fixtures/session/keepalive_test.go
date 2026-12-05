@@ -280,6 +280,12 @@ func TestActualBindingLoopKeepsStableNATAlive(t *testing.T) {
 }
 
 type testWorkerSlot struct{}
+
+type testWorkerStats struct{ active atomic.Int32 }
+
+func (s *testWorkerStats) IncActive() { s.active.Add(1) }
+func (s *testWorkerStats) DecActive() { s.active.Add(-1) }
+
 type testDispatcher struct {
 	removed chan struct{}
 	calls   atomic.Int32
@@ -296,10 +302,20 @@ func TestCancelledWorkerStopsReceivingPacketsBeforeCleanupFinishes(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	d := &testDispatcher{removed: make(chan struct{})}
+	stats := &testWorkerStats{}
 	ready, hold, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	defer func() { close(hold); <-done }()
-	go func() { defer close(done); holdRegistration(ctx, d, &testWorkerSlot{}, ready, hold) }()
+	defer func() {
+		close(hold)
+		<-done
+		if stats.active.Load() != 0 || d.calls.Load() != 1 {
+			t.Fatal("worker did not leave the active count exactly once")
+		}
+	}()
+	go func() { defer close(done); holdRegistration(ctx, d, &testWorkerSlot{}, stats, ready, hold) }()
 	<-ready
+	if stats.active.Load() != 1 {
+		t.Fatal("registered worker was not counted")
+	}
 	cancel()
 	select {
 	case <-d.removed:

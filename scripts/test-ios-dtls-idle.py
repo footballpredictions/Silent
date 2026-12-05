@@ -47,7 +47,7 @@ registration = source[source.index("\td.Register(slot)"):source.index("\n\t// Pr
 installation = "dtlsConn := rawDTLSConn\n"
 if "\tdtlsConn := newIOSDTLSConn(rawDTLSConn" in source:
     start = source.index("\tdtlsConn := newIOSDTLSConn(rawDTLSConn")
-    end = source.index("\n\n\tstats.IncActive()", start)
+    end = source.index("\n\n\tstopDTLS :=", start)
     installation = source[start:end].replace("newIOSDTLSConn(rawDTLSConn,", "newIOSDTLSConnWithClock(rawDTLSConn, clock.now,") + "\n"
     installation += "ticks.settle = func(){dtlsConn.sendMu.Lock();dtlsConn.sendMu.Unlock()}\n"
 
@@ -57,6 +57,9 @@ const keepaliveByte=0xFF
 const sessionReadTimeout=30*time.Minute
 func getPktBuf(n int)[]byte{return make([]byte,n)}
 func putPktBuf([]byte){}
+type fixtureWorkerStats struct{}
+func (fixtureWorkerStats) IncActive(){}
+func (fixtureWorkerStats) DecActive(){}
 func launchActualClient(parent context.Context,rawDTLSConn net.Conn,d *testDispatcher,slot *testWorkerSlot,activity *iosSessionActivity,clock *fixtureWallClock,ticks *fixtureTicks)(context.Context,context.CancelFunc,<-chan struct{}){
 sessCtx,sessCancel:=context.WithCancel(parent)
 sessionID:=1
@@ -67,6 +70,7 @@ ready,done:=make(chan struct{}),make(chan struct{})
 suffix = '''
 go func(){
 defer close(done)
+var stats fixtureWorkerStats
 ''' + registration + '''
 var proxyWg sync.WaitGroup
 proxyWg.Add(3)

@@ -310,13 +310,16 @@ func main() {
 	log.Println("[КЛИЕНТ] ═══════════════════════════════════════")
 
 	stats := NewStats()
+	if hasVKUserAccessToken() && runtime.GOARCH != "arm" && numGroups > 1 {
+		stats.turnLimit = newTurnCapacity(*numW)
+	}
 	var shutdownOnce sync.Once
 	shutdownCh := make(chan struct{})
 	go func() {
 		<-ctx.Done()
 		shutdownOnce.Do(func() { close(shutdownCh) })
 	}()
-	go stats.RunLoop(shutdownCh)
+	go stats.RunLoop(shutdownCh, *numW, numGroups)
 
 	disp := NewDispatcher(ctx, localConn, stats)
 	if *adaptiveRelays {
@@ -379,6 +382,10 @@ func main() {
 		for i := range ids {
 			ids[i] = workerIDCounter
 			workerIDCounter++
+		}
+		if stats.turnLimit != nil {
+			// The spare uses this group's existing TURN grant.
+			ids = append(ids, *numW+g+1)
 		}
 
 		gID := g + 1

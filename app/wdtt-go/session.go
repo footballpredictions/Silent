@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -19,9 +20,11 @@ import (
 )
 
 const (
-	workerSendBuf      = 2048 // как PC 1.0.154 — Telegram/file bursts
-	sessionReadTimeout = 30 * time.Minute
-	readBufSize        = 1600
+	workerSendBuf       = 2048 // как PC 1.0.154 — Telegram/file bursts
+	sessionReadTimeout  = 30 * time.Minute
+	readBufSize         = 1600
+	allocateCancelGrace = 750 * time.Millisecond
+	relayReleaseGrace   = 650 * time.Millisecond
 )
 
 func socketBufSizeBytes() int {
@@ -78,6 +81,51 @@ func RunSession(
 	creds *Credentials,
 	deviceID, password string,
 	stats *Stats,
+) (bool, error) {
+	if len(creds.TurnURLs) == 0 {
+		return false, fmt.Errorf("нет TURN URL в учетных данных")
+	}
+	endpoints, err := orderedTurnUDPEndpoints(creds.TurnURLs, sessionID, tp.Host, tp.Port)
+	if err != nil {
+		return false, err
+	}
+	run := func(endpoint udpEndpoint, waitQuota bool) (bool, error) {
+		return runSessionOnTurnEndpoint(ctx, tp, peer, d, localPort, getConfig, configCh,
+			sessionID, creds, deviceID, password, stats, endpoint, waitQuota)
+	}
+	if len(endpoints) == 1 {
+		return run(endpoints[0], true)
+	}
+
+	var next udpEndpoint
+	var earliest *turnAllocationPause
+	for _, endpoint := range endpoints {
+		delivered, err := run(endpoint, false)
+		var paused *turnAllocationPause
+		if !errors.As(err, &paused) {
+			return delivered, err
+		}
+		if earliest == nil || paused.until.Before(earliest.until) {
+			earliest, next = paused, endpoint
+		}
+	}
+	return run(next, true)
+}
+
+func runSessionOnTurnEndpoint(
+	ctx context.Context,
+	tp *TurnParams,
+	peer *net.UDPAddr,
+	d *Dispatcher,
+	localPort string,
+	getConfig bool,
+	configCh chan<- string,
+	sessionID int,
+	creds *Credentials,
+	deviceID, password string,
+	stats *Stats,
+	endpoint udpEndpoint,
+	waitQuota bool,
 ) (configDelivered bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -86,17 +134,18 @@ func RunSession(
 		}
 	}()
 
-	if len(creds.TurnURLs) == 0 {
-		return false, fmt.Errorf("нет TURN URL в учетных данных")
-	}
-	turnConn, endpoint, err := dialUDPTURN(ctx, creds.TurnURLs, sessionID, tp)
+	var reserved bool
+	defer func() {
+		if reserved {
+			stats.turnLimit.release()
+		}
+	}()
+	turnConn, err := dialUDPTURN(ctx, endpoint)
 	if err != nil {
 		return false, err
 	}
 	closeTransport := sync.OnceFunc(func() { _ = turnConn.Close() })
 	defer closeTransport()
-	stopTransport := context.AfterFunc(ctx, closeTransport)
-	defer stopTransport()
 	turnAddr := net.JoinHostPort(endpoint.Host, endpoint.Port)
 	remoteAddress := turnAddr
 	if remote, ok := turnConn.(interface{ RemoteAddr() net.Addr }); ok && remote.RemoteAddr() != nil {
@@ -132,26 +181,54 @@ func RunSession(
 		return false, fmt.Errorf("TURN Listen: %w", err)
 	}
 
-	if err = waitTurnAllocate(ctx, creds.User); err != nil {
-		return false, err
-	}
-	relay, err := tc.Allocate()
+	relay, err := allocateTURN(ctx, remoteAddress, waitQuota, func() (net.PacketConn, error) {
+		if stats.turnLimit != nil {
+			if err := stats.turnLimit.reserve(); err != nil {
+				return nil, err
+			}
+			reserved = true
+		}
+		// A request already sent to TURN can succeed after cancellation. Keep
+		// the socket briefly so we can receive the result and release it.
+		finished := make(chan struct{})
+		stopAbort := context.AfterFunc(ctx, func() {
+			timer := time.NewTimer(allocateCancelGrace)
+			defer timer.Stop()
+			select {
+			case <-finished:
+			case <-timer.C:
+				closeTransport()
+				tc.Close()
+			}
+		})
+		defer close(finished)
+		defer stopAbort()
+		return tc.Allocate()
+	})
 	if err != nil {
 		if isTurnQuotaError(err) {
-			if processAllocateGate.pauseForQuota(creds.User, time.Now(), allocateQuotaCooldown) {
-				log.Printf("[TURN] Канал %s ограничен (486). Он повторит через 60 с, остальные продолжают", shortTurnUser(creds.User))
-			}
 			return false, fmt.Errorf("TURN квота: %w", err)
+		}
+		if ctx.Err() != nil {
+			return false, ctx.Err()
 		}
 		if isAuthError(err) {
 			handleAuthError(creds.CacheStreamID)
 		}
 		return false, fmt.Errorf("TURN Allocate: %w", err)
 	}
-	closeRelay := sync.OnceFunc(func() { _ = relay.Close() })
+	stats.allocatedRelays.Add(1)
+	closeRelay := sync.OnceFunc(func() {
+		if relay.Close() == nil {
+			// Pion sends the zero-lifetime Refresh asynchronously. Leave its
+			// socket and transaction timer alive for retransmissions.
+			time.Sleep(relayReleaseGrace)
+		}
+		stats.allocatedRelays.Add(-1)
+	})
 	defer closeRelay()
-	if !stopTransport() {
-		return false, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	// Closing the relay sends TURN Refresh(LIFETIME=0) over the live socket.
 	stopAllocatedTransport := context.AfterFunc(ctx, func() {

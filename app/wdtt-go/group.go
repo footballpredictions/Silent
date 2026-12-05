@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,10 +74,16 @@ func WorkerGroup(
 	log.Printf("[ГРУППА #%d] Запрос кредов (хеш: %s...)", groupID, shortHash)
 
 	credStreamID := groupID * 100
+	fastAccountStartup := hasVKUserAccessToken() && runtime.GOARCH != "arm"
 	var handoffOnce sync.Once
 	handoff := func(success bool) {
 		handoffOnce.Do(func() {
 			if signalReady == nil {
+				return
+			}
+			if success && fastAccountStartup {
+				// GetCreds already serializes VK requests and enforces its backoff.
+				safeCloseChan(signalReady)
 				return
 			}
 			delay := time.Duration(groupHandoffMs) * time.Millisecond
@@ -83,7 +91,9 @@ func WorkerGroup(
 				delay /= 2
 			}
 			go func() {
-				time.Sleep(delay)
+				if sleepCtx(ctx, delay) != nil {
+					return
+				}
 				safeCloseChan(signalReady)
 				log.Printf("[ГРУППА #%d] Передача эстафеты следующей группе (креды=%t)", groupID, success)
 			}()
@@ -106,11 +116,16 @@ func WorkerGroup(
 	}
 
 	log.Printf("[ГРУППА #%d] Креды OK, TURN: %v, %d воркеров", groupID, creds.TurnURLs, len(workerIDs))
-	if _, err := selectUDPEndpoint(creds.TurnURLs, 0, tp.Host, tp.Port); err != nil {
+	endpoints, err := turnUDPEndpoints(creds.TurnURLs, tp.Host, tp.Port)
+	if err != nil {
 		log.Printf("[ГРУППА #%d] %v", groupID, err)
 		handoff(false)
 		return
 	}
+	if len(endpoints) > 1 {
+		stats.groupsWithAlternates.Add(1)
+	}
+	stats.readyGroups.Add(1)
 
 	var configRequestInFlight int32
 	var wg sync.WaitGroup
@@ -144,16 +159,19 @@ func WorkerGroup(
 		return true
 	}
 
-	// Сигнализируем следующей группе (как reference proxy-turn-vk-android: 2 с форы)
 	handoff(true)
 
+	stagger := time.Duration(workerStaggerMs) * time.Millisecond
+	if fastAccountStartup {
+		stagger = min(stagger, allocateAccountGap)
+	}
 	for i, wid := range workerIDs {
 		wg.Add(1)
 
-		// Stagger между воркерами (на arm32 короче — быстрее первый канал).
-		workerDelay := time.Duration(i*workerStaggerMs) * time.Millisecond
+		workerDelay := time.Duration(i) * stagger
+		spare := i >= workersPerGroup
 
-		go func(wid int, delay time.Duration) {
+		go func(wid int, delay time.Duration, spare bool) {
 			defer wg.Done()
 			defer func() {
 				if r := recover(); r != nil {
@@ -210,6 +228,15 @@ func WorkerGroup(
 					if ctx.Err() != nil {
 						return
 					}
+					var capacityWait *turnCapacityWait
+					if errors.As(sessErr, &capacityWait) {
+						select {
+						case <-ctx.Done():
+							return
+						case <-capacityWait.room:
+							continue
+						}
+					}
 					errStr := sessErr.Error()
 					errStrLower := strings.ToLower(errStr)
 					isQuota := isTurnQuotaError(sessErr)
@@ -234,12 +261,12 @@ func WorkerGroup(
 					isWrapHandshakeTimeout := strings.Contains(errStr, "WRAP_AUTH_TIMEOUT")
 					switch {
 					case isQuota:
-						// RunSession recorded the cooldown. Use the shared Allocate queue for retries.
+						// RunSession's TURN server queue keeps the cooldown for retries.
 						continue
-					case turnAllocAttrMissing:
+					case turnAllocAttrMissing && !spare:
 						log.Printf("[ВОРКЕР #%d] [TURN] Allocate вернул неполный ответ, обновляем TURN-креды и повторяем (попытка %d): %s", wid, attempt, errStr)
 						refreshCreds("TURN Allocate attribute-not-found")
-					case turnCredRefreshNeeded:
+					case turnCredRefreshNeeded && !spare:
 						log.Printf("[ВОРКЕР #%d] [TURN] Ошибка allocation/кредов, обновляем TURN-креды и повторяем (попытка %d): %s", wid, attempt, errStr)
 						refreshCreds("TURN allocation error")
 					case isWrapHandshakeTimeout:
@@ -267,7 +294,7 @@ func WorkerGroup(
 					return
 				}
 			}
-		}(wid, workerDelay)
+		}(wid, workerDelay, spare)
 	}
 
 	wg.Wait()

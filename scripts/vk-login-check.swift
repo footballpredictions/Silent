@@ -5,7 +5,9 @@ enum VkLoginCheck {
         precondition(VkOAuthUrls.isLoggedInSitePage("https://m.vk.ru/") == false)
         precondition(VkOAuthUrls.isLoggedInSitePage("https://vk.ru/feed") == true)
         precondition(VkOAuthUrls.isAuthChallenge("https://id.vk.ru/not_robot_captcha") == true)
+        precondition(VkOAuthUrls.isAuthChallenge("https://id.vk.ru/") == true)
         precondition(VkOAuthUrls.isAuthChallenge("https://m.vk.ru/login") == true)
+        precondition(VkOAuthUrls.isAuthChallenge("https://vk.ru/feed") == false)
         precondition(VkOAuthUrls.interactiveAuthorizeURL(VkOAuthUrls.authorizeURL()).contains("display=page"))
 
         let permanent = "https://oauth.vk.ru/blank.html#access_token=abc&expires_in=0&user_id=7"

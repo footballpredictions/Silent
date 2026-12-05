@@ -104,7 +104,12 @@ struct LoginView: View {
                 .foregroundColor(p.link)
         } else {
             if vm.registrationEmail == nil && !vm.bootstrapExpired {
-                vkEntryButton(p: p)
+                HStack {
+                    Spacer(minLength: 0)
+                    vkEntryButton(p: p)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity)
                 if !vm.vkMessage.isEmpty {
                     Text(vm.vkMessage)
                         .font(AppFont.text(12))
@@ -344,7 +349,7 @@ struct LoginView: View {
         } label: {
             HStack(spacing: 8) {
                 if vm.vkBusy { ProgressView().tint(p.bg) }
-                if !vm.vkBusy { Text("Войти") }
+                if !vm.vkBusy { Text("Войти в ВК") }
             }
             .font(AppFont.text(14, weight: .semibold))
             .foregroundColor(p.bg)

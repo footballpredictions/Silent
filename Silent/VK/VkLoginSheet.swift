@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 struct VkLoginSheet: View {
@@ -39,9 +40,7 @@ private struct VkLoginWebView: UIViewRepresentable {
         let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
-        context.coordinator.webView = view
-        view.load(URLRequest(url: URL(string: VkOAuthUrls.siteLogin)!))
-        context.coordinator.startWatching()
+        context.coordinator.attach(view)
         return view
     }
 
@@ -61,6 +60,23 @@ private struct VkLoginWebView: UIViewRepresentable {
             self.onFinish = onFinish
         }
 
+        func attach(_ view: WKWebView) {
+            guard webView == nil else { return }
+            webView = view
+            view.customUserAgent = Self.mobileBrowserAgent()
+            guard let page = URL(string: VkOAuthUrls.siteLogin) else { return }
+            var request = URLRequest(url: page)
+            request.setValue("ru-RU,ru;q=0.9", forHTTPHeaderField: "Accept-Language")
+            view.load(request)
+            startWatching()
+        }
+
+        private static func mobileBrowserAgent() -> String {
+            let system = UIDevice.current.systemVersion
+            let os = system.replacingOccurrences(of: ".", with: "_")
+            return "Mozilla/5.0 (iPhone; CPU iPhone OS \(os) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(system) Mobile/15E148 Safari/604.1"
+        }
+
         func startWatching() {
             Task { @MainActor in
                 while !finished {
@@ -77,6 +93,10 @@ private struct VkLoginWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if navigationAction.targetFrame?.isMainFrame == false {
+                decisionHandler(.allow)
+                return
+            }
             let url = navigationAction.request.url?.absoluteString ?? ""
             let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
             if ["vkontakte", "intent", "market"].contains(scheme) {
@@ -98,7 +118,9 @@ private struct VkLoginWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if let url = navigationAction.request.url { webView.load(URLRequest(url: url)) }
+            guard let url = navigationAction.request.url else { return nil }
+            if VkOAuthUrls.isAuthChallenge(url.absoluteString) { return nil }
+            webView.load(URLRequest(url: url))
             return nil
         }
 
@@ -115,6 +137,8 @@ private struct VkLoginWebView: UIViewRepresentable {
         @MainActor
         private func openAccountPage() async {
             guard !finished, !accountShown, let webView else { return }
+            let current = webView.url?.absoluteString ?? ""
+            guard !VkOAuthUrls.isAuthChallenge(current) else { return }
             accountShown = true
             if let url = URL(string: VkOAuthUrls.interactiveAuthorizeURL(authorizeURL)) {
                 webView.load(URLRequest(url: url))
@@ -144,6 +168,7 @@ private struct VkLoginWebView: UIViewRepresentable {
                 succeed(grant)
                 return true
             case .retry, .hold:
+                if VkOAuthUrls.isAuthChallenge(url) { return false }
                 Task { await openAccountPage() }
                 return true
             case .reject(let message):
@@ -181,6 +206,7 @@ private enum VkTokenScraper {
             var request = URLRequest(url: URL(string: endpoint)!)
             request.httpMethod = "GET"
             request.timeoutInterval = 15
+            if VkOAuthUrls.isAuthChallenge(endpoint) { throw VkCallError("Страница входа VK ещё открыта") }
             request.setValue(cookies, forHTTPHeaderField: "Cookie")
             if !userAgent.isEmpty { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
             let (data, response) = try await Self.session.data(for: request)

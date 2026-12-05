@@ -76,8 +76,7 @@ enum VkOAuthUrls {
         if raw.isEmpty { return false }
         if raw.contains("not_robot") || raw.contains("captcha") { return true }
         if raw.contains("/login") || raw.contains("act=auth") { return true }
-        let idHost = raw.contains("id.vk.ru") || raw.contains("id.vk.com")
-        return idHost && (raw.contains("auth") || raw.contains("login"))
+        return raw.contains("id.vk.ru") || raw.contains("id.vk.com")
     }
 
     static func authorizeURL() -> String {

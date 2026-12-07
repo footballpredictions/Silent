@@ -38,9 +38,9 @@ struct VkLoginSheet: View {
     /// как первый раз. Сессия VK держится не только на remixsid, поэтому
     /// снимаем всё; WebView в приложении используется только для VK.
     static func signOutVkSite() {
-        let store = WKWebsiteDataStore.default()
-        store.fetchDataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes()) { records in
-            WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records)
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        WKWebsiteDataStore.default().fetchDataRecords(ofTypes: types) { records in
+            WKWebsiteDataStore.default().removeData(ofTypes: types, for: records) {}
         }
     }
 }

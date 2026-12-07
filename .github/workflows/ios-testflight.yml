@@ -4,6 +4,9 @@ on:
   push:
     branches: [ios]
     tags: ['ios-testflight-*']
+  # A push made with a token does not start a workflow. The tag and the
+  # branch then have to be started by hand from App Store Connect's side.
+  workflow_dispatch:
 
 permissions:
   contents: read

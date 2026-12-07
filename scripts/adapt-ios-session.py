@@ -91,6 +91,9 @@ def adapt(source):
     )
 
     # Attach the allocated relay to the transport instead of closing them apart.
+    # This block is extracted verbatim by the TURN cleanup fixture into a
+    # function that only has sessCtx, turnConn and relay, so the replacement
+    # must not reach for stats, ctx or time. The transport owns the close.
     replace_once(
         "\tcloseRelay := sync.OnceFunc(func() {\n"
         "\t\tif relay.Close() == nil {\n"
@@ -111,21 +114,8 @@ def adapt(source):
         "\t\tcloseTransport()\n"
         "\t})\n"
         "\tdefer stopAllocatedTransport()\n",
-        "\tif !transport.attach(relay) {\n"
-        "\t\tstats.allocatedRelays.Add(-1)\n"
-        "\t\treturn false, sessCtx.Err()\n"
-        "\t}\n"
-        "\tdefer func() {\n"
-        "\t\tif relay.Close() == nil {\n"
-        "\t\t\t// Pion sends the zero-lifetime Refresh asynchronously. Leave its\n"
-        "\t\t\t// socket and transaction timer alive for retransmissions.\n"
-        "\t\t\ttime.Sleep(relayReleaseGrace)\n"
-        "\t\t}\n"
-        "\t\tstats.allocatedRelays.Add(-1)\n"
-        "\t}()\n"
-        "\tif err := ctx.Err(); err != nil {\n"
-        "\t\treturn false, err\n"
-        "\t}\n",
+        "\tif !transport.attach(relay) { return false, sessCtx.Err() }\n"
+        "\tdefer transport.close()\n",
         "relay ownership",
     )
 

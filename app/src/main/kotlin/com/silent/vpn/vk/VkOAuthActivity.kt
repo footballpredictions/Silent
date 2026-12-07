@@ -50,10 +50,6 @@ class VkOAuthActivity : Activity() {
         setContentView(view)
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
-        // Каждый вход начинаем с чистой сессией ВК. Иначе при повторном входе
-        // (например, под другим аккаунтом) OAuth видит уже выданный доступ
-        // и показывает предупреждение вместо перехода к токену.
-        clearVkSession()
         view.settings.javaScriptEnabled = true
         view.settings.domStorageEnabled = true
         view.settings.databaseEnabled = true
@@ -71,25 +67,38 @@ class VkOAuthActivity : Activity() {
                 isUserGesture: Boolean,
                 resultMsg: Message,
             ): Boolean {
-                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
-                transport.webView = view
+                // Контракт Android: для нового окна нужна НОВАЯ WebView. ВК открывает
+                // подтверждение аккаунта через window.open; если вернуть ту же WebView
+                // или отменить её навигацию, вход срывается и возвращается на логин.
+                val popup = WebView(this@VkOAuthActivity)
+                popup.settings.javaScriptEnabled = true
+                popup.settings.domStorageEnabled = true
+                popup.settings.userAgentString = view.settings.userAgentString
+                CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true)
+                popup.webViewClient = object : WebViewClient() {
+                    // Попап грузится сам: здесь ВК делает переход к токену.
+                    override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean =
+                        handleNavigation(v, request?.url?.toString().orEmpty())
+
+                    override fun onPageFinished(v: WebView?, url: String?) {
+                        val current = url.orEmpty()
+                        tokenFromUrl(current)?.let { (token, userId) ->
+                            v?.destroy()
+                            succeed(token, userId)
+                        }
+                    }
+                }
+                val transport = resultMsg.obj as? WebView.WebViewTransport ?: run {
+                    popup.destroy()
+                    return false
+                }
+                transport.webView = popup
                 resultMsg.sendToTarget()
                 return true
             }
-        }
-        if (DevicePlatform.isTv(this)) {
-            view.isFocusable = true
-            view.isFocusableInTouchMode = true
-            view.setOnKeyListener { _, keyCode, event ->
-                if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
-                val move = when (keyCode) {
-                    KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT -> 1
-                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT -> -1
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> 0
-                    else -> return@setOnKeyListener false
-                }
-                view.evaluateJavascript(tvMoveJs(move), null)
-                true
+
+            override fun onCloseWindow(window: WebView?) {
+                window?.destroy()
             }
         }
         view.webViewClient = object : WebViewClient() {
@@ -126,8 +135,21 @@ class VkOAuthActivity : Activity() {
             }
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                if (request?.isForMainFrame != true || finished.get()) return
-                DebugLog.w(TAG, "WebView error ${error?.errorCode} ${error?.description}")
+                if (finished.get()) return
+                // Диагностика: host и код ошибки (без параметров URL).
+                val host = request?.url?.host.orEmpty()
+                DebugLog.w(TAG, "WebView error ${error?.errorCode} ${error?.description} host=$host main=${request?.isForMainFrame}")
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                url.orEmpty().takeIf { it.isNotBlank() }?.let { u ->
+                    runCatching { Uri.parse(u) }.getOrNull()?.let { DebugLog.i(TAG, "start ${it.host}${it.path}") }
+                }
+            }
+
+            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, response: WebResourceResponse?) {
+                if (finished.get()) return
+                DebugLog.w(TAG, "http ${response?.statusCode} host=${request?.url?.host.orEmpty()}")
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -148,8 +170,18 @@ class VkOAuthActivity : Activity() {
                 // Страницу с предупреждением не показываем — возвращаемся на форму входа ВК.
                 if (VkOAuthRedirect.isBlankPage(current)) {
                     DebugLog.i(TAG, "blank page without token, back to VK site login")
+                    // Доступ отозван или сессии нет: возвращаемся на форму входа ВК.
+                    // remixsid при этом убираем, иначе монитор снова уведёт на OAuth.
                     grantRequested = false
-                    view?.loadUrl(VkOAuthUrls.SITE_LOGIN, mapOf("Accept-Language" to "ru-RU,ru;q=0.9"))
+                    runCatching {
+                        CookieManager.getInstance().setCookie(
+                            "https://login.vk.ru/", "remixsid=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/",
+                        )
+                        CookieManager.getInstance().setCookie(
+                            "https://vk.ru/", "remixsid=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/",
+                        )
+                    }
+                    view?.loadUrl(VkOAuthUrls.SITE_LOGIN)
                 }
             }
         }
@@ -159,9 +191,11 @@ class VkOAuthActivity : Activity() {
         DebugLog.i(TAG, "load VK site login")
         webView?.settings?.userAgentString = VkOAuthConfig.OAUTH_WEB_USER_AGENT
         if (remixsidPresent()) {
-            requestGrant()
+            // Сессия сайта уже есть: сразу идём за токеном по явному адресу.
+            openGrantPage()
         } else {
-            webView?.loadUrl(VkOAuthUrls.SITE_LOGIN, mapOf("Accept-Language" to "ru-RU,ru;q=0.9"))
+            runCatching { webView?.loadUrl(VkOAuthUrls.SITE_LOGIN) }
+                .onFailure { DebugLog.w(TAG, "loadUrl failed: ${it.message}") }
         }
         mainHandler.postDelayed(monitor, 500L)
     }
@@ -208,16 +242,6 @@ class VkOAuthActivity : Activity() {
     private fun blankResponse(): WebResourceResponse =
         WebResourceResponse("text/html", "utf-8", 200, "OK", mapOf("Cache-Control" to "no-store"), null)
 
-    /** Убрать сессию ВК (куки и хранилище), чтобы вход шёл с чистого листа. */
-    private fun clearVkSession() {
-        val manager = CookieManager.getInstance()
-        for (domain in COOKIE_DOMAINS) {
-            runCatching { manager.setCookie(domain, null) }
-        }
-        manager.flush()
-        runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
-    }
-
     /** Сессия сайта ВК появилась — можно идти за токеном клиента звонков. */
     private fun sessionReadyForGrant(url: String): Boolean =
         remixsidPresent() &&
@@ -225,16 +249,26 @@ class VkOAuthActivity : Activity() {
             !VkOAuthUrls.isAuthChallenge(url) &&
             !VkOAuthRedirect.isBlankPage(url)
 
+    /** Вызывается монитором, когда сессия сайта появилась уже в процессе входа. */
     private fun requestGrant() {
         if (finished.get() || grantRequested) return
         val current = webView?.url.orEmpty()
+        // Ещё на форме входа или на blank.html без токена — не время для OAuth.
         if (current.isBlank() || VkOAuthUrls.isAuthChallenge(current) || VkOAuthRedirect.isBlankPage(current)) return
+        openGrantPage()
+    }
+
+    /** Открыть OAuth клиента звонков по явному адресу, не полагаясь на текущий URL. */
+    private fun openGrantPage() {
+        if (finished.get() || grantRequested) return
         grantRequested = true
-        DebugLog.i(TAG, "session ready, open VK Calls OAuth")
-        webView?.loadUrl(
-            VkOAuthUrls.interactiveAuthorizeUrl(grantUrl),
-            mapOf("Accept-Language" to "ru-RU,ru;q=0.9"),
-        )
+        DebugLog.i(TAG, "open VK Calls OAuth")
+        runCatching {
+            webView?.loadUrl(VkOAuthUrls.interactiveAuthorizeUrl(grantUrl))
+        }.onFailure {
+            grantRequested = false
+            DebugLog.w(TAG, "grant loadUrl failed: ${it.message}")
+        }
     }
 
     private fun remixsidPresent(): Boolean {
@@ -295,6 +329,20 @@ class VkOAuthActivity : Activity() {
             "https://login.vk.com/", "https://login.vk.ru/", "https://m.vk.com/", "https://m.vk.ru/",
             "https://oauth.vk.ru/", "https://oauth.vk.com/",
         )
+
+        /**
+         * Полный выход из ВК: все куки WebView и его хранилище.
+         * Сессия ВК держится не только на remixsid, поэтому снимаем все куки.
+         * WebView в приложении используется только для ВК. Вызывается при
+         * выключении CALL IN, когда экран входа уже закрыт.
+         */
+        fun signOutVk() {
+            val manager = CookieManager.getInstance()
+            runCatching { manager.removeAllCookies(null) }
+            runCatching { manager.flush() }
+            runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
+            DebugLog.i(TAG, "VK signed out: cookies and web storage removed")
+        }
 
         const val EXTRA_AUTH_URL = "auth_url"
         const val EXTRA_ACCESS_TOKEN = "access_token"

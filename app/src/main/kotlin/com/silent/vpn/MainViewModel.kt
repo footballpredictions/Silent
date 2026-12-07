@@ -481,6 +481,10 @@ class MainViewModel @Inject constructor(
         _bootstrapExpired.value = false
         resetBootstrapDeadline()
         DebugLog.i("MainViewModel", "CALL IN: выход из VK, основной путь VK Teams")
+        // Полный выход из ВК: куки и хранилище сайта. Экран входа уже закрыт,
+        // следующий CALL IN идёт как первый раз.
+        runCatching { com.silent.vpn.vk.VkOAuthActivity.signOutVk() }
+            .onFailure { DebugLog.w("MainViewModel", "VK sign-out: ${it.message}") }
         // Временный канал основного пути поднимается заново, уже VK Teams.
         if (!repo.isLoggedIn()) {
             viewModelScope.launch { restartBootstrapClean(context) }

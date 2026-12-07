@@ -518,15 +518,13 @@ func getVKCredsViaAccountSession(ctx context.Context, link string, streamID int,
 	if err != nil {
 		return "", "", nil, newVKCallsFailure(step4, vkCallsFailureParse, fmt.Errorf("parse session_key: %w", err))
 	}
-	// anonymLogin вызван с gen_token=true и возвращает token — это anonymToken
-	// для присоединения. Без него VK считает вход анонимным и отвечает 9005.
-	joinToken, err := extractVKCallsStr(resp4, "token")
-	if err != nil {
-		return "", "", nil, newVKCallsFailure(step4, vkCallsFailureParse, fmt.Errorf("parse token: %w", err))
-	}
+	// Токен присоединения — callToken из шага 1 (messages.getCallToken): он же
+	// передан в anonymLogin как auth_token. Отдельного token в ответе
+	// anonymLogin нет — чтение этого поля обрывало рабочий путь.
+	// Без токена в присоединении VK считает вход анонимным и отвечает 9005.
 
 	step5 := "step5 vchat.joinConversationByLink"
-	resp5, err := doForm(step5, apiURL, accountJoinForm(link, joinToken, sessionKey), true)
+	resp5, err := doForm(step5, apiURL, accountJoinForm(link, callToken, sessionKey), true)
 	if err != nil {
 		return "", "", nil, err
 	}

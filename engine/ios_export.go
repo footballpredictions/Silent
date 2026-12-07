@@ -353,11 +353,12 @@ func wdtt_start(
 	if getVKAuthMode() == "" {
 		_ = setVKAuthMode(vkAuthModeTeams)
 	}
-	// Запасной режим (аккаунт VK): один звонок аккаунта выдаёт до 15 разных
-	// наборов TURN-кредов, воркеры берут следующий набор при квоте 486.
+	// Запасной режим (аккаунт VK): каждый звонок аккаунта выдаёт до 15 разных
+	// наборов TURN-кредов, воркеры берут следующий набор при квоте 486. Звонков
+	// сколько слотов, поэтому основной VPN набирает те же воркеры, что и на
+	// VK Teams, а не четверть на одном звонке.
 	if vkAccountGrantsEnabled() {
-		hashes = hashes[:1]
-		accountGrants = newAccountGrantBroker(hashes[0], fetchLiveAccountGrant)
+		accountGrants = newAccountGrantBrokers(hashes, fetchLiveAccountGrant)
 	}
 	// Путь виден в журнале одной строкой: Teams = основной, Звонок = запасной.
 	path := "VK Teams"
@@ -500,9 +501,19 @@ func startIOSRelay(parent context.Context, peer *net.UDPAddr, groups []iosWorker
 		defer localConn.Close()
 		// The worker group reads these same credentials from cache. Fetch them
 		// here so an early failure is distinguishable from GETCONF timing out.
-		if _, _, _, _, err := GetCreds(ctx, groups[0].hash, 100); err != nil {
+		// The account fallback asks the broker of the group's own call, with the
+		// account token: the anonymous path would be refused by VK.
+		var probeErr error
+		if broker := accountGrants.forSlot(groups[0].hash); broker != nil {
+			if creds, ok := broker.differentFrom(ctx, nil); !ok || creds == nil {
+				probeErr = errors.New("нет нового набора TURN")
+			}
+		} else if _, _, _, _, err := GetCreds(ctx, groups[0].hash, 100); err != nil {
+			probeErr = err
+		}
+		if probeErr != nil {
 			select {
-			case credentialFailure <- iosCredentialError(err):
+			case credentialFailure <- iosCredentialError(probeErr):
 			case <-ctx.Done():
 			}
 			return

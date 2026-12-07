@@ -20,6 +20,7 @@ type Stats struct {
 type allocateGate struct{}
 type udpEndpoint struct{ Host, Port string }
 type accountGrantBroker struct{}
+type accountGrantSet map[string]*accountGrantBroker
 type turnCapacityWait struct{ room chan struct{} }
 
 func (*turnCapacityWait) Error() string { return "TURN allocation target reached" }
@@ -32,10 +33,14 @@ func (*accountGrantBroker) differentFrom(context.Context, []string) (*Credential
 	return nil, false
 }
 
+// The shared group asks the set for the broker of its own slot. The fallback is
+// off in this scenario, so the set is empty and every group fetches by slot.
+func (s accountGrantSet) forSlot(link string) *accountGrantBroker { return s[link] }
+
 var errTurnCredentialsExpired = errors.New("expired TURN credentials")
 
 // The account fallback is off in this scenario: every group fetches by slot.
-var accountGrants *accountGrantBroker
+var accountGrants accountGrantSet
 
 const groupHandoffMs = 0
 const workerStaggerMs = 0

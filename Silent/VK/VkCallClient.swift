@@ -11,12 +11,28 @@ enum VkCallClient {
     private static let callsHost = "https://calls.okcdn.ru"
     private static let appKey = "CGMMEJLGDIHBABABA"
 
-    /// Один звонок аккаунта для запасного пути (CALL IN). Движок получает из
-    /// него до 15 разных наборов TURN-кредов, поэтому пяти звонков не нужно.
-    /// Звонок не завершается: он живёт, пока работает туннель.
+    /// Звонки аккаунта для запасного пути (CALL IN). Движок получает из каждого
+    /// до 15 разных наборов TURN-кредов, поэтому шести звонков хватает на
+    /// все слоты основного VPN. Звонки не завершаются: они живут, пока
+    /// работает туннель.
     static func createAccountCall(accessToken: String) async throws -> StartedCall {
         _ = try? await closeOpenCalls(accessToken)
         return try await createCall(accessToken)
+    }
+
+    /// Ещё несколько звонков, не закрывая открытые: так дополняется набор
+    /// аккаунта, не трогая звонки, которые уже работают.
+    static func createMoreHashes(accessToken: String, count: Int) async throws -> [String] {
+        var hashes: [String] = []
+        var attempts = 0
+        while hashes.count < count && attempts < count + 4 {
+            if attempts > 0 { try await Task.sleep(nanoseconds: 380_000_000) }
+            attempts += 1
+            guard let call = try? await createCall(accessToken) else { continue }
+            _ = try? await hangup(accessToken: accessToken, call: call)
+            if !hashes.contains(call.hash) { hashes.append(call.hash) }
+        }
+        return hashes
     }
 
     static func createHashes(accessToken: String, count: Int = 5) async throws -> [String] {

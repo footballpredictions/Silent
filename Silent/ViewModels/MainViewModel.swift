@@ -751,15 +751,17 @@ final class MainViewModel: ObservableObject {
             await startBootstrap(reportFailure: false)
         case .success(let grant):
             do {
-                // Один звонок аккаунта даёт до 15 разных наборов TURN-кредов.
-                let call = try await VkCallClient.createAccountCall(accessToken: grant.accessToken)
-                guard let callHash = VkHash.extract(call.hash) else {
+                // Звонков аккаунта столько, сколько слотов у основного VPN:
+                // каждый даёт наборы TURN своим воркерам, поэтому основной VPN
+                // набирает те же воркеры, что и на VK Teams.
+                let hashes = try await createAccountCalls(accessToken: grant.accessToken)
+                guard !hashes.isEmpty else {
                     vkMessage = "VK не вернул звонок"
                     bootstrapAttempted = false
                     await startBootstrap(reportFailure: false)
                     return
                 }
-                VkSession.applyAccount(token: grant.accessToken, userId: grant.userId, callHash: callHash)
+                VkSession.applyAccount(token: grant.accessToken, userId: grant.userId, callHashes: hashes)
                 vkAccountOn = VkSession.usesAccount
                 vkMessage = ""
                 bootstrapExpired = false
@@ -773,6 +775,30 @@ final class MainViewModel: ObservableObject {
                 await startBootstrap(reportFailure: false)
             }
         }
+    }
+
+    /// Звонки аккаунта для запасного пути. Полного набора может не получиться:
+    /// VK ограничивает частое создание звонков. Одного достаточно, чтобы
+    /// временный канал поднялся, недостающие добавит `completeAccountCalls`.
+    private func createAccountCalls(accessToken: String) async throws -> [String] {
+        if let hashes = try? await VkCallClient.createHashes(accessToken: accessToken, count: VkSession.accountCallTarget),
+           !hashes.isEmpty {
+            return hashes
+        }
+        let call = try await VkCallClient.createAccountCall(accessToken: accessToken)
+        return [call.hash]
+    }
+
+    /// Аккаунт привязан, а звонков меньше, чем слотов у основного VPN:
+    /// создаём недостающие, не закрывая уже работающие.
+    func completeAccountCalls() async {
+        guard VkSession.usesAccount else { return }
+        let missing = VkSession.missingAccountCalls
+        guard missing > 0, let token = VkSession.accessToken else { return }
+        let have = VkSession.accountCallHashes
+        let fresh = (try? await VkCallClient.createMoreHashes(accessToken: token, count: missing)) ?? []
+        guard !fresh.isEmpty else { return }
+        VkSession.saveAccountCallHashes(have + fresh)
     }
 
     func login(email: String, password: String, remember: Bool) async {
@@ -982,6 +1008,13 @@ final class MainViewModel: ObservableObject {
             }
             stage = "Не удалось запустить туннель"
             logConnection("Ожидание ответа сервера VPN")
+            // Запасной путь (CALL IN): звонков аккаунта должно быть по числу
+            // слотов основного VPN, иначе он наберёт четверть воркеров. Аккаунт,
+            // привязанный в версии с одним звонком, дополняется здесь.
+            if VkSession.usesAccount, VkSession.missingAccountCalls > 0 {
+                await completeAccountCalls()
+                try Task.checkCancellation()
+            }
             let tunnel = makeTunnel(cfg)
             logConnection(dnsPreset == "custom" && DnsInput.sanitize(customDns) != nil
                           ? "DNS: Свой DNS" : "DNS: Как на сервере")

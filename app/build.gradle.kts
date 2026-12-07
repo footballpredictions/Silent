@@ -21,9 +21,6 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-/** Debug: фиксированный VK-хеш для bootstrap VPN на экране входа. Release — только через -PbootstrapVkHash. */
-private val debugBootstrapVkHash = "T5oeMQkn6iF1XfUfhxGQ0h6j4lHEoJ5wTGEyi1Q_2cc"
-
 fun sha256FileHex(f: File): String {
     if (!f.isFile) return ""
     val md = MessageDigest.getInstance("SHA-256")
@@ -128,12 +125,6 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfigs.findByName("release")?.let { signingConfig = it }
-            val releaseHash = (project.findProperty("bootstrapVkHash") as String?)?.trim()?.takeIf { it.isNotEmpty() }
-            buildConfigField(
-                "String",
-                "BOOTSTRAP_VK_HASH",
-                "\"${releaseHash ?: debugBootstrapVkHash}\"",
-            )
             // Integrity pins (AppIntegrity) — хеши из jniLibs + отпечаток release-сертификата
             buildConfigField("String", "RELEASE_CERT_SHA256", "\"$releaseCertSha\"")
             buildConfigField("String", "LIBCLIENT_SHA256_ARM64", "\"$libclientShaArm64\"")
@@ -149,7 +140,6 @@ android {
             if (transportLab) versionNameSuffix = "-udp-20261102"
             resValue("string", "app_name", when { transportLab -> "Silent VPN (UDP-тест)"; whitelistCatalogTest -> "Silent VPN (каталог-тест)"; else -> "Silent VPN (debug)" })
             buildConfigField("boolean", "WHITELIST_CATALOG_TEST", whitelistCatalogTest.toString())
-            buildConfigField("String", "BOOTSTRAP_VK_HASH", "\"$debugBootstrapVkHash\"")
             // Debug: пустые pins → AppIntegrity пропускает проверки
             buildConfigField("String", "RELEASE_CERT_SHA256", "\"\"")
             buildConfigField("String", "LIBCLIENT_SHA256_ARM64", "\"\"")
@@ -284,16 +274,9 @@ gradle.taskGraph.whenReady {
         task.project == project && releaseTasks.any { task.name.equals(it, ignoreCase = true) }
     }
     if (buildingRelease) {
-        val releaseHash = (project.findProperty("bootstrapVkHash") as String?)?.trim()?.takeIf { it.isNotEmpty() }
-        if (releaseHash == null) {
-            throw GradleException(
-                """
-                Release-сборка Android: нужен актуальный VK bootstrap-хеш.
-                  ./gradlew assembleRelease -PbootstrapVkHash=XXXX
-                Ссылка vk.com/call/join/… — спросите у владельца проекта перед каждым релизом.
-                """.trimIndent(),
-            )
-        }
+        // The bootstrap VK call hash is no longer needed: the temporary VPN
+        // uses the VK Teams call slot (Repository.getBootstrapHash), and
+        // BOOTSTRAP_VK_HASH is not read anywhere.
         val missingLibclientAbis = releaseAbis.filter { abi ->
             !file("src/main/jniLibs/$abi/libclient.so").isFile
         }

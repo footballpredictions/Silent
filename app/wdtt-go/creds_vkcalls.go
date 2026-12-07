@@ -518,15 +518,15 @@ func getVKCredsViaAccountSession(ctx context.Context, link string, streamID int,
 	if err != nil {
 		return "", "", nil, newVKCallsFailure(step4, vkCallsFailureParse, fmt.Errorf("parse session_key: %w", err))
 	}
+	// anonymLogin вызван с gen_token=true и возвращает token — это anonymToken
+	// для присоединения. Без него VK считает вход анонимным и отвечает 9005.
+	joinToken, err := extractVKCallsStr(resp4, "token")
+	if err != nil {
+		return "", "", nil, newVKCallsFailure(step4, vkCallsFailureParse, fmt.Errorf("parse token: %w", err))
+	}
 
 	step5 := "step5 vchat.joinConversationByLink"
-	resp5, err := doForm(step5, apiURL,
-		"joinLink="+neturl.QueryEscape(link)+
-			"&isVideo=false&protocolVersion=5"+
-			"&method=vchat.joinConversationByLink&format=JSON&application_key=CGMMEJLGDIHBABABA"+
-			"&session_key="+neturl.QueryEscape(sessionKey),
-		true,
-	)
+	resp5, err := doForm(step5, apiURL, accountJoinForm(link, joinToken, sessionKey), true)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -677,4 +677,16 @@ func truncateVKCallsResp(resp map[string]interface{}) string {
 		return fmt.Sprintf("(unmarshallable: %v)", err)
 	}
 	return truncateVKCallsLog(string(b), 300)
+}
+
+// accountJoinForm — тело запроса присоединения к звонку аккаунта. Кроме
+// session_key нужен anonymToken из того же ответа anonymLogin: без него VK
+// считает вход анонимным и отклоняет его (код 9005). Вынесено отдельно, чтобы
+// форма была закреплена тестом.
+func accountJoinForm(link, joinToken, sessionKey string) string {
+	return "joinLink=" + neturl.QueryEscape(link) +
+		"&isVideo=false&protocolVersion=5" +
+		"&anonymToken=" + neturl.QueryEscape(joinToken) +
+		"&method=vchat.joinConversationByLink&format=JSON&application_key=CGMMEJLGDIHBABABA" +
+		"&session_key=" + neturl.QueryEscape(sessionKey)
 }

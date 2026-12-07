@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"sync"
 )
 
 // scriptedTeamsPost отвечает по URL (для fb.do — по method из формы) и
@@ -214,6 +216,11 @@ func resetTeamsStateForTest(t *testing.T) {
 	teamsLockedUntil = time.Time{}
 	teamsRecent = nil
 	teamsMu.Unlock()
+	// Билет регистрации не должен остаться занятым от предыдущего теста.
+	select {
+	case <-teamsRegister:
+	default:
+	}
 	setVKAuthMode(vkAuthModeTeams)
 }
 
@@ -299,5 +306,91 @@ func TestTeamsOldSchemaCacheIsDiscarded(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "teams_creds.json")); err != nil {
 		t.Fatalf("new cache not written: %v", err)
+	}
+}
+
+// Группы стартуют одновременно (iOS) и несколько слотов регистрируются
+// параллельно. Регистрации должны идти по одной: каждая группа получает свой
+// набор, ни одна не регистрирует гостя дважды, и никто не ждёт в очереди дольше
+// интервала между регистрациями.
+func TestTeamsParallelSlotsRegisterOnceEachAndDoNotQueueBehindTheNetwork(t *testing.T) {
+	dir := t.TempDir()
+	prevDir, prevPost, prevDelay := vkTeamsStoreDir, teamsNewPost, teamsRetryDelay
+	defer func() { vkTeamsStoreDir, teamsNewPost, teamsRetryDelay = prevDir, prevPost, prevDelay }()
+	resetTeamsStateForTest(t)
+	setTeamsStoreDir(dir)
+	teamsRetryDelay = time.Millisecond
+
+	// Перекрытие измеряется на реальной сети: первый запрос каждой
+	// регистрации — создание гостя. Клиент создаётся до билета, поэтому по
+	// его созданию судить о параллельности нельзя.
+	const mintTime = 150 * time.Millisecond
+	var mu sync.Mutex
+	inside, maxInside := 0, 0
+	calls := 0
+	now := time.Now()
+	teamsNewPost = func() (teamsPost, error) {
+		s := &scriptedTeamsPost{responses: teamsChainResponses(now.Add(8 * time.Hour).Unix()), now: now}
+		return s.post, nil
+	}
+	prevGuestPost := teamsGuestHook
+	teamsGuestHook = func() {
+		mu.Lock()
+		calls++
+		inside++
+		if inside > maxInside {
+			maxInside = inside
+		}
+		mu.Unlock()
+		time.Sleep(mintTime)
+		mu.Lock()
+		inside--
+		mu.Unlock()
+	}
+	defer func() { teamsGuestHook = prevGuestPost }()
+
+	slots := []string{"vkteams", "vkteams-2", "vkteams-3", "vkteams-4", "vkteams-5", "vkteams-6"}
+	results := make([]error, len(slots))
+	var wg sync.WaitGroup
+	began := time.Now()
+	for i, slot := range slots {
+		wg.Add(1)
+		go func(i int, slot string) {
+			defer wg.Done()
+			creds, err := fetchTeamsCredentials(context.Background(), slot, i+1)
+			if err == nil && (creds.Username == "" || len(creds.ServerAddrs) == 0) {
+				err = errors.New("empty credentials")
+			}
+			results[i] = err
+		}(i, slot)
+	}
+	wg.Wait()
+	elapsed := time.Since(began)
+
+	for i, err := range results {
+		if err != nil {
+			t.Fatalf("slot %s: %v", slots[i], err)
+		}
+	}
+	mu.Lock()
+	gotCalls, gotMax := calls, maxInside
+	mu.Unlock()
+	if gotCalls != len(slots) {
+		t.Fatalf("registered %d guests for %d slots: a slot registered twice or skipped the cache", gotCalls, len(slots))
+	}
+	if gotMax != 1 {
+		t.Fatalf("%d registrations ran at the same time; they must go one at a time", gotMax)
+	}
+	// Билет держится всю попытку: слот сначала ждёт конца предыдущей
+	// регистрации, затем дочитывает интервал до vkTeamsMinInterval от её начала.
+	// Шесть попыток занимают шесть интервалов. Пока мьютекс держался на время
+	// сети, группа, простоявшая в очереди дольше бюджета кредов, сдавалась и
+	// возвращалась через 5–10 секунд.
+	if mintTime >= vkTeamsMinInterval {
+		t.Fatalf("test mint %v must be shorter than the interval %v", mintTime, vkTeamsMinInterval)
+	}
+	sequential := time.Duration(len(slots)) * vkTeamsMinInterval
+	if elapsed > sequential+600*time.Millisecond {
+		t.Fatalf("parallel fetch took %v, want about %v: groups queued behind the network", elapsed, sequential)
 	}
 }

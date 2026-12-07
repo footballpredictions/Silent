@@ -45,6 +45,9 @@ func mintTeamsCredentials(ctx context.Context, post teamsPost, now func() time.T
 	}
 
 	// 1. Гость
+	if teamsGuestHook != nil {
+		teamsGuestHook()
+	}
 	resp, err := postJSON("guest", "/rapi/auth/guest", map[string]interface{}{
 		"reqId":  fmt.Sprintf("78200-%d", now().Unix()),
 		"params": map[string]interface{}{"name": generateName(), "scopes": []string{"calls/probe"}},
@@ -245,3 +248,7 @@ func turnURLsToAddresses(urls []string) []string {
 	}
 	return addresses
 }
+
+// teamsGuestHook вызывается перед первым запросом регистрации гостя. Нужно
+// только тестам, чтобы измерить перекрытие настоящих регистраций.
+var teamsGuestHook func()

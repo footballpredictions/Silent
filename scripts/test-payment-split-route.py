@@ -33,7 +33,8 @@ struct PaymentPreview { let plan: String }
 struct PaymentMainSnapshot: Codable { let account: String; let config: TunnelConfig }
 struct Profile { let id = "fixture" }
 enum KeychainHelper { static func set(_ value: String, key: String) {} }
-enum VkSession { static var accessToken: String? = nil }
+enum VkSession { static let teamsBootstrapSlot="vkteams"; static let teamsMainSlots=["vkteams-2","vkteams-3"]; static var accessToken:String?=nil; static var accountCallHash=""; static var isAccountReady:Bool{accessToken?.isEmpty==false && !accountCallHash.isEmpty}; static var usesAccount:Bool{isAccountReady}; static var engineAuthMode:String{usesAccount ? "vk-account" : "teams"}; static var bootstrapHash:String{usesAccount ? accountCallHash : teamsBootstrapSlot}; static var mainHashes:[String]{usesAccount ? [accountCallHash] : teamsMainSlots}; static var usesDeviceHashes=true; static func applyAccount(token:String,userId:Int64,callHash:String){accessToken=token;accountCallHash=callHash}; static func clear(){accessToken=nil;accountCallHash=""} }
+enum VkLoginSheet { static func signOutVkSite(){} }
 enum PublicApiFailover {
     static let tunnelAPI = "http://10.66.66.1:8000"
     static let paymentPublicBases = ["https://public.fixture.invalid"]

@@ -10,12 +10,46 @@ import (
 	"time"
 )
 
-type Dispatcher struct{}
-type Stats struct{}
+type Dispatcher struct{ adaptive atomic.Value }
+type Stats struct {
+	// No spare candidates in this scenario: a nil channel keeps every worker primary.
+	turnSparesReady      chan struct{}
+	groupsWithAlternates atomic.Int32
+	readyGroups          atomic.Int32
+}
 type allocateGate struct{}
+type udpEndpoint struct{ Host, Port string }
+type accountGrantBroker struct{}
+type turnCapacityWait struct{ room chan struct{} }
+
+func (*turnCapacityWait) Error() string { return "TURN allocation target reached" }
+
+func sameTURNURLSet(a, b []string) bool           { return len(a) == len(b) }
+func nextHashCredentials(int, int, []string, func(int) (*Credentials, error)) (*Credentials, int, bool) {
+	return nil, 0, false
+}
+func (*accountGrantBroker) differentFrom(context.Context, []string) (*Credentials, bool) {
+	return nil, false
+}
+
+var errTurnCredentialsExpired = errors.New("expired TURN credentials")
+
+// The account fallback is off in this scenario: every group fetches by slot.
+var accountGrants *accountGrantBroker
 
 const groupHandoffMs = 0
 const workerStaggerMs = 0
+const workersPerGroup = 9
+const streamsPerCache = 10
+const maxSpareTurnWorkersPerGroup = 0
+
+// The shared group now asks for spare candidates and per-server endpoint lists.
+// Neither changes the expiry scenario: the fixture keeps every worker primary
+// and grants a single TURN address.
+func spareTURNWorkersForGroup(int, int, int, int) int               { return 0 }
+func turnUDPEndpoints(urls []string, _, _ string) ([]udpEndpoint, error) { return []udpEndpoint{{"127.0.0.1", "3478"}}, nil }
+func sleepCtx(ctx context.Context, wait time.Duration) error        { return ctx.Err() }
+func getVKAuthMode() string                                         { return "teams" }
 
 func newAllocateGate() allocateGate                                   { return allocateGate{} }
 func (allocateGate) Wait(ctx context.Context) error                   { return ctx.Err() }
@@ -58,22 +92,24 @@ func (c *fixtureCache) invalidate(int) {
 	c.mutex.Unlock()
 }
 
-func GetCreds(_ context.Context, link string, _ int) (string, string, []string, error) {
+// GetCreds hands the expiry over with the credentials, as the shared client does.
+func GetCreds(_ context.Context, link string, _ int) (string, string, []string, time.Time, error) {
 	sequence := fetches.Add(1)
 	if sequence > 1 && failOnRefresh {
 		if sequence == 2 {
 			close(refreshFailed)
 		}
-		return "", "", nil, errors.New("temporary upstream timeout")
+		return "", "", nil, time.Time{}, errors.New("temporary upstream timeout")
 	}
 	addresses := []string{"turn:127.0.0.1:3478"}
+	expires := time.Now().Add(time.Hour)
 	cached.mutex.Lock()
-	cached.creds = fixtureCredentials{Link: link, ExpiresAt: time.Now().Add(time.Hour), ServerAddrs: addresses}
+	cached.creds = fixtureCredentials{Link: link, ExpiresAt: expires, ServerAddrs: addresses}
 	cached.mutex.Unlock()
 	if sequence == 1 {
-		return "initial", "fixture", addresses, nil
+		return "initial", "fixture", addresses, expires, nil
 	}
-	return "fresh", "fixture", addresses, nil
+	return "fresh", "fixture", addresses, expires, nil
 }
 
 func RunSession(ctx context.Context, _ *TurnParams, _ *net.UDPAddr, _ *Dispatcher, _ string,

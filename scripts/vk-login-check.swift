@@ -15,7 +15,11 @@ enum VkLoginCheck {
         let permanent = "https://oauth.vk.ru/blank.html#access_token=abc&expires_in=0&user_id=7"
         guard case .accept(let grant) = VkGrant.read(permanent) else { preconditionFailure("permanent token") }
         precondition(grant.accessToken == "abc" && grant.userId == 7)
-        precondition(VkGrant.read("https://oauth.vk.ru/blank.html#access_token=abc&expires_in=3600&user_id=7") == .retry)
+        // A token with an expiry still works for calls: it is a success, not a retry.
+        guard case .accept(let timed) = VkGrant.read("https://oauth.vk.ru/blank.html#access_token=abc&expires_in=3600&user_id=7") else {
+            preconditionFailure("timed token")
+        }
+        precondition(timed.accessToken == "abc" && timed.userId == 7)
         precondition(VkGrant.read("https://oauth.vk.ru/blank.html#silent_token=temp") == .hold)
         precondition(VkGrant.read("https://oauth.vk.ru/blank.html") == .ignore)
         if case .reject = VkGrant.read("https://oauth.vk.ru/blank.html#error=access_denied&error_description=no") {} else {

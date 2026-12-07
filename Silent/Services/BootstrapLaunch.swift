@@ -20,6 +20,11 @@ enum BootstrapLaunch {
         } else {
             candidate = raw
         }
+        // Слот звонка VK Teams (vkteams, vkteams-2…) короче настоящего хеша:
+        // ссылка на звонок не нужна, движок сам регистрирует гостя и создаёт звонок.
+        if candidate == VkSession.teamsBootstrapSlot || VkSession.teamsMainSlots.contains(candidate) {
+            return candidate
+        }
         guard (16...128).contains(candidate.utf8.count), candidate.utf8.allSatisfy({
             (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
         }) else { return nil }

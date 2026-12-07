@@ -1,73 +1,90 @@
-"""Use wall time and refresh the group's TURN credentials before reallocating on iOS."""
+"""Keep a worker from allocating with credentials that expired during sleep.
+
+iOS suspends the whole process. A worker that was about to allocate when the
+device slept wakes with a credential snapshot that is no longer valid. The
+shared client refreshes only after the session reports the expiry, which
+costs a failed allocation round on every wake. Before a worker opens an
+allocation it now asks the group whether the current credentials are still
+valid, and refreshes them first if they are not. Established channels are not
+affected.
+
+Freshness is read from the shared credential cache, not from the group's own
+copy: another group may have refreshed the cache while this one still holds
+the expired set. The cache comparison is rounded to wall time, because a
+time.Time read keeps its monotonic component, which stops advancing while
+the device sleeps.
+"""
 from pathlib import Path
 import sys
 
+RAW_EXPIRY = "cache.creds.ExpiresAt)"
+WALL_EXPIRY = "cache.creds.ExpiresAt.Round(0))"
+EXPIRY_READS = 3  # cache hit, the double-check under the lock, and the log line
 
-def replace(source, before, after, count=1):
-    if source.count(before) != count:
-        raise ValueError("Shared TURN credentials changed: " + before.splitlines()[0])
-    return source.replace(before, after)
+WORKER_ALLOCATE = "\t\t\t\tgetConf := false\n"
 
+REFRESH_IF_EXPIRED = (
+    "\t\t\t\t// Established channels do not need new credentials. A worker\n"
+    "\t\t\t\t// opening an allocation after a long suspension does.\n"
+    "\t\t\t\tif !refreshCreds(\"истечения параметров TURN\", true) {\n"
+    "\t\t\t\t\tselect {\n"
+    "\t\t\t\t\tcase <-time.After(sessionRetryDelay(nil)):\n"
+    "\t\t\t\t\t\tcontinue\n"
+    "\t\t\t\t\tcase <-ctx.Done():\n"
+    "\t\t\t\t\t\treturn\n"
+    "\t\t\t\t\t}\n"
+    "\t\t\t\t}\n\n"
+)
 
-def adapt_group(source):
-    source = replace(source, "refreshCreds := func(reason string) bool {",
-                     "refreshCreds := func(reason string, expiredOnly bool) bool {")
-    source = replace(source, "\t\tnow := time.Now().Unix()\n", '''\t\tif ctx.Err() != nil {
-\t\t\treturn false
-\t\t}
-\t\tcache := getStreamCache(credStreamID)
-\t\tif expiredOnly {
-\t\t\tcache.mutex.RLock()
-\t\t\tfresh := cache.creds.Link == hash && len(cache.creds.ServerAddrs) > 0 && time.Now().Before(cache.creds.ExpiresAt.Round(0))
-\t\t\tcache.mutex.RUnlock()
-\t\t\tif fresh {
-\t\t\t\treturn true
-\t\t\t}
-\t\t}
-\t\tnow := time.Now().Unix()
-''')
-    source = replace(source, "last > 0 && now-last < 15", "last > 0 && now >= last && now-last < 15")
-    backoff = '\t\t\tlog.Printf("[TURN] Креды уже обновлялись %d сек назад, ждём следующий retry (%s)", now-last, reason)\n'
-    source = replace(source, backoff, "\t\t\tif !expiredOnly {\n\t" + backoff + "\t\t\t}\n")
-    source = replace(source, '''\t\t\treturn true
-\t\t}
+SHARED_FRESH = (
+    "\t\tif expiredOnly {\n"
+    "\t\t\tcredsMu.RLock()\n"
+    "\t\t\tfresh := !creds.expired(time.Now())\n"
+    "\t\t\tcredsMu.RUnlock()\n"
+    "\t\t\tif fresh {\n"
+    "\t\t\t\treturn true\n"
+    "\t\t\t}\n"
+    "\t\t}\n"
+)
 
-\t\tgetStreamCache(credStreamID).invalidate(credStreamID)
-''', '''\t\t\treturn !expiredOnly
-\t\t}
-
-\t\t// A failed fetch also cools down the entire group.
-\t\tdefer func() { lastCredRefresh.Store(time.Now().Unix()) }()
-\t\tcache.invalidate(credStreamID)
-''')
-    source = replace(source, "\t\tlastCredRefresh.Store(time.Now().Unix())\n", "")
-    source = replace(source,
-                     'log.Printf("[TURN] Креды обновлены после %s, TURN urls=%d", reason, len(urls))',
-                     'log.Printf("[ГРУППА #%d] Параметры TURN обновлены перед новым выделением канала", groupID)')
-    source = replace(source, '\t\t\t\tgetConf := false\n', '''\t\t\t\t// Established channels do not need new credentials. A worker
-\t\t\t\t// opening an allocation after a long suspension does.
-\t\t\t\tif !refreshCreds("истечения параметров TURN", true) {
-\t\t\t\t\tselect {
-\t\t\t\t\tcase <-time.After(sessionRetryDelay(nil)):
-\t\t\t\t\t\tcontinue
-\t\t\t\t\tcase <-ctx.Done():
-\t\t\t\t\t\treturn
-\t\t\t\t\t}
-\t\t\t\t}
-
-\t\t\t\tgetConf := false
-''')
-    for reason in ("TURN Allocate attribute-not-found", "TURN allocation error"):
-        source = replace(source, f'refreshCreds("{reason}")', f'refreshCreds("{reason}", false)')
-    return source
+CACHE_FRESH = (
+    "\t\tif expiredOnly {\n"
+    "\t\t\tcredsMu.RLock()\n"
+    "\t\t\tcache := getStreamCache(creds.CacheStreamID)\n"
+    "\t\t\tactive := cache.creds.Link == creds.Slot && len(cache.creds.ServerAddrs) > 0\n"
+    "\t\t\tcredsMu.RUnlock()\n"
+    "\t\t\tcache.mutex.RLock()\n"
+    "\t\t\tfresh := active && time.Now().Before(cache.creds.ExpiresAt.Round(0))\n"
+    "\t\t\tcache.mutex.RUnlock()\n"
+    "\t\t\tif fresh {\n"
+    "\t\t\t\treturn true\n"
+    "\t\t\t}\n"
+    "\t\t}\n"
+)
 
 
 def adapt_cache(source):
-    # time.Time's monotonic component can stop advancing during system sleep.
-    return replace(source, "cache.creds.ExpiresAt)", "cache.creds.ExpiresAt.Round(0))", count=3)
+    if WALL_EXPIRY in source and RAW_EXPIRY not in source.replace(WALL_EXPIRY, ""):
+        return source
+    if source.count(RAW_EXPIRY) != EXPIRY_READS:
+        raise ValueError("Shared TURN credential cache changed; review the iOS relay credentials adapter")
+    return source.replace(RAW_EXPIRY, WALL_EXPIRY)
+
+
+def adapt_group(source):
+    if CACHE_FRESH in source and REFRESH_IF_EXPIRED in source:
+        return source
+    if source.count(SHARED_FRESH) != 1:
+        raise ValueError("Shared credential freshness check changed; review the iOS relay credentials adapter")
+    source = source.replace(SHARED_FRESH, CACHE_FRESH, 1)
+    if source.count(WORKER_ALLOCATE) != 1:
+        raise ValueError("Shared worker allocate changed; review the iOS relay credentials adapter")
+    return source.replace(WORKER_ALLOCATE, REFRESH_IF_EXPIRED + WORKER_ALLOCATE, 1)
 
 
 if __name__ == "__main__":
-    shared, target = map(Path, sys.argv[1:])
-    for name, adapt in (("group.go", adapt_group), ("creds.go", adapt_cache)):
-        (target / name).write_text(adapt((shared / name).read_text(encoding="utf-8")), encoding="utf-8")
+    _, _, target = sys.argv
+    group = Path(target) / "group.go"
+    group.write_bytes(adapt_group(group.read_text(encoding="utf-8")).encode("utf-8"))
+    cache = Path(target) / "creds.go"
+    cache.write_bytes(adapt_cache(cache.read_text(encoding="utf-8")).encode("utf-8"))

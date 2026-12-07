@@ -287,6 +287,28 @@ func wdtt_set_vk_user_token(token *C.char) {
 	setVKUserAccessToken(C.GoString(token))
 }
 
+// wdtt_set_vk_auth_mode выбирает источник TURN-кредов: "teams" (гость VK
+// Teams, основной путь) или "vk-account" (аккаунт VK, запасной). Пусто = teams.
+//
+//export wdtt_set_vk_auth_mode
+func wdtt_set_vk_auth_mode(mode *C.char) {
+	requested := strings.ToLower(strings.TrimSpace(C.GoString(mode)))
+	switch requested {
+	case vkAuthModeAccount:
+		setVKAuthMode(vkAuthModeAccount)
+	default:
+		setVKAuthMode(vkAuthModeTeams)
+	}
+}
+
+// wdtt_set_teams_cache задаёт каталог для кэша VK Teams-кредов (файл
+// teams_creds.json, 0600). Пусто = кэш выключен.
+//
+//export wdtt_set_teams_cache
+func wdtt_set_teams_cache(dir *C.char) {
+	setTeamsStoreDir(C.GoString(dir))
+}
+
 //export wdtt_start
 func wdtt_start(
 	serverIP *C.char,
@@ -345,11 +367,22 @@ func wdtt_start(
 	setAndroidSysDNSServers("")
 	SetActiveFingerprint("ios")
 	_ = setCaptchaMode("auto")
-	_ = setVKAuthMode("vkcalls")
+	// Режим кредов задаёт приложение перед запуском (wdtt_set_vk_auth_mode):
+	// teams — основной путь, vk-account — запасной через аккаунт VK.
+	if getVKAuthMode() == "" {
+		_ = setVKAuthMode(vkAuthModeTeams)
+	}
 	if token := getVKUserAccessToken(); token != "" {
 		writeIOSJournal(fmt.Sprintf("[VK] Токен аккаунта передан в туннель, символов=%d", len(token)), 0)
 	} else {
 		writeIOSJournal("[VK] Токен аккаунта в туннель не передан", 2)
+	}
+	// Запасной режим (аккаунт VK): один звонок аккаунта выдаёт до 15 разных
+	// наборов TURN-кредов, воркеры берут следующий набор при квоте 486.
+	if vkAccountGrantsEnabled() {
+		hashes = hashes[:1]
+		accountGrants = newAccountGrantBroker(hashes[0], fetchLiveAccountGrant)
+		writeIOSJournal(fmt.Sprintf("[КЛИЕНТ] Режим аккаунта VK: до %d наборов TURN из одного звонка", maxAccountGrants), 0)
 	}
 
 	wrapKey, err := deriveWrapKey(pass)
@@ -462,7 +495,7 @@ func startIOSRelay(parent context.Context, peer *net.UDPAddr, groups []iosWorker
 		defer localConn.Close()
 		// The worker group reads these same credentials from cache. Fetch them
 		// here so an early failure is distinguishable from GETCONF timing out.
-		if _, _, _, err := GetCreds(ctx, groups[0].hash, 100); err != nil {
+		if _, _, _, _, err := GetCreds(ctx, groups[0].hash, 100); err != nil {
 			select {
 			case credentialFailure <- iosCredentialError(err):
 			case <-ctx.Done():
@@ -470,6 +503,19 @@ func startIOSRelay(parent context.Context, peer *net.UDPAddr, groups []iosWorker
 			return
 		}
 		stats := NewStats()
+		// Общий лимит одновременных Allocate/живых выделений: группа с квотой
+		// TURN не держит слот, её добирают воркеры на других серверах.
+		if getVKAuthMode() == vkAuthModeTeams || vkAccountGrantsEnabled() {
+			total := 0
+			for _, group := range groups {
+				total += group.size
+			}
+			stats.turnLimit = newTurnCapacity(total)
+		}
+		if getVKAuthMode() == vkAuthModeTeams {
+			// Креды, на которых ни один воркер не поднялся, не переиспользуем.
+			defer dropPendingTeamsStored()
+		}
 		disp := NewDispatcher(ctx, localConn, stats)
 		defer disp.Shutdown()
 		last := groups[len(groups)-1]

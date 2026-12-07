@@ -44,10 +44,10 @@ enum VkGrant {
                 ?? "Ошибка входа VK"
             return .reject(message)
         }
+        // silent_token — промежуточный шаг: за ним идёт подтверждение доступа.
         if token.isEmpty && payload.contains("silent_token") { return .hold }
         if token.isEmpty { return .ignore }
-        let expires = Int64(params["expires_in"] ?? "") ?? 0
-        if expires != 0 { return .retry }
+        // Токен со сроком тоже подходит для звонков: вход завершаем сразу.
         return .accept(Accepted(accessToken: token, userId: Int64(params["user_id"] ?? "") ?? 0))
     }
 }
@@ -78,6 +78,14 @@ enum VkOAuthUrls {
         if raw.contains("/login") || raw.contains("act=auth") { return true }
         let idHost = raw.contains("id.vk.ru") || raw.contains("id.vk.com")
         return idHost && (raw.contains("auth") || raw.contains("login"))
+    }
+
+    /// Страница VK, на которую приходит redirect с токеном (или с предупреждением).
+    static func isBlankPage(_ url: String) -> Bool {
+        guard let parts = URLComponents(string: url.trimmingCharacters(in: .whitespacesAndNewlines)),
+              parts.scheme?.lowercased() == "https", parts.path == "/blank.html",
+              let host = parts.host?.lowercased() else { return false }
+        return host == "vk.ru" || host.hasSuffix(".vk.ru") || host == "vk.com" || host.hasSuffix(".vk.com")
     }
 
     static func authorizeURL() -> String {

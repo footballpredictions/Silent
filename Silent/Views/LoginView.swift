@@ -17,6 +17,7 @@ struct LoginView: View {
         let p = vm.palette
         VStack(spacing: 0) {
             HStack {
+                callInButton(p: p)
                 Spacer()
                 ThemeModeButton(dark: vm.darkMode, ink: p.fg, action: vm.toggleAppearance)
                 ConnectionLogButton(palette: p)
@@ -103,13 +104,7 @@ struct LoginView: View {
                 .font(AppFont.text(13, weight: .medium))
                 .foregroundColor(p.link)
         } else {
-            if vm.registrationEmail == nil && !vm.bootstrapExpired {
-                HStack {
-                    Spacer(minLength: 0)
-                    vkEntryButton(p: p)
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity)
+            if vm.registrationEmail == nil {
                 if !vm.vkMessage.isEmpty {
                     Text(vm.vkMessage)
                         .font(AppFont.text(12))
@@ -343,22 +338,24 @@ struct LoginView: View {
         .foregroundColor(p.fg)
     }
 
-    private func vkEntryButton(p: Palette) -> some View {
+    /// CALL IN — запасной вход через аккаунт VK, слева в шапке, как «Лог» справа.
+    /// Зелёный, когда аккаунт привязан; повторное нажатие выходит из ВК.
+    private func callInButton(p: Palette) -> some View {
         Button {
-            Task { await vm.beginVkLogin() }
+            Task { await vm.toggleCallIn() }
         } label: {
-            HStack(spacing: 8) {
-                if vm.vkBusy { ProgressView().tint(p.bg) }
-                if !vm.vkBusy { Text("Войти в ВК") }
+            HStack(spacing: 6) {
+                if vm.vkBusy { ProgressView().tint(p.fg.opacity(0.68)) }
+                Text("CALL IN")
             }
-            .font(AppFont.text(14, weight: .semibold))
-            .foregroundColor(p.bg)
-            .padding(.horizontal, 22)
-            .frame(minWidth: 144, minHeight: 40)
-            .background(p.fg, in: RoundedRectangle(cornerRadius: 12))
+            .font(.footnote.weight(.medium))
+            .foregroundColor(vm.vkAccountOn ? p.success : p.fg.opacity(0.68))
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(vm.vkBusy || vm.authLoading || vm.bootstrapExpired)
+        .disabled(vm.vkBusy || vm.authLoading)
+        .accessibilityHint("Запасной вход через аккаунт VK")
     }
 
     private func primaryButton(_ title: String, p: Palette, busy: Bool? = nil, action: @escaping () -> Void) -> some View {

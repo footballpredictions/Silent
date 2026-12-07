@@ -30,6 +30,8 @@ final class MainViewModel: ObservableObject {
     @Published var showVkLogin = false
     @Published private(set) var vkBusy = false
     @Published var vkMessage = ""
+    /// Аккаунт VK привязан (запасной путь включён). Управляет цветом CALL IN.
+    @Published private(set) var vkAccountOn = VkSession.usesAccount
     @Published var authError: String?
     @Published var bootstrapDeadline: Date?
     @Published var bootstrapStarting = false
@@ -108,11 +110,8 @@ final class MainViewModel: ObservableObject {
     private var serverConfigCache: ServerConfigCache?
     private let serverConfigCacheKey = "ios-server-configs-v1"
 
-    private var bootstrapHash: String {
-        if VkSession.accessToken?.isEmpty == false { return VkSession.bootstrapHash }
-        if !VkSession.bootstrapHash.isEmpty { return VkSession.bootstrapHash }
-        return BootstrapLaunch.callHash(Bundle.main.object(forInfoDictionaryKey: "SilentBootstrapVKHash") as? String ?? "") ?? ""
-    }
+    /// Слот для временного VPN: звонок аккаунта (запасной) или слот VK Teams.
+    private var bootstrapHash: String { VkSession.bootstrapHash }
     private let bootstrapPassword: String = {
         guard let encoded = Bundle.main.object(forInfoDictionaryKey: "SilentBootstrapTransport") as? String,
               let bytes = Data(base64Encoded: encoded), let password = String(data: bytes, encoding: .utf8) else { return "" }
@@ -386,6 +385,7 @@ final class MainViewModel: ObservableObject {
                                                                  password: bootstrapPassword, cell: cell,
                                                                  registrationRouting: registrationRouting) else { break }
                 local.vkAccessToken = VkSession.accessToken
+                local.vkAuthMode = VkSession.engineAuthMode
                 startedLocal = true
                 logConnection("Временный VPN: канал через Соту \(cell + 1)")
                 stage = "Не удалось запустить временный VPN"
@@ -407,9 +407,14 @@ final class MainViewModel: ObservableObject {
                 throw lastLocalError ?? APIError.server("Временный VPN не поднял канал")
             }
 
+            // Слот VK Teams — не хеш звонка: серверу его не отправляем. Основной
+            // путь поднимается локально (BootstrapLaunch.configuration), а если
+            // обе соты не подняли канал, остаётся только сохранённый конфиг.
+            let serverBootstrap = !VkSession.usesAccount && bootstrapHash == VkSession.teamsBootstrapSlot
             stage = "Не удалось получить настройки временного VPN"
             var config: TunnelConfig
             do {
+                if serverBootstrap { throw APIError.server("Временный VPN не поднял канал") }
                 let fresh = try await api.bootstrapConfig(hash: bootstrapHash) { [weak self] message in
                     self?.logConnection("Временный VPN: \(message)")
                 }
@@ -423,7 +428,11 @@ final class MainViewModel: ObservableObject {
                     throw APIError.server(message)
                 }
                 logConnection("Сервер конфигурации недоступен. Используем сохранённые настройки временного VPN")
+                // Сохранённый конфиг может нести старые хеши: приводим к текущему слоту и режиму.
                 config = saved.config
+                config.hashes = [VkSession.bootstrapHash]
+                config.vkAccessToken = VkSession.accessToken
+                config.vkAuthMode = VkSession.engineAuthMode
             }
             stage = "Не удалось запустить временный VPN"
             guard discardCount == vpn.sceneDiscardCount else { throw CancellationError() }
@@ -693,15 +702,41 @@ final class MainViewModel: ObservableObject {
         if loggedIn { await refreshServers() }
     }
 
+    /// CALL IN: запасной вход через аккаунт VK. Если аккаунт уже привязан —
+    /// повторное нажатие выходит из ВК и возвращает основной путь (VK Teams).
+    func toggleCallIn() async {
+        if VkSession.usesAccount {
+            await signOutVk()
+            return
+        }
+        await beginVkLogin()
+    }
+
+    /// Выход из ВК: следующий CALL IN идёт как первый раз, канал — основной путь.
+    private func signOutVk() async {
+        await vpn.disconnect()
+        VkSession.clear()
+        VkLoginSheet.signOutVkSite()
+        vkAccountOn = false
+        vkMessage = ""
+        bootstrapExpired = false
+        bootstrapDeadline = nil
+        bootstrapAttempted = false
+        bootstrapActive = false
+        await startBootstrap(reportFailure: false)
+    }
+
     func beginVkLogin() async {
-        guard !vkBusy, !authLoading, !bootstrapExpired else { return }
+        guard !vkBusy, !authLoading else { return }
         vkMessage = ""
         vkBusy = true
         await vpn.disconnect()
         bootstrapActive = false
         bootstrapDeadline = nil
         bootstrapAttempted = true
-        VkSession.clear()
+        // Время временного канала могло истечь: CALL IN это не блокирует,
+        // после входа пользователь продолжает без перезапуска приложения.
+        bootstrapExpired = false
         showVkLogin = true
     }
 
@@ -711,17 +746,24 @@ final class MainViewModel: ObservableObject {
         switch result {
         case .failure(let error):
             vkMessage = error.localizedDescription
+            // Вход отменён или не удался: возвращаемся к основному пути.
+            bootstrapAttempted = false
+            await startBootstrap(reportFailure: false)
         case .success(let grant):
-            VkSession.accessToken = grant.accessToken
-            if grant.userId > 0 { VkSession.userId = grant.userId }
             do {
-                let created = try await VkCallClient.createHashes(accessToken: grant.accessToken)
-                VkSession.apply(created: created)
-                guard VkSession.usesDeviceHashes else {
-                    vkMessage = "Не удалось заменить старые хеши VK"
+                // Один звонок аккаунта даёт до 15 разных наборов TURN-кредов.
+                let call = try await VkCallClient.createAccountCall(accessToken: grant.accessToken)
+                guard let callHash = VkHash.extract(call.hash) else {
+                    vkMessage = "VK не вернул звонок"
+                    bootstrapAttempted = false
+                    await startBootstrap(reportFailure: false)
                     return
                 }
+                VkSession.applyAccount(token: grant.accessToken, userId: grant.userId, callHash: callHash)
+                vkAccountOn = VkSession.usesAccount
                 vkMessage = ""
+                bootstrapExpired = false
+                bootstrapDeadline = nil
                 bootstrapAttempted = false
                 bootstrapActive = false
                 await startBootstrap(reportFailure: true)
@@ -994,6 +1036,7 @@ final class MainViewModel: ObservableObject {
                 guard var route = BootstrapLaunch.configuration(hash: bootstrapHash, fingerprint: api.deviceFingerprint,
                                                                  password: bootstrapPassword, cell: cell) else { break }
                 route.vkAccessToken = VkSession.accessToken
+                route.vkAuthMode = VkSession.engineAuthMode
                 do {
                     try await vpn.connect(route)
                     try await api.checkTunnelGateway()
@@ -1045,7 +1088,9 @@ final class MainViewModel: ObservableObject {
         } else {
             dns = cfg.wg_dns.split { $0 == "," || $0 == " " }.map { String($0) }.filter { !$0.isEmpty }
         }
-        let hashes = bootstrapDuration == nil && !VkSession.mainHashes.isEmpty ? VkSession.mainHashes : cfg.vk_hashes
+        // Хеши задаёт приложение: слоты VK Teams (основной путь) либо звонок
+        // аккаунта (запасной). Серверные хеши больше не используются.
+        let hashes = bootstrapDuration == nil ? VkSession.mainHashes : [VkSession.bootstrapHash]
         let workers = bootstrapDuration == nil
             ? WorkerPlan.mainTotal(hashCount: hashes.count, serverStreamCount: cfg.stream_count)
             : min(max(cfg.stream_count, 1), WorkerPlan.bootstrap)
@@ -1063,7 +1108,8 @@ final class MainViewModel: ObservableObject {
             sitesWhitelist: bootstrapDuration == nil && sitesWhitelist,
             russian: bootstrapDuration == nil ? RussianServices.policy(enabled: russianDirect) : nil,
             bootstrapDuration: bootstrapDuration,
-            vkAccessToken: VkSession.accessToken
+            vkAccessToken: VkSession.accessToken,
+            vkAuthMode: VkSession.engineAuthMode
         )
     }
 
@@ -1156,6 +1202,7 @@ final class MainViewModel: ObservableObject {
             var config = BootstrapLaunch.configuration(hash: bootstrapHash, fingerprint: api.deviceFingerprint,
                                                        password: bootstrapPassword, cell: index, payment: true)
             config?.vkAccessToken = VkSession.accessToken
+            config?.vkAuthMode = VkSession.engineAuthMode
             return config
         }
         guard !candidates.isEmpty else {

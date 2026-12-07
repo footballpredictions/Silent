@@ -11,6 +11,14 @@ enum VkCallClient {
     private static let callsHost = "https://calls.okcdn.ru"
     private static let appKey = "CGMMEJLGDIHBABABA"
 
+    /// Один звонок аккаунта для запасного пути (CALL IN). Движок получает из
+    /// него до 15 разных наборов TURN-кредов, поэтому пяти звонков не нужно.
+    /// Звонок не завершается: он живёт, пока работает туннель.
+    static func createAccountCall(accessToken: String) async throws -> StartedCall {
+        _ = try? await closeOpenCalls(accessToken)
+        return try await createCall(accessToken)
+    }
+
     static func createHashes(accessToken: String, count: Int = 5) async throws -> [String] {
         try await closeOpenCalls(accessToken)
         var hashes: [String] = []

@@ -2,10 +2,14 @@ import SwiftUI
 import UIKit
 import WebKit
 
+/// Вход через аккаунт VK для запасного пути (CALL IN), в одном окне:
+/// сначала сайт VK (надёжная форма логина), после появления сессии — OAuth
+/// клиента ВК Звонка. Токен приходит в redirect на blank.html, там вход
+/// завершается. Страницу-предупреждение VK не показываем.
 struct VkLoginSheet: View {
     let onFinish: (Result<VkGrant.Accepted, Error>) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var failed = false
+    @State private failed = false
 
     var body: some View {
         NavigationStack {
@@ -26,6 +30,17 @@ struct VkLoginSheet: View {
                     }
                 }
             }
+        }
+    }
+
+    /// Полный выход из сайта VK: куки и хранилище WebView. Вызывается при
+    /// выключении CALL IN, когда окно входа уже закрыт, — следующий вход идёт
+    /// как первый раз. Сессия VK держится не только на remixsid, поэтому
+    /// снимаем всё; WebView в приложении используется только для VK.
+    static func signOutVkSite() {
+        let store = WKWebsiteDataStore.default()
+        store.fetchDataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes()) { records in
+            WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records)
         }
     }
 }
@@ -55,8 +70,7 @@ private struct VkLoginWebView: UIViewRepresentable {
         private weak var rootWebView: WKWebView?
         private var popupStack: [WKWebView] = []
         private var finished = false
-        private var accountShown = false
-        private var scrapeAttempts = 0
+        private var grantRequested = false
         private let started = Date()
 
         init(authorizeURL: String, onFinish: @escaping (Result<VkGrant.Accepted, Error>) -> Void) {
@@ -90,9 +104,13 @@ private struct VkLoginWebView: UIViewRepresentable {
                         fail("Не удалось получить доступ VK")
                         return
                     }
-                    guard let url = webView?.url?.absoluteString else { continue }
-                    if apply(url) { return }
-                    if await sessionReady(url) { await openAccountPage() }
+                    if let url = webView?.url?.absoluteString {
+                        if apply(url) { return }
+                        // OAuth запускаем только при настоящей сессии сайта и вне формы входа.
+                        if !grantRequested, !VkOAuthUrls.isAuthChallenge(url), await remixsidPresent() {
+                            openGrantPage()
+                        }
+                    }
                 }
             }
         }
@@ -105,10 +123,10 @@ private struct VkLoginWebView: UIViewRepresentable {
             let url = navigationAction.request.url?.absoluteString ?? ""
             let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
             if ["vkontakte", "intent", "market"].contains(scheme) {
-                if accountShown { Task { await openAccountPage() } }
                 decisionHandler(.cancel)
                 return
             }
+            // Токен приходит в redirect: завершаем вход сразу, не дожидаясь загрузки.
             if apply(url) {
                 decisionHandler(.cancel)
                 return
@@ -119,15 +137,20 @@ private struct VkLoginWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard let url = webView.url?.absoluteString, !finished else { return }
             if apply(url) { return }
-            Task { if await sessionReady(url) { await openAccountPage() } }
+            // blank.html без токена: доступ не выдан. Страницу-предупреждение не
+            // показываем — возвращаемся на форму входа VK.
+            if VkOAuthUrls.isBlankPage(url), webView === rootWebView {
+                grantRequested = false
+                webView.load(URLRequest(url: URL(string: VkOAuthUrls.siteLogin)!))
+            }
         }
 
+        /// Подтверждение аккаунта VK открывается через window.open. Попап грузится
+        /// сам: в нём VK делает переход к токену. Если его отменить, вход
+        /// срывается и возвращается на ввод телефона.
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
             let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
-            if ["vkontakte", "intent", "market"].contains(scheme) {
-                if accountShown { Task { await openAccountPage() } }
-                return nil
-            }
+            if ["vkontakte", "intent", "market"].contains(scheme) { return nil }
             configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
             let anchor = rootWebView ?? webView
             let popup = WKWebView(frame: anchor.bounds, configuration: configuration)
@@ -160,41 +183,19 @@ private struct VkLoginWebView: UIViewRepresentable {
             }
         }
 
-        private func sessionReady(_ url: String) async -> Bool {
-            guard !VkOAuthUrls.isAuthChallenge(url) else { return false }
-            return await remixsidPresent()
-        }
-
         private func remixsidPresent() async -> Bool {
             let cookies = await webView?.configuration.websiteDataStore.httpCookieStore.allCookies() ?? []
             return cookies.contains { $0.name == "remixsid" && !$0.value.isEmpty && $0.value.count >= 8 }
         }
 
+        /// Открыть OAuth клиента звонков по явному адресу, не полагаясь на текущий URL.
         @MainActor
-        private func openAccountPage() async {
-            guard !finished, !accountShown, let webView else { return }
-            let current = webView.url?.absoluteString ?? ""
-            guard !VkOAuthUrls.isAuthChallenge(current) else { return }
-            accountShown = true
+        private func openGrantPage() {
+            guard !finished, !grantRequested, let webView else { return }
+            grantRequested = true
             if let url = URL(string: VkOAuthUrls.interactiveAuthorizeURL(authorizeURL)) {
                 webView.load(URLRequest(url: url))
             }
-            await scrape()
-        }
-
-        @MainActor
-        private func scrape() async {
-            guard !finished, scrapeAttempts < 4 else { return }
-            scrapeAttempts += 1
-            let cookies = await webView?.configuration.websiteDataStore.httpCookieStore.allCookies() ?? []
-            let header = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-            let agent = webView?.customUserAgent ?? ""
-            if let accepted = try? await VkTokenScraper.scrape(cookies: header, userAgent: agent, authorizeURL: authorizeURL) {
-                succeed(accepted)
-                return
-            }
-            try? await Task.sleep(nanoseconds: 1_600_000_000)
-            await scrape()
         }
 
         private func apply(_ url: String) -> Bool {
@@ -203,14 +204,13 @@ private struct VkLoginWebView: UIViewRepresentable {
             case .accept(let grant):
                 succeed(grant)
                 return true
-            case .retry, .hold:
-                if VkOAuthUrls.isAuthChallenge(url) { return false }
-                Task { await openAccountPage() }
-                return true
+            case .hold:
+                // Промежуточный шаг: WebView проходит подтверждение доступа сама.
+                return false
             case .reject(let message):
                 fail(message)
                 return true
-            case .ignore:
+            case .retry, .ignore:
                 return false
             }
         }
@@ -226,66 +226,6 @@ private struct VkLoginWebView: UIViewRepresentable {
             finished = true
             onFinish(.failure(VkCallError(message)))
         }
-    }
-}
-
-private enum VkTokenScraper {
-    private static let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        return URLSession(configuration: config, delegate: RedirectStop(), delegateQueue: nil)
-    }()
-
-    static func scrape(cookies: String, userAgent: String, authorizeURL: String) async throws -> VkGrant.Accepted {
-        var endpoint = authorizeURL
-        for _ in 0..<15 {
-            var request = URLRequest(url: URL(string: endpoint)!)
-            request.httpMethod = "GET"
-            request.timeoutInterval = 15
-            if VkOAuthUrls.isAuthChallenge(endpoint) { throw VkCallError("Страница входа VK ещё открыта") }
-            request.setValue(cookies, forHTTPHeaderField: "Cookie")
-            if !userAgent.isEmpty { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
-            let (data, response) = try await Self.session.data(for: request)
-            guard let http = response as? HTTPURLResponse else { throw VkCallError("OAuth") }
-            if (300..<400).contains(http.statusCode) {
-                let next = http.value(forHTTPHeaderField: "Location") ?? ""
-                endpoint = resolve(endpoint, next)
-                if case .accept(let grant) = VkGrant.read(endpoint) { return grant }
-                continue
-            }
-            guard http.statusCode == 200 else { throw VkCallError("OAuth HTTP \(http.statusCode)") }
-            let html = String(data: data, encoding: .utf8) ?? ""
-            if let target = first(html, #"location\.href\s*=\s*[\"']([^\"']+)[\"']"#) {
-                endpoint = resolve(endpoint, target)
-                if case .accept(let grant) = VkGrant.read(endpoint) { return grant }
-                continue
-            }
-            if let grant = first(html, #"(https://login\.vk\.(?:com|ru)/\?act=grant_access[^"'\\\s<]+)"#) {
-                endpoint = resolve(endpoint, grant)
-                continue
-            }
-            throw VkCallError("не удалось перехватить access_token")
-        }
-        throw VkCallError("не удалось перехватить access_token")
-    }
-
-    private static func resolve(_ base: String, _ location: String) -> String {
-        let cleaned = location.replacingOccurrences(of: "&amp;", with: "&")
-        if cleaned.hasPrefix("https://") || cleaned.hasPrefix("http://") { return cleaned }
-        return URL(string: cleaned, relativeTo: URL(string: base))?.absoluteString ?? cleaned
-    }
-
-    private static func first(_ text: String, _ pattern: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              match.numberOfRanges > 1, let range = Range(match.range(at: 1), in: text) else { return nil }
-        return String(text[range])
-    }
-}
-
-private final class RedirectStop: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? {
-        nil
     }
 }
 

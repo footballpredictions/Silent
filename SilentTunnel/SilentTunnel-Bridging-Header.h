@@ -25,6 +25,8 @@ void wdtt_stop(void);
 void wdtt_set_output(void (*cb)(const unsigned char *data, int len));
 void wdtt_set_journal(void (*cb)(const char *message, int level));
 void wdtt_set_vk_user_token(const char *token);
+void wdtt_set_vk_auth_mode(const char *mode);
+void wdtt_set_teams_cache(const char *dir);
 void wdtt_input(const unsigned char *data, int len);
 
 #endif

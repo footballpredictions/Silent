@@ -85,6 +85,8 @@ struct TunnelConfig: Codable {
     var registrationRouting: Bool? = nil
     var launchID: String? = nil
     var vkAccessToken: String? = nil
+    /// Способ получения TURN-кредов: "teams" (основной) или "vk-account" (запасной).
+    var vkAuthMode: String? = nil
 
     var bootstrapRoutesInternet: Bool {
         registrationRouting == true || (paymentRouting == true && paymentAPIOnly != true)

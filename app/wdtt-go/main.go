@@ -228,12 +228,13 @@ func main() {
 	if len(hashes) == 0 {
 		log.Fatal("[КЛИЕНТ] Нет хешей VK")
 	}
-	// Запасной режим (аккаунт VK): один звонок аккаунта выдаёт до 15 разных
-	// наборов TURN-кредов, воркеры берут следующий набор при квоте 486.
+	// Запасной режим (аккаунт VK): каждый звонок аккаунта выдаёт до 15 разных
+	// наборов TURN-кредов, воркеры берут следующий набор при квоте 486. Звонков
+	// сколько слотов, поэтому основной VPN набирает тех же 63 воркеров, что
+	// и на VK Teams, а не 27 на одном звонке.
 	if vkAccountGrantsEnabled() {
-		hashes = hashes[:1]
-		accountGrants = newAccountGrantBroker(hashes[0], fetchLiveAccountGrant)
-		log.Printf("[КЛИЕНТ] Режим аккаунта VK: до %d наборов TURN из одного звонка", maxAccountGrants)
+		accountGrants = newAccountGrantBrokers(hashes, fetchLiveAccountGrant)
+		log.Printf("[КЛИЕНТ] Режим аккаунта VK: звонков %d, до %d наборов TURN из каждого", len(hashes), maxAccountGrants)
 	}
 
 	if *connPassword == "" {

@@ -18,6 +18,7 @@ import com.silent.vpn.policy.PublicApiFailoverPolicy
 import com.silent.vpn.policy.TunnelHttpPolicy
 import com.silent.vpn.policy.OtaGithubDiscovery
 import com.silent.vpn.policy.UpdateUrlResolver
+import com.silent.vpn.vk.VkAccountCalls
 import com.silent.vpn.vpn.TunnelApiProxy
 import com.silent.vpn.vpn.OlcrtcTunnelManager
 import com.silent.vpn.vpn.VpnNetworkHelper
@@ -85,7 +86,9 @@ class SilentRepository @Inject constructor(
         const val VK_CRED_TEAMS = "teams"
         /** Запасной путь: аккаунт VK (CALL IN). Один звонок аккаунта — до 15 наборов TURN. */
         const val VK_CRED_ACCOUNT = "vk-account"
-        const val PREF_VK_ACCOUNT_CALL_HASH = "vk_account_call_hash"
+        /** Ключи одного звонка и всего набора — в [com.silent.vpn.vk.VkAccountCalls]. */
+        const val PREF_VK_ACCOUNT_CALL_HASH = com.silent.vpn.vk.VkAccountCalls.FIRST_KEY
+        const val PREF_VK_ACCOUNT_CALL_HASHES = com.silent.vpn.vk.VkAccountCalls.HASHES_KEY
         const val VK_CRED_VKCALLS = "vkcalls"
         const val VK_CRED_AUTO = "auto"
         const val VK_CRED_MANUAL = "manual"
@@ -1600,18 +1603,23 @@ class SilentRepository @Inject constructor(
     // Включается только явным входом через ВК. Основной путь — VK Teams —
     // работает без этих данных; при выходе из ВК приложение возвращается к нему.
 
-    /** Хеш звонка, созданного аккаунтом: один звонок даёт до 15 наборов TURN. */
-    fun getVkAccountCallHash(): String? = prefs.getString(PREF_VK_ACCOUNT_CALL_HASH, null)
-        ?.trim()?.takeIf { it.isNotBlank() }
+    /** Хеш первого звонка аккаунта — слот временного VPN. Набор: [getVkAccountCallHashes]. */
+    fun getVkAccountCallHash(): String? = getVkAccountCallHashes().firstOrNull()
 
-    fun saveVkAccountCallHash(hash: String?) {
-        prefs.edit().apply {
-            if (hash.isNullOrBlank()) remove(PREF_VK_ACCOUNT_CALL_HASH) else putString(PREF_VK_ACCOUNT_CALL_HASH, hash.trim())
-        }.apply()
-    }
+    fun saveVkAccountCallHash(hash: String?) = saveVkAccountCallHashes(hash?.let(::listOf))
+
+    /**
+     * Звонки, созданные аккаунтом: по одному на слот основного VPN, как слоты
+     * VK Teams. Каждый даёт до 15 наборов TURN своим воркерам, поэтому после
+     * входа через ВК основной VPN набирает те же 63 воркера, а не 27.
+     * Старая запись с одним звонком читается как набор из одного.
+     */
+    fun getVkAccountCallHashes(): List<String> = VkAccountCalls.load(prefs)
+
+    fun saveVkAccountCallHashes(hashes: List<String>?) = VkAccountCalls.save(prefs, hashes.orEmpty())
 
     /** Запасной путь готов: есть и токен аккаунта, и его звонок. */
-    fun isVkAccountReady(): Boolean = !getVkAccessToken().isNullOrBlank() && !getVkAccountCallHash().isNullOrBlank()
+    fun isVkAccountReady(): Boolean = !getVkAccessToken().isNullOrBlank() && getVkAccountCallHashes().isNotEmpty()
 
     /** Активный способ получения TURN-кред: teams (основной) или vk-account (запасной). */
     fun activeVkAuthMode(): String = if (isVkAccountReady()) VK_CRED_ACCOUNT else VK_CRED_TEAMS
@@ -1625,12 +1633,10 @@ class SilentRepository @Inject constructor(
     fun appManagedHashes(bootstrap: Boolean): List<String> =
         if (bootstrap) listOfNotNull(getBootstrapHash()) else mainVpnServerHashes()
 
-    /** Выход из ВК: убирает токен и звонок аккаунта, возвращает основной путь VK Teams. */
+    /** Выход из ВК: убирает токен и звонки аккаунта, возвращает основной путь VK Teams. */
     fun clearVkAccount() {
-        prefs.edit()
-            .remove(PREF_VK_ACCESS_TOKEN)
-            .remove(PREF_VK_ACCOUNT_CALL_HASH)
-            .apply()
+        prefs.edit().remove(PREF_VK_ACCESS_TOKEN).apply()
+        VkAccountCalls.clear(prefs)
     }
 
     /** Слот для временного VPN (bootstrap, оплата). Основной путь — слот VK Teams
@@ -1646,9 +1652,13 @@ class SilentRepository @Inject constructor(
         prefs.edit().remove(PREF_BOOTSTRAP_HASH).apply()
     }
 
-    /** Для основного VPN: слоты VK Teams (основной путь) либо звонок аккаунта (запасной). */
+    /**
+     * Для основного VPN: звонки аккаунта (запасной путь) либо слоты VK Teams
+     * (основной). Звонков столько же, сколько слотов Teams, поэтому число
+     * воркеров в обоих путях одинаковое.
+     */
     fun mainVpnServerHashes(): List<String> =
-        getVkAccountCallHash()?.let { listOf(it) } ?: VK_TEAMS_MAIN_SLOTS
+        getVkAccountCallHashes().takeIf { it.isNotEmpty() } ?: VK_TEAMS_MAIN_SLOTS
 
     fun hasMainVpnServerHashes(): Boolean = true
 

@@ -11,9 +11,30 @@ import (
 
 const maxAccountGrants = 15
 
-var accountGrants *accountGrantBroker
+var accountGrants accountGrantSet
 
 type accountGrantFetch func(ctx context.Context, link string, attempt int) (user, pass string, urls []string, err error)
+
+// accountGrantSet держит брокер для каждого звонка аккаунта. Группа берёт
+// брокер своего слота, поэтому каждый звонок отдаёт свои наборы TURN своим
+// воркерам. Пустой набор означает, что запасной путь выключен.
+type accountGrantSet map[string]*accountGrantBroker
+
+func newAccountGrantBrokers(links []string, fetch accountGrantFetch) accountGrantSet {
+	set := make(accountGrantSet, len(links))
+	for _, link := range links {
+		if _, exists := set[link]; !exists {
+			set[link] = newAccountGrantBroker(link, fetch)
+		}
+	}
+	return set
+}
+
+// forSlot возвращает брокер звонка аккаунта, на который идёт эта группа.
+// Вызов на пустом наборе безопасен и возвращает nil.
+func (s accountGrantSet) forSlot(link string) *accountGrantBroker {
+	return s[link]
+}
 
 type storedAccountGrant struct {
 	user string

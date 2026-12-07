@@ -84,6 +84,37 @@ object VkCallApi {
             }
         }
 
+    /**
+     * Создать ещё [count] звонков, не закрывая открытые: так дополняется набор
+     * аккаунта, не трогая звонки, которые уже работают. Повторяющийся хеш
+     * (VK вернул тот же звонок) не считается — пробуем дальше.
+     */
+    suspend fun createMoreCallHashes(accessToken: String, count: Int): Result<List<String>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                require(count > 0)
+                val hashes = ArrayList<String>(count)
+                var attempts = 0
+                val maxAttempts = count + 4
+                while (hashes.size < count && attempts < maxAttempts) {
+                    if (attempts > 0) delay(VkLocalCallSet.CREATE_DELAY_MS)
+                    attempts++
+                    val call = createCall(accessToken).getOrElse { err ->
+                        DebugLog.w(TAG, "createCall extra ${hashes.size + 1}/$count: ${err.message}")
+                        null
+                    } ?: continue
+                    VkCallLeave.leaveCreatedCall(accessToken, call).onFailure {
+                        DebugLog.w(TAG, "leave after create: ${it.message}")
+                    }
+                    if (hashes.none { it == call.hash }) {
+                        hashes.add(call.hash)
+                        DebugLog.i(TAG, "created call extra ${hashes.size}/$count")
+                    }
+                }
+                hashes
+            }
+        }
+
     suspend fun createCallHash(accessToken: String): Result<String> =
         createCall(accessToken).map { it.hash }
 

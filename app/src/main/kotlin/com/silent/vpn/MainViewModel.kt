@@ -66,6 +66,7 @@ import com.silent.vpn.service.VpnSessionState
 import com.silent.vpn.service.VpnTileConnect
 import com.silent.vpn.ui.screens.VpnState
 import com.silent.vpn.vk.HashParser
+import com.silent.vpn.vk.VkAccountCalls
 import com.silent.vpn.util.DebugLog
 import com.silent.vpn.vk.VkCallApi
 import com.silent.vpn.util.DevicePlatform
@@ -437,7 +438,7 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    /** Вход прошёл: сохраняем токен, создаём один звонок аккаунта и переключаемся на запасной путь. */
+    /** Вход прошёл: сохраняем токен, создаём звонки аккаунта и переключаемся на запасной путь. */
     fun onVkAccountLinked(token: String?, userId: Long, context: Context? = null) {
         val access = token?.trim().orEmpty()
         if (access.isBlank()) {
@@ -449,19 +450,14 @@ class MainViewModel @Inject constructor(
         _vkAccountMsg.value = ""
         viewModelScope.launch {
             _vkAccountBusy.value = true
-            VkCallApi.createCallHash(access)
-                .onSuccess { hash ->
-                    val clean = HashParser.extract(hash) ?: hash.trim()
-                    if (clean.isBlank()) {
-                        _vkAccountMsg.value = "VK не вернул звонок"
-                        return@onSuccess
-                    }
-                    repo.saveVkAccountCallHash(clean)
+            createAccountCalls(access)
+                .onSuccess { hashes ->
+                    repo.saveVkAccountCallHashes(hashes)
                     refreshHashState()
                     _vkAccountMsg.value = ""
                     // Авторизовался через ВК Звонок: «время вышло — закройте приложение»
                     // больше не блокирует вход. Таймер и надпись — как на основном пути.
-                    DebugLog.i("MainViewModel", "CALL IN: аккаунт VK привязан, включён запасной путь")
+                    DebugLog.i("MainViewModel", "CALL IN: аккаунт VK привязан, включён запасной путь (${hashes.size} звонков)")
                     // Сценарий: основной путь перестал работать, пользователь вышел из аккаунта
                     // и авторизовался через ВК на экране входа. Временный канал поднимаем
                     // заново — уже на звонке аккаунта.
@@ -472,6 +468,48 @@ class MainViewModel @Inject constructor(
                 .onFailure { _vkAccountMsg.value = it.message ?: "Не удалось создать звонок VK" }
             _vkAccountBusy.value = false
         }
+    }
+
+    /**
+     * Звонки аккаунта — по одному на слот основного VPN, как слоты VK Teams.
+     * Каждый звонок отдаёт наборы TURN только своим воркерам, поэтому основной
+     * VPN набирает те же 63 воркера, что и на Teams, а не 27 на одном звонке.
+     * Если создался хотя бы один — этого достаточно для временного VPN,
+     * недостающие добавит [completeAccountCalls] при следующем подключении.
+     */
+    private suspend fun createAccountCalls(accessToken: String): Result<List<String>> {
+        val want = accountCallTarget()
+        VkCallApi.createCallHashes(accessToken, want)
+            .onSuccess { return Result.success(it) }
+            .onFailure { DebugLog.w("MainViewModel", "CALL IN: создано меньше ${want} звонков: ${it.message}") }
+        return VkCallApi.createCallHash(accessToken).map(::listOf)
+    }
+
+    /** Сколько звонков аккаунта нужно: столько же, сколько слотов у основного пути. */
+    private fun accountCallTarget(): Int = VkAccountCalls.TARGET
+
+    /**
+     * Аккаунт привязан в версии с одним звонком: дополняем набор до полного,
+     * чтобы основной VPN набрал все воркеры. Уже созданные звонки не трогаем.
+     */
+    private suspend fun completeAccountCalls(): Boolean {
+        if (!repo.isVkAccountReady()) return false
+        val have = repo.getVkAccountCallHashes()
+        val want = accountCallTarget()
+        if (have.size >= want) return false
+        val token = repo.getVkAccessToken()?.takeIf { it.isNotBlank() } ?: return false
+        DebugLog.i("MainViewModel", "CALL IN: звонков аккаунта ${have.size} из $want — создаю недостающие")
+        // Не через createCallHashes: тот сначала закрывает открытые звонки,
+        // а сохранённый звонок уже работает и должен остаться.
+        VkCallApi.createMoreCallHashes(token, want - have.size)
+            .onSuccess { fresh ->
+                if (fresh.isNotEmpty()) {
+                    repo.saveVkAccountCallHashes(have + fresh)
+                    DebugLog.i("MainViewModel", "CALL IN: звонков аккаунта теперь ${repo.getVkAccountCallHashes().size}")
+                }
+            }
+            .onFailure { DebugLog.w("MainViewModel", "CALL IN: недостающие звонки не созданы: ${it.message}") }
+        return true
     }
 
     /** Выход из ВК: убирает токен и звонок аккаунта, возвращает основной путь VK Teams. */
@@ -4396,6 +4434,13 @@ class MainViewModel @Inject constructor(
             DebugLog.i("MainViewModel", "connect() start")
             if (!repo.isOlcrtcBypass()) {
                 awaitStartPrefetchForToggleCache()
+            }
+            // Запасной путь (CALL IN): звонков аккаунта должно быть по числу
+            // слотов основного VPN, иначе он наберёт 27 воркеров вместо 63.
+            // Аккаунт, привязанный в версии с одним звонком, дополняется здесь.
+            if (repo.isVkAccountMode()) {
+                runCatching { completeAccountCalls() }
+                    .onFailure { DebugLog.w("MainViewModel", "CALL IN: дополнить звонки не вышло: ${it.message}") }
             }
             if (stopPaymentFirst) {
                 waitVpnServiceDown()

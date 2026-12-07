@@ -90,10 +90,10 @@ func WorkerGroup(
 		}, nil
 	}
 	fetchCreds := func(ctx context.Context) (*Credentials, error) {
-		// Запасной режим (аккаунт VK): набор параметров выдаёт брокер —
-		// один звонок аккаунта, до 15 разных наборов, без Teams-кэша.
-		if accountGrants != nil {
-			creds, ok := accountGrants.differentFrom(ctx, nil)
+		// Запасной режим (аккаунт VK): набор параметров выдаёт брокер своего
+		// звонка аккаунта — до 15 разных наборов, без Teams-кэша.
+		if broker := accountGrants.forSlot(hash); broker != nil {
+			creds, ok := broker.differentFrom(ctx, nil)
 			if !ok || creds == nil {
 				return nil, errors.New("нет нового набора TURN")
 			}
@@ -260,9 +260,9 @@ func WorkerGroup(
 						shared.Renew = credsSnapshot.Renew
 						return &shared, true
 					}
-					if accountGrants != nil {
+					if broker := accountGrants.forSlot(hash); broker != nil {
 						// Квота TURN: следующий набор параметров того же звонка аккаунта.
-						replacement, ok := accountGrants.differentFrom(ctx, credsSnapshot.TurnURLs)
+						replacement, ok := broker.differentFrom(ctx, credsSnapshot.TurnURLs)
 						if !ok || replacement == nil {
 							return nil, false
 						}

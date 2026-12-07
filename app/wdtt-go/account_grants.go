@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log"
 	"sort"
 	"sync"
@@ -28,6 +29,8 @@ type accountGrantBroker struct {
 	seen     map[string]struct{}
 	fetch    accountGrantFetch
 	attempts int
+	// lastErr — последняя причина, по которой набор не получен.
+	lastErr error
 }
 
 // vkAccountGrantsEnabled — запасной режим: выбран vk-account и есть токен аккаунта.
@@ -88,7 +91,13 @@ func (b *accountGrantBroker) differentFrom(ctx context.Context, paused []string)
 		attempt := b.attempts
 		user, pass, urls, err := b.fetch(ctx, b.link, attempt)
 		if err != nil || len(urls) == 0 {
-			log.Printf("[КЛИЕНТ] Набор TURN %d/%d не получен", attempt, maxAccountGrants)
+			// Причина отказа нужна в журнале: «нет нового набора TURN» не
+			// говорит, отверг ли VK доступ или не нашёлся TURN в ответе.
+			if err == nil {
+				err = errors.New("turn_server.urls empty")
+			}
+			log.Printf("[КЛИЕНТ] Набор TURN %d/%d не получен: %v", attempt, maxAccountGrants, describeVKCallsFailure(err))
+			b.lastErr = err
 			return nil, false
 		}
 		key := accountGrantKey(user, pass, urls)
@@ -114,4 +123,14 @@ func grantCredentials(grant storedAccountGrant) *Credentials {
 		Pass:     grant.pass,
 		TurnURLs: cloneStringSlice(grant.urls),
 	}
+}
+
+// lastFailure возвращает причину, по которой последний набор не получен.
+func (b *accountGrantBroker) lastFailure() error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.lastErr
 }

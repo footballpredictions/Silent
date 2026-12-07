@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"strings"
@@ -95,7 +96,13 @@ func WorkerGroup(
 		if accountGrants != nil {
 			creds, ok := accountGrants.differentFrom(ctx, nil)
 			if !ok || creds == nil {
-				return nil, errors.New("нет нового набора TURN")
+				// Причина отказа идёт в текст ошибки: строка «Ошибка кредов»
+				// показывается в журнале, а строки брокера — нет.
+				err := errors.New("нет нового набора TURN")
+				if cause := accountGrants.lastFailure(); cause != nil {
+					err = fmt.Errorf("нет нового набора TURN: %w", cause)
+				}
+				return nil, err
 			}
 			return creds, nil
 		}

@@ -46,6 +46,15 @@ func TestIOSWorkerPlanRespectsGlobalAndPerHashLimits(t *testing.T) {
 		{[]string{"a"}, 63, 27, 1},
 		{[]string{"a"}, 3, 3, 1},
 		{[]string{"a", "b"}, 7, 7, 1},
+		// Six VK Teams slots, as on Android: 63 by default, all six used.
+		{[]string{"a", "b", "c", "d", "e", "f"}, 63, 63, 6},
+		{[]string{"a", "b", "c", "d", "e", "f"}, 108, 108, 6},
+		{[]string{"a", "b", "c", "d", "e"}, 63, 63, 5},
+		// The slot count is capped at six: the extra hashes are never planned.
+		{[]string{"a", "b", "c", "d", "e", "f", "g", "h"}, 63, 63, 6},
+		// A request above what the slots can carry is cut, and must not hang.
+		{[]string{"a"}, 500, 27, 1},
+		{[]string{"a", "b"}, 108, 54, 2},
 	} {
 		first := tc.hashes[len(tc.hashes)-1]
 		groups := planIOSWorkerGroups(tc.hashes, first, tc.requested, groupSize)

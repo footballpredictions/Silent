@@ -12,6 +12,8 @@ const (
 	iosMaxWorkers        = 108
 	iosMaxWorkersPerHash = 27
 	iosBootstrapWorkers  = 3
+	// iosMaxHashes — независимых звонков (слотов VK Teams), как на Android.
+	iosMaxHashes = 6
 )
 
 type iosWorkerGroup struct {
@@ -26,7 +28,7 @@ func planIOSWorkerGroups(hashes []string, firstHash string, requested, groupSize
 	}
 	order := []string{firstHash}
 	for _, hash := range hashes {
-		if hash != firstHash && len(order) < 4 {
+		if hash != firstHash && len(order) < iosMaxHashes {
 			order = append(order, hash)
 		}
 	}
@@ -36,6 +38,10 @@ func planIOSWorkerGroups(hashes []string, firstHash string, requested, groupSize
 	for total, index := 0, 0; total < target; index = (index + 1) % len(order) {
 		size := min(groupSize, target-total, iosMaxWorkersPerHash-used[index])
 		if size == 0 {
+			// Every hash is at its ceiling: nothing more can be started.
+			if index == len(order)-1 {
+				break
+			}
 			continue
 		}
 		groups = append(groups, iosWorkerGroup{hash: order[index], firstID: total + 1, size: size})

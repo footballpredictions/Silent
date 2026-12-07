@@ -1,19 +1,25 @@
 import Foundation
 
-/// Same worker target as Android HashChannelHelper: 18 per hash by default,
-/// at most 27 per hash, and never below one group of 9 on the main VPN.
+/// Same worker target as Android HashChannelHelper after 1.0.178: 63 by
+/// default on the main VPN (seven groups), at most 27 per call slot, never
+/// more than 108 in total, and never below one group of 9.
 enum WorkerPlan {
     static let perGroup = 9
-    static let perHashDefault = 18
     static let maxPerHash = 27
-    static let maxHashes = 4
+    /// Six independent VK Teams call slots, as on Android.
+    static let maxHashes = 6
     static let maxTotal = 108
+    /// Default for the user: seven groups of nine.
+    static let defaultTotal = 63
     static let bootstrap = 3
 
+    static func maxTotal(hashCount: Int) -> Int {
+        min(min(max(hashCount, 1), maxHashes) * maxPerHash, maxTotal)
+    }
+
     static func mainTotal(hashCount: Int, serverStreamCount: Int) -> Int {
-        let hashes = min(max(hashCount, 1), maxHashes)
-        let ceiling = min(hashes * maxPerHash, maxTotal)
-        let preferred = normalize(hashes * perHashDefault, ceiling: ceiling)
+        let ceiling = maxTotal(hashCount: hashCount)
+        let preferred = normalize(defaultTotal, ceiling: ceiling)
         guard serverStreamCount >= perGroup else { return preferred }
         let server = normalize(serverStreamCount, ceiling: ceiling)
         return server > preferred ? server : preferred

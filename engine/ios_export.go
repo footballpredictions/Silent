@@ -344,25 +344,6 @@ func wdtt_start(
 		setEngineErr("не хватает peer, пароля или хешей")
 		return 2
 	}
-	mode := "Основной"
-	requested := int(workers)
-	if strings.HasPrefix(devID, "boot:") {
-		mode = "Временный"
-		requested = min(requested, iosBootstrapWorkers)
-	}
-	requested = max(1, requested)
-	target := min(requested, iosMaxWorkers, min(4, len(hashes))*iosMaxWorkersPerHash)
-	writeIOSJournal(fmt.Sprintf("[%s] Хешей=%d, стартовых воркеров=%d, цель=%d (в конфиге: %d)",
-		mode, len(hashes), min(target, workersPerGroup), target, int(workers)), 0)
-	writeIOSJournal(fmt.Sprintf("[КЛИЕНТ] %s %s/%s CPU=%d, параллельно=%d, DTLS=%d, обработчиков=%d",
-		runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.NumCPU(), runtime.GOMAXPROCS(0), cap(handshakeSem), dispatcherWriteLoops), 0)
-	if dir != "" {
-		_ = os.MkdirAll(dir, 0o700)
-		if os.Chdir(dir) == nil {
-			_ = os.Remove("wdtt.log")
-		}
-	}
-
 	setupGlobalResolver()
 	setAndroidSysDNSServers("")
 	SetActiveFingerprint("ios")
@@ -372,17 +353,41 @@ func wdtt_start(
 	if getVKAuthMode() == "" {
 		_ = setVKAuthMode(vkAuthModeTeams)
 	}
-	if token := getVKUserAccessToken(); token != "" {
-		writeIOSJournal(fmt.Sprintf("[VK] Токен аккаунта передан в туннель, символов=%d", len(token)), 0)
-	} else {
-		writeIOSJournal("[VK] Токен аккаунта в туннель не передан", 2)
-	}
 	// Запасной режим (аккаунт VK): один звонок аккаунта выдаёт до 15 разных
 	// наборов TURN-кредов, воркеры берут следующий набор при квоте 486.
 	if vkAccountGrantsEnabled() {
 		hashes = hashes[:1]
 		accountGrants = newAccountGrantBroker(hashes[0], fetchLiveAccountGrant)
-		writeIOSJournal(fmt.Sprintf("[КЛИЕНТ] Режим аккаунта VK: до %d наборов TURN из одного звонка", maxAccountGrants), 0)
+	}
+	// Путь виден в журнале одной строкой: Teams = основной, Звонок = запасной.
+	path := "VK Teams"
+	if vkAccountGrantsEnabled() {
+		path = "ВК Звонок (аккаунт)"
+	}
+	writeIOSJournal(fmt.Sprintf("[VK] Путь: %s · слотов=%d", path, len(hashes)), 0)
+	if token := getVKUserAccessToken(); token != "" {
+		writeIOSJournal(fmt.Sprintf("[VK] Токен аккаунта передан в туннель, символов=%d", len(token)), 0)
+	} else {
+		writeIOSJournal("[VK] Токен аккаунта в туннель не передан", 2)
+	}
+
+	mode := "Основной"
+	requested := int(workers)
+	if strings.HasPrefix(devID, "boot:") {
+		mode = "Временный"
+		requested = min(requested, iosBootstrapWorkers)
+	}
+	requested = max(1, requested)
+	target := min(requested, iosMaxWorkers, min(iosMaxHashes, len(hashes))*iosMaxWorkersPerHash)
+	writeIOSJournal(fmt.Sprintf("[%s] %s: слотов=%d, стартовых воркеров=%d, цель=%d (в конфиге: %d)",
+		mode, path, len(hashes), min(target, workersPerGroup), target, int(workers)), 0)
+	writeIOSJournal(fmt.Sprintf("[КЛИЕНТ] %s %s/%s CPU=%d, параллельно=%d, DTLS=%d, обработчиков=%d",
+		runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.NumCPU(), runtime.GOMAXPROCS(0), cap(handshakeSem), dispatcherWriteLoops), 0)
+	if dir != "" {
+		_ = os.MkdirAll(dir, 0o700)
+		if os.Chdir(dir) == nil {
+			_ = os.Remove("wdtt.log")
+		}
 	}
 
 	wrapKey, err := deriveWrapKey(pass)
@@ -591,7 +596,11 @@ func startIOSRelay(parent context.Context, peer *net.UDPAddr, groups []iosWorker
 }
 
 func reportIOSWorkers(ctx context.Context, disp *Dispatcher, stats *Stats, target int) {
-	ticker := time.NewTicker(10 * time.Second)
+	// Пока идёт набор, progress пишется часто: иначе между стартом и первым
+	// отчётом в журнале тишина и непонятно, ждёт ли канал квоту TURN.
+	const rampEvery = 2 * time.Second
+	const steadyEvery = 10 * time.Second
+	ticker := time.NewTicker(rampEvery)
 	defer ticker.Stop()
 	reports := 0
 	for {
@@ -602,8 +611,21 @@ func reportIOSWorkers(ctx context.Context, disp *Dispatcher, stats *Stats, targe
 			const mb = 1024.0 * 1024.0
 			up := float64(stats.totalBytesUp.Load()) / mb
 			down := float64(stats.totalBytesDown.Load()) / mb
+			active := len(*disp.workers.Load())
+			if active < target {
+				// То же, что строка «Набор» на Android: очередь, квота, выделено, готово.
+				progress := processAllocateGate.progress(time.Now())
+				writeIOSJournal(fmt.Sprintf(
+					"[TURN] Набор · параметры %d групп · очередь %d (квота %d) · запросы %d · выделено %d · готово %d/%d · отказы 486 — %d",
+					stats.readyGroups.Load(), progress.queued, progress.quotaQueued, progress.inFlight,
+					stats.allocatedRelays.Load(), active, target, progress.rejected), 0)
+				ticker.Reset(rampEvery)
+				continue
+			}
+			// Набор закончен: дальше обычная статистика раз в 10 секунд.
+			ticker.Reset(steadyEvery)
 			writeIOSJournal(fmt.Sprintf("[СТАТИСТИКА] Активных: %d/%d | Трафик: %.2f МБ (↑ %.2f · ↓ %.2f)",
-				len(*disp.workers.Load()), target, up+down, up, down), 0)
+				active, target, up+down, up, down), 0)
 			reports++
 			if reports%6 == 0 {
 				var memory runtime.MemStats
@@ -615,7 +637,65 @@ func reportIOSWorkers(ctx context.Context, disp *Dispatcher, stats *Stats, targe
 	}
 }
 
+// describeIOSCredentialError раскрывает причину отказа: шаг цепочки и ответ
+// VK. Без этого пользователь видел общую фразу и не мог отличить «звонок
+// завершён» от «ВК отказал в доступе». Токены и адреса в текст не попадают.
+func describeIOSCredentialError(err error) string {
+	if err == nil {
+		return ""
+	}
+	parts := make([]string, 0, 3)
+	var failure *vkCallsFailure
+	if errors.As(err, &failure) && failure != nil {
+		if failure.Step != "" {
+			parts = append(parts, failure.Step)
+		}
+		if failure.Kind != "" {
+			parts = append(parts, string(failure.Kind))
+		}
+	}
+	var callErr *CallUnavailableError
+	if errors.As(err, &callErr) && callErr != nil {
+		if callErr.Code != 0 {
+			parts = append(parts, fmt.Sprintf("код ВК %d", callErr.Code))
+		}
+		if msg := strings.TrimSpace(callErr.Message); msg != "" {
+			parts = append(parts, truncateRunes(msg, 120))
+		}
+	}
+	var apiErr *vkCallsVKAPIError
+	if errors.As(err, &apiErr) && apiErr != nil {
+		parts = append(parts, fmt.Sprintf("код VK %d", apiErr.Code))
+		if msg := strings.TrimSpace(apiErr.Message); msg != "" {
+			parts = append(parts, truncateRunes(msg, 120))
+		}
+	}
+	var okErr *vkCallsOKAPIError
+	if errors.As(err, &okErr) && okErr != nil {
+		parts = append(parts, fmt.Sprintf("код OK %d", okErr.Code))
+		if msg := strings.TrimSpace(okErr.Message); msg != "" {
+			parts = append(parts, truncateRunes(msg, 120))
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+// truncateRunes обрезает текст по символам, а не по байтам (кириллица).
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
 func iosCredentialError(err error) error {
+	// Причину пишем в журнал всегда: сводная фраза ниже её скрывает.
+	if detail := describeIOSCredentialError(err); detail != "" {
+		writeIOSJournal("[VK] Отказ получения параметров: "+detail, 2)
+	} else {
+		writeIOSJournal("[VK] Отказ получения параметров: "+truncateRunes(err.Error(), 160), 2)
+	}
 	if _, unavailable := asCallUnavailableError(err); unavailable {
 		return errors.New("VK не подтвердил доступность звонка для ретранслятора")
 	}

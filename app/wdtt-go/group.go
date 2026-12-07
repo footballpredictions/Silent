@@ -80,13 +80,13 @@ func WorkerGroup(
 		index %= len(tp.Hashes)
 		slot := tp.Hashes[index]
 		streamID := groupID*1000 + index*streamsPerCache
-		user, pass, urls, err := GetCreds(ctx, slot, streamID)
+		user, pass, urls, expiresAt, err := GetCreds(ctx, slot, streamID)
 		if err != nil {
 			return nil, err
 		}
 		return &Credentials{
 			User: user, Pass: pass, TurnURLs: urls,
-			CacheStreamID: streamID, Slot: slot, ExpiresAt: teamsCredsExpiry(slot),
+			CacheStreamID: streamID, Slot: slot, ExpiresAt: expiresAt,
 		}, nil
 	}
 	fetchCreds := func(ctx context.Context) (*Credentials, error) {

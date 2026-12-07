@@ -224,20 +224,3 @@ func saveTeamsStored(cacheID int, creds TurnCredentials) {
 		log.Printf("[VK Teams] Кэш кредов: не удалось сохранить (0600): %v", err)
 	}
 }
-
-// storedTeamsExpiry возвращает срок сохранённых кредов слота, не меняя файл:
-// так группа знает, что набор вот-вот истечёт, ещё до Allocate.
-func storedTeamsExpiry(cacheID int) time.Time {
-	teamsStoreMu.Lock()
-	defer teamsStoreMu.Unlock()
-
-	file, err := readTeamsStoredFile()
-	if err != nil {
-		return time.Time{}
-	}
-	entry, ok := file.Caches[strconv.Itoa(cacheID)]
-	if !ok || entry.ExpiresAt == 0 {
-		return time.Time{}
-	}
-	return time.Unix(entry.ExpiresAt, 0)
-}

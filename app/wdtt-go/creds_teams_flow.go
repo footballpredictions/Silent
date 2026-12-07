@@ -110,13 +110,3 @@ func teamsWait(ctx context.Context, attempt int) error {
 		return nil
 	}
 }
-
-// teamsCredsExpiry возвращает срок действия сохранённых Teams-кредов слота
-// или нулевое время (срок не учитывается). Алло­кация с истёкшими кредами
-// не отправляется: группа сразу запрашивает новый набор.
-func teamsCredsExpiry(slot string) time.Time {
-	if getVKAuthMode() != vkAuthModeTeams {
-		return time.Time{}
-	}
-	return storedTeamsExpiry(teamsSlotID(slot))
-}

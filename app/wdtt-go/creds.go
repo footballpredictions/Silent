@@ -845,7 +845,9 @@ func isWebViewCaptchaTimeout(err error) bool {
 
 // ─── GetCreds returns TURN credentials for a given stream ───
 
-func GetCreds(ctx context.Context, link string, streamID int) (user, pass string, urls []string, err error) {
+// GetCreds возвращает креды вместе с их сроком: он приходит из того же
+// источника, что и сам набор, и не читается отдельно из файла кэша.
+func GetCreds(ctx context.Context, link string, streamID int) (user, pass string, urls []string, expiresAt time.Time, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[FATAL] panic GetCreds stream %d: %v", streamID, r)
@@ -855,11 +857,15 @@ func GetCreds(ctx context.Context, link string, streamID int) (user, pass string
 	if getVKAuthMode() == vkAuthModeTeams {
 		creds, teamsErr := fetchTeamsCredentials(ctx, link, streamID)
 		if teamsErr != nil {
-			return "", "", nil, teamsErr
+			return "", "", nil, time.Time{}, teamsErr
 		}
-		return creds.Username, creds.Password, creds.ServerAddrs, nil
+		return creds.Username, creds.Password, creds.ServerAddrs, creds.ExpiresAt, nil
 	}
-	return getVkCredsCached(ctx, link, streamID)
+	user, pass, urls, err = getVkCredsCached(ctx, link, streamID)
+	if err != nil {
+		return "", "", nil, time.Time{}, err
+	}
+	return user, pass, urls, time.Time{}, nil
 }
 
 // dropTeamsCredsOnAuthError сбрасывает сохранённые Teams-креды слота, если TURN

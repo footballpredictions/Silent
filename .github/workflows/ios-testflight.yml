@@ -37,10 +37,12 @@ jobs:
 
   build:
     needs: startup-regression
-    runs-on: macos-15
+    # The xcode-27 image carries Xcode 27 and the iOS 27 SDK. App Store Connect
+    # requires the iOS 27 SDK from April 2027; macos-15 tops out at Xcode 26.3.
+    runs-on: xcode-27
     timeout-minutes: 45
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
       IOS_ANDROID_SHA: 1ef3974ee602bc048da5965d8c666a121802d468
     steps:
       - name: Check out iOS
@@ -89,7 +91,7 @@ jobs:
         run: |
           xcodebuild -version
           sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
-          [[ "${sdk_version%%.*}" -ge 26 ]]
+          [[ "${sdk_version%%.*}" -ge 27 ]]
           brew list --versions xcodegen || brew install xcodegen
           bash scripts/build-libwdtt.sh
           test -s SilentTunnel/Native/libwdtt.a

@@ -9,7 +9,7 @@ import WebKit
 struct VkLoginSheet: View {
     let onFinish: (Result<VkGrant.Accepted, Error>) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private failed = false
+    @State private var failed = false
 
     var body: some View {
         NavigationStack {

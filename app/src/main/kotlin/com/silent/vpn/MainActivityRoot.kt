@@ -28,6 +28,10 @@ import com.silent.vpn.ui.theme.SilentTheme
 import com.silent.vpn.util.LocalIsTv
 import com.silent.vpn.vpn.WdttTunnelManager
 import kotlinx.coroutines.delay
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.silent.vpn.vk.VkOAuthActivity
 
 /** Основной UI — монтируется только после splash, чтобы не блокировать первый кадр ViewModel-ом. */
 @Composable
@@ -55,6 +59,8 @@ fun MainActivityRoot(
     val bootstrapConnecting by vm.bootstrapConnecting.collectAsState()
     val bootstrapReady by vm.bootstrapReady.collectAsState()
     val bootstrapSecondsLeft by vm.bootstrapSecondsLeft.collectAsState()
+    val vkAccountBusy by vm.vkAccountBusy.collectAsState()
+    val vkAccountMsg by vm.vkAccountMsg.collectAsState()
     val sessionDeviceId by vm.sessionDeviceId.collectAsState()
     val updateInfo by vm.updateInfo.collectAsState()
     val updateProgress by vm.updateProgress.collectAsState()
@@ -106,6 +112,19 @@ fun MainActivityRoot(
 
     CompositionLocalProvider(LocalIsTv provides isTv) {
         var appearanceDark by remember { mutableStateOf(vm.repository.getAppearanceMode() == "dark") }
+        // CALL IN: запасной вход через аккаунт VK. Успех включает запасной путь,
+        // отказ оставляет основной (VK Teams) без изменений.
+        val vkLoginLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult(),
+        ) { result ->
+            if (result.resultCode == Activity.RESULT_OK) {
+                val token = result.data?.getStringExtra(VkOAuthActivity.EXTRA_ACCESS_TOKEN)
+                val userId = result.data?.getLongExtra(VkOAuthActivity.EXTRA_USER_ID, 0L) ?: 0L
+                vm.onVkAccountLinked(token, userId, activity)
+            } else {
+                vm.onVkLoginFailed(result.data?.getStringExtra(VkOAuthActivity.EXTRA_ERROR))
+            }
+        }
         val appearanceMode = if (appearanceDark) AppearanceMode.DARK else AppearanceMode.LIGHT
         SilentTheme(themeData = theme, darkTheme = appearanceDark) {
             Box(
@@ -146,6 +165,16 @@ fun MainActivityRoot(
                         onSyncBootstrap = {
                             vm.reconcileLoginBootstrapSession(activity)
                             vm.ensureBootstrapForAuthFlow(activity)
+                        },
+                        vkAccountReady = vm.vkAccountReady,
+                        vkAccountBusy = vkAccountBusy,
+                        vkAccountMsg = vkAccountMsg,
+                        onCallIn = {
+                            if (vm.vkAccountReady) {
+                                vm.vkAccountLogout(activity)
+                            } else {
+                                vkLoginLauncher.launch(vm.vkLoginIntent(activity))
+                            }
                         },
                         onCloseApp = {
                             vm.shutdownBeforeExit(activity)

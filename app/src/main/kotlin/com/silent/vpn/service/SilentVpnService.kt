@@ -574,19 +574,34 @@ class SilentVpnService : Service() {
             ).silentRepository().getBootstrapHash()?.trim().orEmpty()
             val isBootstrap = forceBootstrap || deviceId.startsWith("boot:")
             val rawHashes = HashParser.normalizeList(hashes).filter { it.isNotBlank() }.distinct()
-            val savedServerHashes = if (isBootstrap) emptyList() else loadSavedServerHashes()
+            // Хеши задаёт приложение: слоты VK Teams (основной путь, 1 для временного
+            // VPN и 6 для основного) либо звонок аккаунта VK (запасной). Серверные хеши
+            // и зашитый в сборку хеш больше не используются.
+            val launchRepo = EntryPointAccessors.fromApplication(
+                applicationContext,
+                AppEntryPoint::class.java,
+            ).silentRepository()
+            val appManaged = launchRepo.usesAppManagedHashes()
             val wdttHashes = when {
+                appManaged && isBootstrap -> listOfNotNull(launchRepo.getBootstrapHash()?.trim())
+                appManaged -> launchRepo.mainVpnServerHashes()
                 isBootstrap -> {
                     val h = rawHashes.firstOrNull { it.isNotBlank() }
                         ?: bootHash.takeIf { it.isNotBlank() }
                     listOfNotNull(h?.trim()?.takeIf { it.isNotBlank() })
                 }
-                savedServerHashes.isNotEmpty() -> savedServerHashes
-                else -> rawHashes
-                    .filter { bootHash.isEmpty() || it != bootHash }
-                    .take(HashChannelHelper.MAX_HASHES)
+                else -> {
+                    val savedServerHashes = loadSavedServerHashes()
+                    if (savedServerHashes.isNotEmpty()) {
+                        savedServerHashes
+                    } else {
+                        rawHashes
+                            .filter { bootHash.isEmpty() || it != bootHash }
+                            .take(HashChannelHelper.MAX_HASHES)
+                    }
+                }
             }
-            val savedActive = loadSavedActiveServerHashCount()
+            val savedActive = if (appManaged) 0 else loadSavedActiveServerHashCount()
             val activeHashCount = if (isBootstrap) {
                 1
             } else {
@@ -633,10 +648,6 @@ class SilentVpnService : Service() {
                 )
             }
 
-            val launchRepo = EntryPointAccessors.fromApplication(
-                applicationContext,
-                AppEntryPoint::class.java,
-            ).silentRepository()
             val vkCred = launchRepo.resolveVkCredLaunchParams()
 
             WdttTunnelManager.traceApp(

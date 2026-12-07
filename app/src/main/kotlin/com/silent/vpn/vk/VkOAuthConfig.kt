@@ -1,11 +1,14 @@
 package com.silent.vpn.vk
 
 object VkOAuthConfig {
-    const val CLIENT_ID = 6287487
-    const val CLIENT_SECRET = "VeWdmVclDCtn6ihuP1nt"
-    const val REDIRECT_URI = "https://oauth.vk.com/blank.html"
+    /** Клиент VK Звонков для входа с телефона (implicit token). */
+    const val CLIENT_ID = 7793118
+    const val CLIENT_SECRET = ""
+    const val SCOPE = "1073737727"
+    const val API_VERSION = "5.199"
+    const val REDIRECT_URI = "https://oauth.vk.ru/blank.html"
 
-    /** Обычный Chrome Mobile — иначе VK предлагает «войти через приложение» (vkontakte://). */
+    /** Обычный Chrome Mobile — иначе VK предлагает «войти через приложение». */
     const val OAUTH_WEB_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 

@@ -86,3 +86,17 @@ func RequestConfig(conn net.Conn, localPort, deviceID, password string) (string,
 
 	return parseConfigReply(string(b[:n]))
 }
+
+// maskConfigSecret скрывает приватный ключ WireGuard в строке конфига,
+// которая попадает в stdout. Остальные поля проходят как есть.
+func maskConfigSecret(line string) string {
+	trimmed := strings.TrimSpace(line)
+	lower := strings.ToLower(trimmed)
+	if !strings.HasPrefix(lower, "privatekey") {
+		return line
+	}
+	if idx := strings.IndexAny(trimmed, "=:"); idx != -1 {
+		return strings.TrimSpace(trimmed[:idx+1]) + " <скрыт>"
+	}
+	return "PrivateKey = <скрыт>"
+}

@@ -10,6 +10,7 @@ import com.silent.vpn.data.DnsSettings
 import com.silent.vpn.data.HashChannelHelper
 import com.silent.vpn.data.SilentPrefs
 import com.silent.vpn.data.SilentRepository
+import com.silent.vpn.di.AppEntryPoint
 import com.silent.vpn.policy.ApiOverlayLease
 import com.silent.vpn.service.VpnSessionState
 import com.silent.vpn.util.DebugLog
@@ -34,6 +35,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import dagger.hilt.android.EntryPointAccessors
 
 /**
  * WDTT-туннель — логика как в [proxy-turn-vk-android](https://github.com/amurcanov/proxy-turn-vk-android):
@@ -490,13 +492,17 @@ object WdttTunnelManager {
                             params.activeHashCount.coerceIn(1, HashChannelHelper.MAX_HASHES),
                         )
                     }
+                    val teamsMode = params.vkAuthMode.equals("teams", ignoreCase = true)
+                    val accountMode = params.vkAuthMode.equals("vk-account", ignoreCase = true)
                     val hashList = HashChannelHelper.hashesForLibclient(params.vkHashes, workers)
-                    if (hashList.isEmpty()) {
+                    if (hashList.isEmpty() && !teamsMode) {
                         updateLog("hash_error", "Ошибка: хеш не указан", 99, true)
                         lastError.value = "Нет VK-хешей"
                         running.value = false
                         return@withLock
                     }
+                    // В режиме teams ссылка на звонок не нужна: libclient сам подставит слот.
+                    val launchHashes = hashList.ifEmpty { listOf(com.silent.vpn.data.SilentRepository.VK_TEAMS_SLOT_BOOTSTRAP) }
                     if (params.wdttPassword.isBlank()) {
                         updateLog("password_error", "Ошибка: пароль WDTT не указан", 99, true)
                         lastError.value = "Пароль WDTT не задан"
@@ -504,10 +510,16 @@ object WdttTunnelManager {
                         return@withLock
                     }
 
-                    sessionVkHashes = hashList
+                    sessionVkHashes = launchHashes
                     updateLog(
                         "config_info",
-                        "[${if (isBootstrapMode) "Bootstrap" else "Основной"}] Хешей=${hashList.size}, Потоков=$workers",
+                        "[${if (isBootstrapMode) "Bootstrap" else "Основной"}] " +
+                            when {
+                                teamsMode -> "VK Teams: слотов=${launchHashes.size}"
+                                accountMode -> "Аккаунт VK: звонок=${launchHashes.firstOrNull()?.take(8)}…"
+                                else -> "Хешей=${launchHashes.size}"
+                            } +
+                            ", Потоков=$workers",
                         1,
                     )
                     updateLog(
@@ -540,7 +552,7 @@ object WdttTunnelManager {
                         addAll(
                             listOf(
                                 "-peer", "${params.serverIp}:${params.serverPort}",
-                                "-vk", hashList.joinToString(","),
+                                "-vk", launchHashes.joinToString(","),
                                 "-n", workers.toString(),
                                 "-listen", "127.0.0.1:${params.listenPort}",
                                 "-device-id", params.deviceId,
@@ -550,6 +562,26 @@ object WdttTunnelManager {
                             ),
                         )
                         if (params.adaptiveRelays && !params.isBootstrap) add("-adaptive-relays")
+                        if (params.vkAuthMode.equals("teams", ignoreCase = true)) {
+                            // Креды живут ~8 ч: переподключение берёт их из файла, без нового гостя.
+                            add("-teams-cache")
+                            add(appContext.filesDir.absolutePath)
+                        }
+                        if (accountMode) {
+                            // Запасной путь: токен аккаунта VK. Один его звонок даёт до 15 наборов TURN.
+                            val token = runCatching {
+                                EntryPointAccessors.fromApplication(appContext, AppEntryPoint::class.java)
+                                    .silentRepository().getVkAccessToken()
+                            }.getOrNull().orEmpty()
+                            if (token.isBlank()) {
+                                updateLog("account_token_error", "Нет токена аккаунта VK — войдите через CALL IN", 99, true)
+                                lastError.value = "Нет токена аккаунта VK"
+                                running.value = false
+                                return@withLock
+                            }
+                            add("-vk-access-token")
+                            add(token)
+                        }
                         systemDnsForLibclient(appContext, physicalNetwork).let { dns ->
                             add("-sys-dns")
                             add(dns)
@@ -629,6 +661,8 @@ object WdttTunnelManager {
 
     private fun sanitizeVkAuthMode(mode: String): String = when (mode.lowercase()) {
         "legacy" -> "legacy"
+        "teams" -> "teams"
+        "vk-account" -> "vk-account"
         else -> "vkcalls"
     }
 
@@ -1611,12 +1645,25 @@ object WdttTunnelManager {
                             CaptchaWebViewManager.cancelCurrentSolve()
                             rampStuckSince = System.currentTimeMillis()
                         } else if (!captchaInProgress && !captchaManualInProgress) {
-                            updateLog(
-                                "ramp_stuck",
-                                "⚠ Воркеры $workers/$totalWorkers — ждём капчу VK (группы 2+)",
-                                50,
-                                true,
-                            )
+                            // В VK Teams капчи нет: группы 2+ добирают каналы дольше первой
+                            // (каскад, очередь TURN). Это не ошибка — туннель уже работает.
+                            val mode = params.vkAuthMode.orEmpty()
+                            if (mode.equals("teams", ignoreCase = true) || mode.equals("vk-account", ignoreCase = true)) {
+                                // Капчи в этих режимах нет: группы 2+ добирают каналы дольше первой.
+                                updateLog(
+                                    "ramp_wait",
+                                    "ℹ Воркеры $workers/$totalWorkers — добор каналов",
+                                    3,
+                                    false,
+                                )
+                            } else {
+                                updateLog(
+                                    "ramp_stuck",
+                                    "⚠ Воркеры $workers/$totalWorkers — ждём капчу VK (группы 2+)",
+                                    50,
+                                    true,
+                                )
+                            }
                             rampStuckSince = System.currentTimeMillis()
                         }
                     }
@@ -1819,6 +1866,10 @@ object WdttTunnelManager {
      */
     fun applyUpdatedVkHashes(context: Context, hashes: List<String>): Boolean {
         if (isBootstrapMode) return false
+        // Хеши задаёт приложение (слоты VK Teams или звонок аккаунта VK):
+        // серверных хешей нет, туннель по обновлению с сервера не перезапускаем.
+        val mode = lastParams?.vkAuthMode.orEmpty()
+        if (mode.equals("teams", ignoreCase = true) || mode.equals("vk-account", ignoreCase = true)) return false
         if (!tunnelReady.value || !running.value) return false
         if (isWorkerRampUpActive()) return false
         if (isCaptchaInProgress() || ManlCaptchaWebViewManager.isCaptchaPending) return false

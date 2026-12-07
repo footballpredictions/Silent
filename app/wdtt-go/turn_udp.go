@@ -38,8 +38,9 @@ func validatedTURNURL(raw string) (string, error) {
 	return strings.TrimSpace(raw), nil
 }
 
-func selectUDPEndpoint(urls []string, sessionID int, hostOverride, portOverride string) (udpEndpoint, error) {
+func turnUDPEndpoints(urls []string, hostOverride, portOverride string) ([]udpEndpoint, error) {
 	var options []udpEndpoint
+	seen := make(map[udpEndpoint]struct{}, len(urls))
 	for _, raw := range urls {
 		endpoint, err := parseUDPEndpoint(raw)
 		if err != nil {
@@ -51,41 +52,50 @@ func selectUDPEndpoint(urls []string, sessionID int, hostOverride, portOverride 
 		if portOverride != "" {
 			port, err := strconv.Atoi(portOverride)
 			if err != nil || port < 1 || port > 65535 {
-				return udpEndpoint{}, fmt.Errorf("invalid TURN port override")
+				return nil, fmt.Errorf("invalid TURN port override")
 			}
 			endpoint.Port = portOverride
 		}
-		options = append(options, endpoint)
+		if _, exists := seen[endpoint]; !exists {
+			seen[endpoint] = struct{}{}
+			options = append(options, endpoint)
+		}
 	}
 	if len(options) == 0 {
-		return udpEndpoint{}, fmt.Errorf("провайдер не выдал UDP-адрес TURN")
+		return nil, fmt.Errorf("провайдер не выдал UDP-адрес TURN")
 	}
-	if sessionID < 0 {
-		sessionID = 0
-	}
-	return options[sessionID%len(options)], nil
+	return options, nil
 }
 
-func dialUDPTURN(ctx context.Context, urls []string, sessionID int, params *TurnParams) (net.PacketConn, udpEndpoint, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, udpEndpoint{}, err
-	}
-	endpoint, err := selectUDPEndpoint(urls, sessionID, params.Host, params.Port)
+func orderedTurnUDPEndpoints(urls []string, sessionID int, hostOverride, portOverride string) ([]udpEndpoint, error) {
+	options, err := turnUDPEndpoints(urls, hostOverride, portOverride)
 	if err != nil {
-		return nil, endpoint, err
+		return nil, err
+	}
+	start := max(sessionID, 0) % len(options)
+	if start == 0 {
+		return options, nil
+	}
+	ordered := append(make([]udpEndpoint, 0, len(options)), options[start:]...)
+	return append(ordered, options[:start]...), nil
+}
+
+func dialUDPTURN(ctx context.Context, endpoint udpEndpoint) (net.PacketConn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	remote, err := resolveUDPAddrNoRoute("udp", net.JoinHostPort(endpoint.Host, endpoint.Port))
 	if err != nil {
-		return nil, endpoint, fmt.Errorf("TURN UDP resolve: %w", err)
+		return nil, fmt.Errorf("TURN UDP resolve: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, endpoint, err
+		return nil, err
 	}
 	conn, err := dialUDPForTURN(ctx, remote)
 	if err != nil {
-		return nil, endpoint, fmt.Errorf("TURN UDP connect: %w", err)
+		return nil, fmt.Errorf("TURN UDP connect: %w", err)
 	}
 	_ = conn.SetReadBuffer(socketBufSize)
 	_ = conn.SetWriteBuffer(socketBufSize)
-	return &connectedUDPConn{conn}, endpoint, nil
+	return &connectedUDPConn{conn}, nil
 }

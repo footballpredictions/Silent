@@ -94,8 +94,8 @@ android {
         }
         minSdk = 24
         targetSdk = 35
-        versionCode = 176
-        versionName = "1.0.176"
+        versionCode = 178
+        versionName = "1.0.178"
         testInstrumentationRunner = "com.silent.vpn.HiltTestRunner"
         // Не сбрасывать данные приложения при каждом прогоне — сохраняется логин/VPN-разрешение.
         testInstrumentationRunnerArguments["clearPackageData"] = "false"

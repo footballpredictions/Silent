@@ -1,9 +1,12 @@
 package main
 
 import (
+	"errors"
 	"math/rand"
 	"strings"
 	"time"
+
+	"github.com/pion/stun/v3"
 )
 
 func shouldStopWorker(errStrLower string, attempt int) bool {
@@ -13,13 +16,8 @@ func shouldStopWorker(errStrLower string, attempt int) bool {
 }
 
 func isTurnQuotaError(err error) bool {
-	if err == nil {
-		return false
-	}
-	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "quota") ||
-		strings.Contains(s, "486") ||
-		strings.Contains(s, "квота")
+	var response *stun.TurnError
+	return errors.As(err, &response) && response.ErrorCodeAttr.Code == stun.CodeAllocQuotaReached
 }
 
 func shouldRefreshTurnCreds(errStrLower string) bool {
@@ -39,15 +37,50 @@ func shouldRefreshTurnCreds(errStrLower string) bool {
 		strings.Contains(errStrLower, "error 508")
 }
 
+func sameTURNURLSet(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	seen := make(map[string]int, len(left))
+	for _, item := range left {
+		seen[item]++
+	}
+	for _, item := range right {
+		seen[item]--
+		if seen[item] < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// nextHashCredentials moves a quota-blocked group to another hash.
+// 27-per-hash is only the old client slider, not a VK quota, so a paused
+// grant must not keep the workers on that hash's TURN servers.
+func nextHashCredentials(hashCount, cursor int, paused []string, fetch func(int) (*Credentials, error)) (*Credentials, int, bool) {
+	if hashCount < 2 || fetch == nil {
+		return nil, cursor, false
+	}
+	for step := 1; step <= hashCount; step++ {
+		index := (cursor + step) % hashCount
+		creds, err := fetch(index)
+		if err != nil || creds == nil || len(creds.TurnURLs) == 0 {
+			continue
+		}
+		if sameTURNURLSet(creds.TurnURLs, paused) {
+			continue
+		}
+		return creds, index, true
+	}
+	return nil, cursor, false
+}
+
 func sessionRetryDelay(sessErr error) time.Duration {
 	if sessErr == nil {
 		return time.Duration(5+rand.Intn(11)) * time.Second
 	}
 	if strings.Contains(sessErr.Error(), "WRAP_AUTH_TIMEOUT") {
 		return time.Duration(300+rand.Intn(700)) * time.Millisecond
-	}
-	if isTurnQuotaError(sessErr) {
-		return time.Duration(30+rand.Intn(31)) * time.Second
 	}
 	return time.Duration(5+rand.Intn(11)) * time.Second
 }

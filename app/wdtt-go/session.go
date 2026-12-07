@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -19,9 +20,11 @@ import (
 )
 
 const (
-	workerSendBuf      = 2048 // как PC 1.0.154 — Telegram/file bursts
-	sessionReadTimeout = 30 * time.Minute
-	readBufSize        = 1600
+	workerSendBuf       = 2048 // как PC 1.0.154 — Telegram/file bursts
+	sessionReadTimeout  = 30 * time.Minute
+	readBufSize         = 1600
+	allocateCancelGrace = 750 * time.Millisecond
+	relayReleaseGrace   = 650 * time.Millisecond
 )
 
 func socketBufSizeBytes() int {
@@ -34,6 +37,7 @@ func socketBufSizeBytes() int {
 }
 
 var socketBufSize = socketBufSizeBytes()
+var errTurnCredentialsExpired = errors.New("expired TURN credentials")
 
 const (
 	keepaliveByte       = 0xFF
@@ -61,6 +65,22 @@ func (n *NullLogger) Warnf(_ string, _ ...interface{})  {}
 func (n *NullLogger) Error(_ string)                    {}
 func (n *NullLogger) Errorf(_ string, _ ...interface{}) {}
 
+// Pion reports failed TURN renewals through its logger. The worker must
+// leave the dispatcher and release the allocation so its slot can be reused.
+type turnRenewalLogger struct {
+	NullLogger
+	closeSession func()
+}
+
+func (l *turnRenewalLogger) NewLogger(_ string) logging.LeveledLogger { return l }
+
+func (l *turnRenewalLogger) Warnf(format string, _ ...interface{}) {
+	switch format {
+	case "Failed to refresh allocation: %s", "Failed to refresh permissions: %s":
+		l.closeSession()
+	}
+}
+
 // connectedUDPConn — обёртка для connected UDP socket → PacketConn
 type connectedUDPConn struct{ *net.UDPConn }
 
@@ -78,6 +98,96 @@ func RunSession(
 	creds *Credentials,
 	deviceID, password string,
 	stats *Stats,
+) (bool, error) {
+	if len(creds.TurnURLs) == 0 {
+		return false, fmt.Errorf("нет TURN URL в учетных данных")
+	}
+	endpoints, err := orderedTurnUDPEndpoints(creds.TurnURLs, sessionID, tp.Host, tp.Port)
+	if err != nil {
+		return false, err
+	}
+	run := func(endpoint udpEndpoint, waitQuota bool) (bool, error) {
+		return runSessionOnTurnEndpoint(ctx, tp, peer, d, localPort, getConfig, configCh,
+			sessionID, creds, deviceID, password, stats, endpoint, waitQuota)
+	}
+	renew := func(current []udpEndpoint) ([]udpEndpoint, bool) {
+		if creds == nil || creds.Renew == nil {
+			return nil, false
+		}
+		next, ok := creds.Renew()
+		if !ok || next == nil || len(next.TurnURLs) == 0 {
+			return nil, false
+		}
+		parsed, err := turnUDPEndpoints(next.TurnURLs, tp.Host, tp.Port)
+		if err != nil || len(parsed) == 0 || sameTURNEndpoints(parsed, current) {
+			return nil, false
+		}
+		*creds = *next
+		return parsed, true
+	}
+	return runOnGrantedTURNEndpoints(ctx, endpoints, func() bool { return creds.expired(time.Now()) }, renew, run)
+}
+
+func sameTURNEndpoints(left, right []udpEndpoint) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	seen := make(map[udpEndpoint]int, len(left))
+	for _, endpoint := range left {
+		seen[endpoint]++
+	}
+	for _, endpoint := range right {
+		seen[endpoint]--
+		if seen[endpoint] < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func runOnGrantedTURNEndpoints(ctx context.Context, endpoints []udpEndpoint, expired func() bool, renew func([]udpEndpoint) ([]udpEndpoint, bool), run func(udpEndpoint, bool) (bool, error)) (bool, error) {
+	for ctx.Err() == nil {
+		var blocked error
+		for _, endpoint := range endpoints {
+			delivered, err := run(endpoint, false)
+			var paused *turnAllocationPause
+			if !errors.As(err, &paused) {
+				return delivered, err
+			}
+			blocked = err
+		}
+		if renew != nil {
+			if next, ok := renew(endpoints); ok {
+				endpoints = next
+				continue
+			}
+		}
+		// This grant's servers refused. Skip them now; the per-server gate
+		// still blocks a second Allocate until the minute cooldown ends.
+		// Набор, который истечёт раньше конца паузы, ждать бессмысленно —
+		// группе нужен новый, иначе воркер займёт слот и уйдёт в ожидание впустую.
+		if expired != nil && expired() {
+			return false, errTurnCredentialsExpired
+		}
+		return false, blocked
+	}
+	return false, ctx.Err()
+}
+
+func runSessionOnTurnEndpoint(
+	ctx context.Context,
+	tp *TurnParams,
+	peer *net.UDPAddr,
+	d *Dispatcher,
+	localPort string,
+	getConfig bool,
+	configCh chan<- string,
+	sessionID int,
+	creds *Credentials,
+	deviceID, password string,
+	stats *Stats,
+	endpoint udpEndpoint,
+	waitQuota bool,
 ) (configDelivered bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -86,16 +196,20 @@ func RunSession(
 		}
 	}()
 
-	if len(creds.TurnURLs) == 0 {
-		return false, fmt.Errorf("нет TURN URL в учетных данных")
-	}
-	turnConn, endpoint, err := dialUDPTURN(ctx, creds.TurnURLs, sessionID, tp)
+	var reserved bool
+	sessCtx, sessCancel := context.WithCancel(ctx)
+	defer sessCancel()
+	defer func() {
+		if reserved {
+			stats.turnLimit.release()
+		}
+	}()
+	turnConn, err := dialUDPTURN(ctx, endpoint)
 	if err != nil {
 		return false, err
 	}
-	defer turnConn.Close()
-	stopTransport := context.AfterFunc(ctx, func() { _ = turnConn.Close() })
-	defer stopTransport()
+	closeTransport := sync.OnceFunc(func() { _ = turnConn.Close() })
+	defer closeTransport()
 	turnAddr := net.JoinHostPort(endpoint.Host, endpoint.Port)
 	remoteAddress := turnAddr
 	if remote, ok := turnConn.(interface{ RemoteAddr() net.Addr }); ok && remote.RemoteAddr() != nil {
@@ -119,8 +233,13 @@ func RunSession(
 		Username:               creds.User,
 		Password:               creds.Pass,
 		RequestedAddressFamily: addrFamily,
-		LoggerFactory:          &NullLoggerFactory{},
-		Net:                    mobileNet{},
+		LoggerFactory: &turnRenewalLogger{closeSession: sync.OnceFunc(func() {
+			if sessCtx.Err() == nil {
+				log.Printf("[ВОРКЕР #%d] TURN: продление канала не подтверждено, выполняем переподключение", sessionID)
+				sessCancel()
+			}
+		})},
+		Net: mobileNet{},
 	})
 	if err != nil {
 		return false, fmt.Errorf("TURN клиент: %w", err)
@@ -131,18 +250,77 @@ func RunSession(
 		return false, fmt.Errorf("TURN Listen: %w", err)
 	}
 
-	relay, err := tc.Allocate()
-	if err != nil {
-		if isAuthError(err) {
-			handleAuthError(creds.CacheStreamID)
+	relay, err := allocateTURN(ctx, remoteAddress, waitQuota, func() time.Time {
+		return creds.ExpiresAt
+	}, func() (net.PacketConn, error) {
+		if stats.turnLimit != nil {
+			if err := stats.turnLimit.reserve(); err != nil {
+				return nil, err
+			}
+			reserved = true
 		}
-		errStr := err.Error()
-		if strings.Contains(errStr, "Quota") || strings.Contains(errStr, "486") {
+		// A request already sent to TURN can succeed after cancellation. Keep
+		// the socket briefly so we can receive the result and release it.
+		finished := make(chan struct{})
+		stopAbort := context.AfterFunc(ctx, func() {
+			timer := time.NewTimer(allocateCancelGrace)
+			defer timer.Stop()
+			select {
+			case <-finished:
+			case <-timer.C:
+				closeTransport()
+				tc.Close()
+			}
+		})
+		defer close(finished)
+		defer stopAbort()
+		return tc.Allocate()
+	})
+	if err != nil {
+		if errors.Is(err, errTurnCredentialsExpired) {
+			return false, err
+		}
+		if isTurnQuotaError(err) {
 			return false, fmt.Errorf("TURN квота: %w", err)
+		}
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if isAuthError(err) {
+			// В режиме teams сохранённый набор слота бракуем сразу: следующий
+			// GetCreds зарегистрирует нового гостя, а не возьмёт тот же из диска.
+			if getVKAuthMode() == vkAuthModeTeams {
+				dropTeamsCredsOnAuthError(creds.Slot)
+				log.Printf("[СЕССИЯ #%d] TURN отклонил Teams-креды (слот %q), запрашиваем новые", sessionID, creds.Slot)
+			} else {
+				handleAuthError(creds.CacheStreamID)
+			}
 		}
 		return false, fmt.Errorf("TURN Allocate: %w", err)
 	}
-	defer relay.Close()
+	stats.allocatedRelays.Add(1)
+	if getVKAuthMode() == vkAuthModeTeams {
+		teamsMarkReady(teamsSlotID(creds.Slot))
+	}
+	closeRelay := sync.OnceFunc(func() {
+		if relay.Close() == nil {
+			// Pion sends the zero-lifetime Refresh asynchronously. Leave its
+			// socket and transaction timer alive for retransmissions.
+			time.Sleep(relayReleaseGrace)
+		}
+		stats.allocatedRelays.Add(-1)
+	})
+	defer closeRelay()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	// Closing the relay sends TURN Refresh(LIFETIME=0) over the live socket.
+	stopAllocatedTransport := context.AfterFunc(sessCtx, func() {
+		closeRelay()
+		tc.Close()
+		closeTransport()
+	})
+	defer stopAllocatedTransport()
 
 	// Reset error count on successful allocation
 	getStreamCache(creds.CacheStreamID).errorCount.Store(0)
@@ -151,8 +329,13 @@ func RunSession(
 
 	// Pipe для DTLS ↔ TURN relay
 	pipeA, pipeB := connutil.AsyncPacketPipe()
-
-	sessCtx, sessCancel := context.WithCancel(ctx)
+	closePipe := sync.OnceFunc(func() {
+		_ = pipeA.Close()
+		_ = pipeB.Close()
+	})
+	defer closePipe()
+	stopPipe := context.AfterFunc(sessCtx, closePipe)
+	defer stopPipe()
 	defer sessCancel()
 
 	// Keepalive goroutine (TURN binding request)
@@ -203,12 +386,6 @@ func RunSession(
 		obfsCfg = NewObfsConfig()
 		obfsWriteState = NewObfsState()
 	}
-
-	stopRelay := context.AfterFunc(sessCtx, func() {
-		_ = relay.SetDeadline(time.Now())
-		_ = pipeA.SetDeadline(time.Now())
-	})
-	defer stopRelay()
 
 	// relay → pipeA (UNWRAP: strip RTP header + decrypt)
 	go func() {
@@ -315,9 +492,6 @@ func RunSession(
 	}
 	log.Printf("[ВОРКЕР #%d] [DTLS] Соединение установлено ✓", sessionID)
 
-	stats.IncActive()
-	defer stats.DecActive()
-
 	// Запрос конфига
 	if getConfig && configCh != nil {
 		conf, confErr := RequestConfig(dtlsConn, localPort, deviceID, password)
@@ -341,8 +515,6 @@ func RunSession(
 		}
 	}
 
-	log.Printf("[ВОРКЕР #%d] [READY] Туннель готов к работе ✓", sessionID)
-
 	// Регистрация в диспетчере
 	slot := &WorkerSlot{
 		ID:      sessionID,
@@ -350,20 +522,21 @@ func RunSession(
 		quality: quality,
 	}
 	d.Register(slot)
-	defer d.Unregister(slot)
+	stats.IncActive()
+	defer func() {
+		d.Unregister(slot)
+		stats.DecActive()
+	}()
+	log.Printf("[ВОРКЕР #%d] [READY] Туннель готов к работе ✓", sessionID)
 
 	// Proxy DTLS ↔ Dispatcher
 	var proxyWg sync.WaitGroup
 	proxyWg.Add(3) // +1 for keepalive goroutine
 
-	stopDTLS := context.AfterFunc(sessCtx, func() {
-		_ = dtlsConn.SetDeadline(time.Now())
-	})
-	defer stopDTLS()
-
 	// DTLS Keepalive + periodic GETCONF (LTE: HTTP overlay cannot revoke access)
 	go func() {
 		defer proxyWg.Done()
+		defer sessCancel()
 		t := newRelayMaintenanceTicker(keepaliveInterval, sessionID)
 		defer t.Stop()
 		ping := []byte{keepaliveByte}
@@ -464,8 +637,6 @@ func RunSession(
 	sessCancel()
 	relayWg.Wait()
 	sessionWg.Wait()
-	_ = pipeA.Close()
-	_ = pipeB.Close()
 	log.Printf("[СЕССИЯ #%d] Завершена", sessionID)
 	return configDelivered, nil
 }

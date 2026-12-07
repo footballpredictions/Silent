@@ -843,7 +843,7 @@ func isWebViewCaptchaTimeout(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "timed out")
 }
 
-// в”Ђв”Ђв”Ђ GetCreds returns TURN credentials for a given stream в”Ђв”Ђв”Ђ
+// ─── GetCreds returns TURN credentials for a given stream ───
 
 func GetCreds(ctx context.Context, link string, streamID int) (user, pass string, urls []string, err error) {
 	defer func() {
@@ -852,7 +852,23 @@ func GetCreds(ctx context.Context, link string, streamID int) (user, pass string
 			err = fmt.Errorf("creds panic: %v", r)
 		}
 	}()
+	if getVKAuthMode() == vkAuthModeTeams {
+		creds, teamsErr := fetchTeamsCredentials(ctx, link, streamID)
+		if teamsErr != nil {
+			return "", "", nil, teamsErr
+		}
+		return creds.Username, creds.Password, creds.ServerAddrs, nil
+	}
 	return getVkCredsCached(ctx, link, streamID)
+}
+
+// dropTeamsCredsOnAuthError сбрасывает сохранённые Teams-креды слота, если TURN
+// отклонил их как недействительные (437/441/442).
+func dropTeamsCredsOnAuthError(slot string) {
+	if getVKAuthMode() != vkAuthModeTeams {
+		return
+	}
+	dropTeamsStored(teamsSlotID(slot))
 }
 
 // в”Ђв”Ђв”Ђ DNS dialer setup в”Ђв”Ђв”Ђ

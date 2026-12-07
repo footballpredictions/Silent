@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net"
 	"strings"
@@ -64,14 +65,42 @@ func WorkerGroup(
 		return
 	}
 
-	hash := tp.Hashes[hashIndex%len(tp.Hashes)]
+	hashCursor := hashIndex % len(tp.Hashes)
+	hash := tp.Hashes[hashCursor]
 	shortHash := hash
 	if len(shortHash) > 8 {
 		shortHash = shortHash[:8]
 	}
 	log.Printf("[ГРУППА #%d] Запрос кредов (хеш: %s...)", groupID, shortHash)
 
-	credStreamID := groupID * 100
+	fetchHashCreds := func(ctx context.Context, index int) (*Credentials, error) {
+		if len(tp.Hashes) == 0 {
+			return nil, errors.New("нет VK-хешей")
+		}
+		index %= len(tp.Hashes)
+		slot := tp.Hashes[index]
+		streamID := groupID*1000 + index*streamsPerCache
+		user, pass, urls, err := GetCreds(ctx, slot, streamID)
+		if err != nil {
+			return nil, err
+		}
+		return &Credentials{
+			User: user, Pass: pass, TurnURLs: urls,
+			CacheStreamID: streamID, Slot: slot, ExpiresAt: teamsCredsExpiry(slot),
+		}, nil
+	}
+	fetchCreds := func(ctx context.Context) (*Credentials, error) {
+		// Запасной режим (аккаунт VK): набор параметров выдаёт брокер —
+		// один звонок аккаунта, до 15 разных наборов, без Teams-кэша.
+		if accountGrants != nil {
+			creds, ok := accountGrants.differentFrom(ctx, nil)
+			if !ok || creds == nil {
+				return nil, errors.New("нет нового набора TURN")
+			}
+			return creds, nil
+		}
+		return fetchHashCreds(ctx, hashCursor)
+	}
 	var handoffOnce sync.Once
 	handoff := func(success bool) {
 		handoffOnce.Do(func() {
@@ -81,21 +110,19 @@ func WorkerGroup(
 			delay := time.Duration(groupHandoffMs) * time.Millisecond
 			if !success {
 				delay /= 2
+			} else if signalReady == stats.turnSparesReady {
+				delay = max(delay, time.Duration(workersPerGroup*workerStaggerMs)*time.Millisecond)
 			}
 			go func() {
-				time.Sleep(delay)
+				if sleepCtx(ctx, delay) != nil {
+					return
+				}
 				safeCloseChan(signalReady)
 				log.Printf("[ГРУППА #%d] Передача эстафеты следующей группе (креды=%t)", groupID, success)
 			}()
 		})
 	}
-	creds, err := acquireGroupCredentials(ctx, groupID, func(ctx context.Context) (*Credentials, error) {
-		user, pass, urls, err := GetCreds(ctx, hash, credStreamID)
-		if err != nil {
-			return nil, err
-		}
-		return &Credentials{User: user, Pass: pass, TurnURLs: urls, CacheStreamID: credStreamID}, nil
-	}, func() { handoff(false) })
+	creds, err := acquireGroupCredentials(ctx, groupID, fetchCreds, func() { handoff(false) })
 	if err != nil {
 		if ctx.Err() != nil {
 			return
@@ -106,56 +133,71 @@ func WorkerGroup(
 	}
 
 	log.Printf("[ГРУППА #%d] Креды OK, TURN: %v, %d воркеров", groupID, creds.TurnURLs, len(workerIDs))
-	if _, err := selectUDPEndpoint(creds.TurnURLs, 0, tp.Host, tp.Port); err != nil {
+	endpoints, err := turnUDPEndpoints(creds.TurnURLs, tp.Host, tp.Port)
+	if err != nil {
 		log.Printf("[ГРУППА #%d] %v", groupID, err)
 		handoff(false)
 		return
 	}
+	if len(endpoints) > 1 {
+		stats.groupsWithAlternates.Add(1)
+	}
+	stats.readyGroups.Add(1)
 
 	var configRequestInFlight int32
 	var wg sync.WaitGroup
 	var credsMu sync.RWMutex
 	var refreshMu sync.Mutex
-	var lastCredRefresh atomic.Int64
+	var lastCredRefresh time.Time
 
-	refreshCreds := func(reason string) bool {
+	refreshCreds := func(reason string, expiredOnly bool) bool {
 		refreshMu.Lock()
 		defer refreshMu.Unlock()
 
-		now := time.Now().Unix()
-		last := lastCredRefresh.Load()
-		if last > 0 && now-last < 15 {
-			log.Printf("[TURN] Креды уже обновлялись %d сек назад, ждём следующий retry (%s)", now-last, reason)
-			return true
+		if ctx.Err() != nil {
+			return false
 		}
-
-		getStreamCache(credStreamID).invalidate(credStreamID)
-		u, p, urls, refreshErr := GetCreds(ctx, hash, credStreamID)
+		if expiredOnly {
+			credsMu.RLock()
+			fresh := !creds.expired(time.Now())
+			credsMu.RUnlock()
+			if fresh {
+				return true
+			}
+		}
+		if time.Since(lastCredRefresh) < 15*time.Second {
+			return false
+		}
+		defer func() { lastCredRefresh = time.Now() }()
+		if !expiredOnly {
+			credsMu.RLock()
+			streamID := creds.CacheStreamID
+			credsMu.RUnlock()
+			getStreamCache(streamID).invalidate(streamID)
+		}
+		replacement, refreshErr := fetchCreds(ctx)
 		if refreshErr != nil {
 			log.Printf("[TURN] Не удалось обновить креды после %s: %v", reason, refreshErr)
 			return false
 		}
 
 		credsMu.Lock()
-		creds = &Credentials{User: u, Pass: p, TurnURLs: urls, CacheStreamID: credStreamID}
+		creds = replacement
 		credsMu.Unlock()
-		lastCredRefresh.Store(time.Now().Unix())
-		log.Printf("[TURN] Креды обновлены после %s, TURN urls=%d", reason, len(urls))
+		log.Printf("[TURN] Креды обновлены после %s, TURN urls=%d", reason, len(replacement.TurnURLs))
 		return true
 	}
 
-	// Сигнализируем следующей группе (как reference proxy-turn-vk-android: 2 с форы)
 	handoff(true)
 
-	allocateTicker := newAllocateGate()
-
+	stagger := time.Duration(workerStaggerMs) * time.Millisecond
 	for i, wid := range workerIDs {
 		wg.Add(1)
 
-		// Stagger между воркерами (на arm32 короче — быстрее первый канал).
-		workerDelay := time.Duration(i*workerStaggerMs) * time.Millisecond
+		workerDelay := time.Duration(i) * stagger
+		spare := i >= workersPerGroup
 
-		go func(wid int, delay time.Duration) {
+		go func(wid int, delay time.Duration, spare bool) {
 			defer wg.Done()
 			defer func() {
 				if r := recover(); r != nil {
@@ -163,6 +205,14 @@ func WorkerGroup(
 				}
 			}()
 
+			if spare && stats.turnSparesReady != nil {
+				select {
+				case <-ctx.Done():
+					return
+				case <-stats.turnSparesReady:
+				}
+				delay -= time.Duration(workersPerGroup) * stagger
+			}
 			if delay > 0 {
 				select {
 				case <-time.After(delay):
@@ -195,11 +245,49 @@ func WorkerGroup(
 				}
 				credsSnapshot := *creds
 				credsSnapshot.TurnURLs = cloneStringSlice(creds.TurnURLs)
-				credsMu.RUnlock()
-
-				if waitErr := allocateTicker.Wait(ctx); waitErr != nil {
-					return
+				credsSnapshot.Renew = func() (*Credentials, bool) {
+					refreshMu.Lock()
+					defer refreshMu.Unlock()
+					if ctx.Err() != nil {
+						return nil, false
+					}
+					credsMu.RLock()
+					sharedURLs := cloneStringSlice(creds.TurnURLs)
+					shared := *creds
+					credsMu.RUnlock()
+					if !sameTURNURLSet(sharedURLs, credsSnapshot.TurnURLs) {
+						shared.TurnURLs = sharedURLs
+						shared.Renew = credsSnapshot.Renew
+						return &shared, true
+					}
+					if accountGrants != nil {
+						// Квота TURN: следующий набор параметров того же звонка аккаунта.
+						replacement, ok := accountGrants.differentFrom(ctx, credsSnapshot.TurnURLs)
+						if !ok || replacement == nil {
+							return nil, false
+						}
+						replacement.Renew = credsSnapshot.Renew
+						credsMu.Lock()
+						creds = replacement
+						credsMu.Unlock()
+						log.Printf("[ГРУППА #%d] Квота TURN, следующий набор аккаунта, адресов %d", groupID, len(replacement.TurnURLs))
+						return replacement, true
+					}
+					replacement, next, ok := nextHashCredentials(len(tp.Hashes), hashCursor, credsSnapshot.TurnURLs, func(index int) (*Credentials, error) {
+						return fetchHashCreds(ctx, index)
+					})
+					if !ok || replacement == nil {
+						return nil, false
+					}
+					hashCursor = next
+					replacement.Renew = credsSnapshot.Renew
+					credsMu.Lock()
+					creds = replacement
+					credsMu.Unlock()
+					log.Printf("[ГРУППА #%d] Квота TURN, воркеры переходят на слот %s", groupID, tp.Hashes[next])
+					return replacement, true
 				}
+				credsMu.RUnlock()
 
 				configDelivered, sessErr := RunSession(ctx, tp, peer, d, localPort,
 					getConf, cc, wid, &credsSnapshot, deviceID, password, stats)
@@ -215,6 +303,24 @@ func WorkerGroup(
 				if sessErr != nil {
 					if ctx.Err() != nil {
 						return
+					}
+					if errors.Is(sessErr, errTurnCredentialsExpired) {
+						if refreshCreds("истечения параметров TURN", true) {
+							continue
+						}
+						if sleepCtx(ctx, sessionRetryDelay(nil)) != nil {
+							return
+						}
+						continue
+					}
+					var capacityWait *turnCapacityWait
+					if errors.As(sessErr, &capacityWait) {
+						select {
+						case <-ctx.Done():
+							return
+						case <-capacityWait.room:
+							continue
+						}
 					}
 					errStr := sessErr.Error()
 					errStrLower := strings.ToLower(errStr)
@@ -238,19 +344,25 @@ func WorkerGroup(
 
 					attempt++
 					isWrapHandshakeTimeout := strings.Contains(errStr, "WRAP_AUTH_TIMEOUT")
-					if isQuota {
-						log.Printf("[ВОРКЕР #%d] [TURN] Квота relay, ждём без refresh кредов (попытка %d): %s", wid, attempt, errStr)
-					} else if turnAllocAttrMissing {
+					switch {
+					case isQuota:
+						// The refused TURN server stays paused. Try the next one
+						// without waiting out its minute.
+						if sleepCtx(ctx, 200*time.Millisecond) != nil {
+							return
+						}
+						continue
+					case turnAllocAttrMissing && !spare:
 						log.Printf("[ВОРКЕР #%d] [TURN] Allocate вернул неполный ответ, обновляем TURN-креды и повторяем (попытка %d): %s", wid, attempt, errStr)
-						refreshCreds("TURN Allocate attribute-not-found")
-					} else if turnCredRefreshNeeded {
+						refreshCreds("TURN Allocate attribute-not-found", false)
+					case turnCredRefreshNeeded && !spare:
 						log.Printf("[ВОРКЕР #%d] [TURN] Ошибка allocation/кредов, обновляем TURN-креды и повторяем (попытка %d): %s", wid, attempt, errStr)
-						refreshCreds("TURN allocation error")
-					} else if isWrapHandshakeTimeout {
+						refreshCreds("TURN allocation error", false)
+					case isWrapHandshakeTimeout:
 						if attempt == 1 || attempt%5 == 0 {
 							log.Printf("[ВОРКЕР #%d] DTLS handshake — повтор %d", wid, attempt)
 						}
-					} else {
+					default:
 						log.Printf("[ВОРКЕР #%d] Ошибка (попытка %d): %s", wid, attempt, errStr)
 					}
 
@@ -271,7 +383,7 @@ func WorkerGroup(
 					return
 				}
 			}
-		}(wid, workerDelay)
+		}(wid, workerDelay, spare)
 	}
 
 	wg.Wait()
@@ -330,4 +442,12 @@ type Credentials struct {
 	Pass          string
 	TurnURLs      []string
 	CacheStreamID int
+	ExpiresAt     time.Time
+	Renew         func() (*Credentials, bool)
+	// Slot — запись из -vk, по которой получены креды (в режиме teams — слот звонка).
+	Slot string
+}
+
+func (c *Credentials) expired(now time.Time) bool {
+	return !c.ExpiresAt.IsZero() && !now.Before(c.ExpiresAt.Round(0))
 }

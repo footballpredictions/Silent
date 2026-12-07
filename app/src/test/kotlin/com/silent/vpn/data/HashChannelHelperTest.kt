@@ -50,8 +50,17 @@ class HashChannelHelperTest {
             "  hash-five  ",
         )
         val result = HashChannelHelper.hashesForLibclient(input, totalWorkers = 36)
-        // distinct, "short" длиной 5 (<6) отфильтрован, максимум MAX_HASHES=4
-        assertEquals(listOf("hash-one", "hash-two", "hash-three", "hash-four"), result)
+        // distinct, "short" длиной 5 (<6) отфильтрован, максимум MAX_HASHES=6
+        assertEquals(listOf("hash-one", "hash-two", "hash-three", "hash-four", "hash-five"), result)
+    }
+
+    @Test
+    fun `maxTotalWorkers stays capped at 108 for six hashes`() {
+        assertEquals(108, HashChannelHelper.maxTotalWorkers(6))
+        assertEquals(108, HashChannelHelper.recommendedTotalWorkers(6))
+        assertEquals(108, HashChannelHelper.maxTotalWorkers(99))
+        // 63 воркера при 6 слотах не клампятся
+        assertEquals(63, HashChannelHelper.normalizeTotalWorkers(63, 6))
     }
 
     @Test

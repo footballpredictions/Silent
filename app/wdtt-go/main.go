@@ -56,6 +56,10 @@ func normalizeVKAuthMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "legacy":
 		return "legacy"
+	case vkAuthModeTeams:
+		return vkAuthModeTeams
+	case vkAuthModeAccount:
+		return vkAuthModeAccount
 	default:
 		return "vkcalls"
 	}
@@ -166,7 +170,9 @@ func main() {
 	deviceID := flag.String("device-id", "unknown", "уникальный ID устройства")
 	connPassword := flag.String("password", "", "пароль подключения")
 	captchaMode := flag.String("captcha-mode", "auto", "режим обхода капчи (auto/wv/rjs/manual)")
-	vkAuthMode := flag.String("vk-auth-mode", "vkcalls", "режим VK TURN-кредов (vkcalls/legacy)")
+	vkAuthMode := flag.String("vk-auth-mode", "vkcalls", "режим VK TURN-кредов (teams/vkcalls/legacy)")
+	teamsCache := flag.String("teams-cache", "", "каталог для кэша VK Teams-кредов (файл teams_creds.json, 0600)")
+	vkAccessToken := flag.String("vk-access-token", "", "токен аккаунта VK для запасного режима (vk-account)")
 	adaptiveRelays := flag.Bool("adaptive-relays", false, "opt-in conservative UDP relay quality scheduling")
 	fingerprint := flag.String("fingerprint", "chrome", "браузерный фингерпринт (chrome, safari, ios, android, firefox)")
 	clientIdsFlag := flag.String("client-ids", "", "ID клиентов VK через запятую")
@@ -177,12 +183,27 @@ func main() {
 	setupGlobalResolver()
 	activeCaptchaMode := setCaptchaMode(*captchaMode)
 	activeVKAuthMode := setVKAuthMode(*vkAuthMode)
-
-	if *peerAddr == "" || *vkHash == "" {
-		log.Fatal("[КЛИЕНТ] Нужны -peer и -vk")
+	setTeamsStoreDir(*teamsCache)
+	setVKUserAccessToken(*vkAccessToken)
+	if hasVKUserAccessToken() {
+		log.Printf("[КЛИЕНТ] VK account token loaded (%d chars)", len(getVKUserAccessToken()))
 	}
 
 	cleanPeerAddr := strings.TrimSpace(*peerAddr)
+	if *peerAddr == "" {
+		log.Fatal("[КЛИЕНТ] Нужен -peer")
+	}
+
+	// В режиме teams ссылка на звонок не нужна: группы различаются по
+	// плейсхолдеру, креды выдаёт VK Teams.
+	if activeVKAuthMode == vkAuthModeTeams {
+		if strings.TrimSpace(*vkHash) == "" {
+			*vkHash = vkTeamsLinkPlaceholder
+		}
+	} else if strings.TrimSpace(*vkHash) == "" {
+		log.Fatal("[КЛИЕНТ] Нужен -vk (хеш VK-звонка)")
+	}
+
 	var err error
 	var peer *net.UDPAddr
 	for i := 0; i < 15; i++ {
@@ -206,6 +227,13 @@ func main() {
 	hashes := ParseHashes(*vkHash)
 	if len(hashes) == 0 {
 		log.Fatal("[КЛИЕНТ] Нет хешей VK")
+	}
+	// Запасной режим (аккаунт VK): один звонок аккаунта выдаёт до 15 разных
+	// наборов TURN-кредов, воркеры берут следующий набор при квоте 486.
+	if vkAccountGrantsEnabled() {
+		hashes = hashes[:1]
+		accountGrants = newAccountGrantBroker(hashes[0], fetchLiveAccountGrant)
+		log.Printf("[КЛИЕНТ] Режим аккаунта VK: до %d наборов TURN из одного звонка", maxAccountGrants)
 	}
 
 	if *connPassword == "" {
@@ -306,13 +334,19 @@ func main() {
 	log.Println("[КЛИЕНТ] ═══════════════════════════════════════")
 
 	stats := NewStats()
+	// Общий лимит одновременных Allocate/живых выделений и резервные воркеры:
+	// группа с квотой TURN не держит слот, её добирают резервные на других серверах.
+	if (activeVKAuthMode == vkAuthModeTeams || vkAccountGrantsEnabled()) && runtime.GOARCH != "arm" && numGroups > 1 {
+		stats.turnLimit = newTurnCapacity(*numW)
+		stats.turnSparesReady = make(chan struct{})
+	}
 	var shutdownOnce sync.Once
 	shutdownCh := make(chan struct{})
 	go func() {
 		<-ctx.Done()
 		shutdownOnce.Do(func() { close(shutdownCh) })
 	}()
-	go stats.RunLoop(shutdownCh)
+	go stats.RunLoop(shutdownCh, *numW, numGroups)
 
 	disp := NewDispatcher(ctx, localConn, stats)
 	if *adaptiveRelays {
@@ -341,10 +375,12 @@ func main() {
 				}
 				finalConf = strings.Join(newLines, "\n")
 			}
+			// Приватный ключ в stdout не выводим: журнал читается на экране и
+			// копируется. Сам конфиг лежит в wg-turn.conf (0600).
 			fmt.Println()
 			fmt.Println("╔══════════════ WireGuard Конфиг ══════════════╗")
 			for _, line := range strings.Split(finalConf, "\n") {
-				fmt.Printf("║ %-44s ║\n", line)
+				fmt.Printf("║ %-44s ║\n", maskConfigSecret(line))
 			}
 			fmt.Println("╚══════════════════════════════════════════════╝")
 			if err := os.WriteFile("wg-turn.conf", []byte(finalConf+"\n"), 0600); err != nil {
@@ -376,6 +412,12 @@ func main() {
 			ids[i] = workerIDCounter
 			workerIDCounter++
 		}
+		if stats.turnLimit != nil {
+			// Резервные кандидаты берут набор параметров этой же группы.
+			for spare := range spareTURNWorkersForGroup(g, numGroups, workersPerGroup, hashCount) {
+				ids = append(ids, *numW+g*maxSpareTurnWorkersPerGroup+spare+1)
+			}
+		}
 
 		gID := g + 1
 		// Конфиг запрашивает каждая группа, не только первая. Если TURN первого
@@ -388,6 +430,8 @@ func main() {
 		if g < numGroups-1 {
 			signalNext = make(chan struct{})
 			groupGate = signalNext
+		} else {
+			signalNext = stats.turnSparesReady
 		}
 
 		startHashIndex := g % hashCount
@@ -406,6 +450,10 @@ func main() {
 	}
 
 	wg.Wait()
+	if activeVKAuthMode == vkAuthModeTeams {
+		// Креды, на которых ни один воркер не поднялся, не переиспользуем.
+		dropPendingTeamsStored()
+	}
 	var configCloseOnce sync.Once
 	configCloseOnce.Do(func() { safeCloseStringChan(configCh) })
 	<-configDone

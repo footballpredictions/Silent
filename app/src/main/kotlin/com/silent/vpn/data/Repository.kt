@@ -80,9 +80,20 @@ class SilentRepository @Inject constructor(
         const val PREF_HASH_LEGACY_MIGRATED = "hash_total_workers_legacy_migrated"
         /** vkcalls = VKCalls без капчи (default), auto = WBV auto+manual, manual = только ручная капча */
         const val PREF_VK_CRED_STRATEGY = "vk_cred_strategy"
+        /** Единственный способ получения TURN-кред: гость VK Teams создаёт свой звонок.
+         *  Без аккаунта VK, без ссылки на звонок и без входа в ВК. */
+        const val VK_CRED_TEAMS = "teams"
+        /** Запасной путь: аккаунт VK (CALL IN). Один звонок аккаунта — до 15 наборов TURN. */
+        const val VK_CRED_ACCOUNT = "vk-account"
+        const val PREF_VK_ACCOUNT_CALL_HASH = "vk_account_call_hash"
         const val VK_CRED_VKCALLS = "vkcalls"
         const val VK_CRED_AUTO = "auto"
         const val VK_CRED_MANUAL = "manual"
+        /** Слоты звонков VK Teams: одна запись = один гость и один звонок.
+         *  Первая — временный VPN (bootstrap, оплата), остальные шесть — основной VPN.
+         *  Больше слотов = больше независимых TURN-серверов: сервер с квотой пропускается. */
+        const val VK_TEAMS_SLOT_BOOTSTRAP = "vkteams"
+        val VK_TEAMS_MAIN_SLOTS = listOf("vkteams-2", "vkteams-3", "vkteams-4", "vkteams-5", "vkteams-6", "vkteams-7")
 
         const val PREF_BYPASS_FAMILY = "bypass_family"
         const val BYPASS_FAMILY_WDTT = "wdtt"
@@ -1585,26 +1596,61 @@ class SilentRepository @Inject constructor(
         }.apply()
     }
 
-    /** VK-хеш для bootstrap VPN на экране входа — зашит в BuildConfig при сборке. */
-    fun getBootstrapHash(): String? =
-        com.silent.vpn.BuildConfig.BOOTSTRAP_VK_HASH.trim().takeIf { it.isNotBlank() }
+    // ─── Запасной путь: аккаунт VK (CALL IN) ───
+    // Включается только явным входом через ВК. Основной путь — VK Teams —
+    // работает без этих данных; при выходе из ВК приложение возвращается к нему.
 
-    fun saveBootstrapHash(@Suppress("UNUSED_PARAMETER") hash: String?) {
-        // Хеш задаётся при сборке (debug — фиксированный, release — -PbootstrapVkHash).
+    /** Хеш звонка, созданного аккаунтом: один звонок даёт до 15 наборов TURN. */
+    fun getVkAccountCallHash(): String? = prefs.getString(PREF_VK_ACCOUNT_CALL_HASH, null)
+        ?.trim()?.takeIf { it.isNotBlank() }
+
+    fun saveVkAccountCallHash(hash: String?) {
+        prefs.edit().apply {
+            if (hash.isNullOrBlank()) remove(PREF_VK_ACCOUNT_CALL_HASH) else putString(PREF_VK_ACCOUNT_CALL_HASH, hash.trim())
+        }.apply()
     }
 
-    /** После login bootstrap VPN отключается; embedded-хеш в BuildConfig не трогаем. */
+    /** Запасной путь готов: есть и токен аккаунта, и его звонок. */
+    fun isVkAccountReady(): Boolean = !getVkAccessToken().isNullOrBlank() && !getVkAccountCallHash().isNullOrBlank()
+
+    /** Активный способ получения TURN-кред: teams (основной) или vk-account (запасной). */
+    fun activeVkAuthMode(): String = if (isVkAccountReady()) VK_CRED_ACCOUNT else VK_CRED_TEAMS
+
+    fun isVkAccountMode(): Boolean = activeVkAuthMode() == VK_CRED_ACCOUNT
+
+    /** Хеши задаёт приложение (VK Teams или звонок аккаунта), а не сервер и не сборка. */
+    fun usesAppManagedHashes(): Boolean = true
+
+    /** Слоты для запуска: 1 для временного VPN, основной набор — для основного. */
+    fun appManagedHashes(bootstrap: Boolean): List<String> =
+        if (bootstrap) listOfNotNull(getBootstrapHash()) else mainVpnServerHashes()
+
+    /** Выход из ВК: убирает токен и звонок аккаунта, возвращает основной путь VK Teams. */
+    fun clearVkAccount() {
+        prefs.edit()
+            .remove(PREF_VK_ACCESS_TOKEN)
+            .remove(PREF_VK_ACCOUNT_CALL_HASH)
+            .apply()
+    }
+
+    /** Слот для временного VPN (bootstrap, оплата). Основной путь — слот VK Teams
+     *  (ссылка не нужна). Запасной — звонок аккаунта VK. */
+    fun getBootstrapHash(): String? = getVkAccountCallHash() ?: VK_TEAMS_SLOT_BOOTSTRAP
+
+    fun saveBootstrapHash(@Suppress("UNUSED_PARAMETER") hash: String?) {
+        // Слот задаётся приложением, не сборкой.
+    }
+
     fun clearBootstrapHash() {
         if (!prefs.contains(PREF_BOOTSTRAP_HASH)) return
         prefs.edit().remove(PREF_BOOTSTRAP_HASH).apply()
     }
 
-    /** Активные серверные хеши для основного VPN (не bootstrap). */
-    fun mainVpnServerHashes(): List<String> = com.silent.vpn.vk.HashParser.normalizeList(
-        getSavedHashItems().activeServerHashes().map { it.hash.trim() },
-    ).filter { it.isNotBlank() }.distinct().take(HashChannelHelper.MAX_HASHES)
+    /** Для основного VPN: слоты VK Teams (основной путь) либо звонок аккаунта (запасной). */
+    fun mainVpnServerHashes(): List<String> =
+        getVkAccountCallHash()?.let { listOf(it) } ?: VK_TEAMS_MAIN_SLOTS
 
-    fun hasMainVpnServerHashes(): Boolean = mainVpnServerHashes().isNotEmpty()
+    fun hasMainVpnServerHashes(): Boolean = true
 
     fun saveHashItems(items: List<HashItemDto>) {
         if (items.isEmpty()) return
@@ -1626,34 +1672,16 @@ class SilentRepository @Inject constructor(
         items.activeServerHashes().map { it.hash.trim() }.sorted().joinToString("|")
 
     /**
-     * Хеши для основного VPN: только сохранённые с сервера (PREF_SAVED_HASH_ITEMS).
-     * Fallback — vk_hashes из кеша конфига (после merge), без временного bootstrap-хеша.
+     * Слоты для основного VPN: четыре звонка VK Teams. Серверные хеши больше
+     * не нужны — [configHashes] и [savedItems] игнорируются.
      */
     fun resolveConnectVkHashes(
-        configHashes: List<String>,
-        savedItems: List<HashItemDto> = getSavedHashItems(),
-    ): List<String> {
-        val fromSaved = com.silent.vpn.vk.HashParser.normalizeList(
-            savedItems.activeServerHashes().map { it.hash.trim() },
-        ).filter { it.isNotBlank() }.distinct().take(HashChannelHelper.MAX_HASHES)
-        if (fromSaved.isNotEmpty()) return fromSaved
-        val boot = getBootstrapHash()?.trim().orEmpty()
-        return com.silent.vpn.vk.HashParser.normalizeList(configHashes)
-            .filter { it.isNotBlank() && (boot.isEmpty() || it != boot) }
-            .distinct()
-            .take(HashChannelHelper.MAX_HASHES)
-    }
+        @Suppress("UNUSED_PARAMETER") configHashes: List<String> = emptyList(),
+        @Suppress("UNUSED_PARAMETER") savedItems: List<HashItemDto> = getSavedHashItems(),
+    ): List<String> = mainVpnServerHashes()
 
-    /** Обновить vk_hashes в кешированном конфиге после sync хешей с сервера. */
-    fun mergeSavedHashesIntoCachedConfig() {
-        val hashes = mainVpnServerHashes().ifEmpty { resolveConnectVkHashes(emptyList()) }
-        if (hashes.isEmpty()) return
-        val json = getCachedVpnConfigRaw() ?: return
-        val cfg = runCatching { Gson().fromJson(json, VpnConfig::class.java) }.getOrNull() ?: return
-        if (cfg.vk_hashes == hashes) return
-        cacheVpnConfig(Gson().toJson(cfg.copy(vk_hashes = hashes)))
-        Log.i(TAG, "cached VPN config vk_hashes updated from saved items (${hashes.size})")
-    }
+    /** Серверные хеши в кеш конфига больше не вписываются: слоты задаёт приложение. */
+    fun mergeSavedHashesIntoCachedConfig() = Unit
 
     /** JSON конфига без проверки TTL (для merge после OTA). */
     private fun getCachedVpnConfigRaw(): String? =
@@ -1680,22 +1708,13 @@ class SilentRepository @Inject constructor(
     @Volatile
     private var sessionEscalateLevel = 0
 
-    fun getVkCredStrategy(): String {
-        return prefs.getString(PREF_VK_CRED_STRATEGY, VK_CRED_VKCALLS)?.let { stored ->
-            when (stored) {
-                VK_CRED_AUTO, VK_CRED_MANUAL -> stored
-                else -> VK_CRED_VKCALLS
-            }
-        } ?: VK_CRED_VKCALLS
+    fun getVkCredStrategy(): String = activeVkAuthMode()
+
+    fun setVkCredStrategy(@Suppress("UNUSED_PARAMETER") strategy: String) {
+        // Выбор режима убран: всегда VK Teams (без входа в ВК).
     }
 
-    fun setVkCredStrategy(strategy: String) {
-        val normalized = when (strategy) {
-            VK_CRED_AUTO, VK_CRED_MANUAL -> strategy
-            else -> VK_CRED_VKCALLS
-        }
-        prefs.edit().putString(PREF_VK_CRED_STRATEGY, normalized).apply()
-    }
+    fun isVkTeamsStrategy(): Boolean = !isVkAccountMode()
 
     fun getBypassFamily(): String {
         return BYPASS_FAMILY_WDTT
@@ -2884,53 +2903,28 @@ suspend fun resolveOlcrtcConfigForConnect(): OlcrtcPublicConfig? {
         return if (next.isNotBlank()) cfg else getCachedOlcrtcConfigForProvider(prov)
     }
 
-    fun getEffectiveVkCredStrategy(): String {
-        val base = getVkCredStrategy()
-        return when {
-            sessionEscalateLevel >= 2 -> VK_CRED_MANUAL
-            sessionEscalateLevel >= 1 -> if (base == VK_CRED_MANUAL) VK_CRED_MANUAL else VK_CRED_AUTO
-            else -> base
-        }
-    }
+    fun getEffectiveVkCredStrategy(): String = activeVkAuthMode()
 
     fun resetVkCredSessionEscalate() {
         sessionEscalateLevel = 0
     }
 
-    /** vkcalls→auto→manual. false = уже manual. */
+    /** Эскалации в капчу нет: всегда VK Teams. */
     fun escalateVkCredSession(): Boolean {
-        val current = getEffectiveVkCredStrategy()
-        if (current == VK_CRED_MANUAL) return false
-        if (current == VK_CRED_AUTO) {
-            sessionEscalateLevel = maxOf(sessionEscalateLevel, 2)
-            return true
-        }
-        if (sessionEscalateLevel < 1) {
-            sessionEscalateLevel = 1
-            return true
-        }
-        if (sessionEscalateLevel < 2) {
-            sessionEscalateLevel = 2
-            return true
-        }
+        sessionEscalateLevel = 0
         return false
     }
 
-    fun resolveVkCredLaunchParams(): VkCredLaunchParams = when (getEffectiveVkCredStrategy()) {
-        VK_CRED_AUTO -> VkCredLaunchParams(vkAuthMode = "legacy", captchaMode = "auto")
-        VK_CRED_MANUAL -> VkCredLaunchParams(vkAuthMode = "legacy", captchaMode = "manual")
-        else -> VkCredLaunchParams(vkAuthMode = "vkcalls", captchaMode = "auto")
+    fun resolveVkCredLaunchParams(): VkCredLaunchParams = when (activeVkAuthMode()) {
+        VK_CRED_ACCOUNT -> VkCredLaunchParams(vkAuthMode = VK_CRED_ACCOUNT, captchaMode = "auto")
+        else -> VkCredLaunchParams(vkAuthMode = VK_CRED_TEAMS, captchaMode = "auto")
     }
 
-    /** Авто/ручная — запасной путь с капчей (не основной VK Calls). */
-    fun isLegacyCaptchaStrategy(strategy: String = getEffectiveVkCredStrategy()): Boolean =
-        strategy == VK_CRED_AUTO || strategy == VK_CRED_MANUAL
+    /** Запасной путь с капчей больше не используется. */
+    fun isLegacyCaptchaStrategy(@Suppress("UNUSED_PARAMETER") strategy: String = getEffectiveVkCredStrategy()): Boolean = false
 
-    fun vkCredStrategyLabel(strategy: String = getEffectiveVkCredStrategy()): String = when (strategy) {
-        VK_CRED_AUTO -> "Авто капча"
-        VK_CRED_MANUAL -> "Ручная"
-        else -> "VKCalls"
-    }
+    fun vkCredStrategyLabel(@Suppress("UNUSED_PARAMETER") strategy: String = getEffectiveVkCredStrategy()): String =
+        if (isVkAccountMode()) "Аккаунт VK" else "VK Teams"
 
     /** @deprecated */
     fun getCaptchaBypassMode(): String = getVkCredStrategy()

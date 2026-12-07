@@ -6,8 +6,15 @@ package com.silent.vpn.data
  */
 object HashChannelHelper {
     const val WORKERS_PER_GROUP = 9
+    /** Старый потолок «27 воркеров на один звонок» — только для расчёта лимита. */
     const val MAX_WORKERS_PER_HASH = 27
-    const val MAX_HASHES = 4
+    /**
+     * Независимых звонков (гостей VK Teams): 6 слотов = 6 разных гостей и
+     * наборов TURN-серверов. Сервер с квотой 486 пропускается, воркер берёт
+     * следующий, поэтому больше слотов = устойчивее полный набор.
+     */
+    const val MAX_HASHES = 6
+    /** Общий потолок воркеров libclient (12 групп × 9) — не зависит от числа слотов. */
     const val LIBCLIENT_MAX_WORKERS = 108
     /** Дефолт для пользователя: 7 групп × 9 (между 36 и max 108). */
     const val DEFAULT_TOTAL_WORKERS = 63
@@ -17,8 +24,10 @@ object HashChannelHelper {
      */
     const val LEGACY_CAPTCHA_WORKERS = WORKERS_PER_GROUP
 
+    /** Лимит воркеров = min(слоты × 27, 108): слотов может быть больше четырёх,
+     *  но общий потолок libclient не растёт. */
     fun maxTotalWorkers(activeHashCount: Int): Int =
-        activeHashCount.coerceIn(1, MAX_HASHES) * MAX_WORKERS_PER_HASH
+        (activeHashCount.coerceIn(1, MAX_HASHES) * MAX_WORKERS_PER_HASH).coerceAtMost(LIBCLIENT_MAX_WORKERS)
 
     /** Как backend recommended_stream_count: activeHashes × 27 (max 108). */
     fun recommendedTotalWorkers(activeHashCount: Int): Int =

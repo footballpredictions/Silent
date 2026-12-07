@@ -67,6 +67,7 @@ import com.silent.vpn.service.VpnTileConnect
 import com.silent.vpn.ui.screens.VpnState
 import com.silent.vpn.vk.HashParser
 import com.silent.vpn.util.DebugLog
+import com.silent.vpn.vk.VkCallApi
 import com.silent.vpn.util.DevicePlatform
 import com.silent.vpn.util.SessionTrace
 import com.silent.vpn.vpn.TelegramPathWarmup
@@ -399,6 +400,112 @@ class MainViewModel @Inject constructor(
     private fun refreshHashState() {
         _bootstrapHash.value = repo.getBootstrapHash()
         _hashReady.value = isHashReady()
+    }
+
+    // ─── CALL IN: запасной вход через аккаунт VK ───
+    // Основной путь — VK Teams, без входа. CALL IN включает запасной: один звонок
+    // аккаунта выдаёт до 15 наборов TURN. Выход из ВК возвращает основной путь.
+
+    private val _vkAccountBusy = MutableStateFlow(false)
+    val vkAccountBusy: StateFlow<Boolean> = _vkAccountBusy
+
+    private val _vkAccountMsg = MutableStateFlow("")
+    val vkAccountMsg: StateFlow<String> = _vkAccountMsg
+
+    val vkAccountReady: Boolean get() = repo.isVkAccountReady()
+
+    /** Интент входа в VK. VPN на время входа останавливается. */
+    fun vkLoginIntent(context: Context): android.content.Intent {
+        _vkAccountMsg.value = ""
+        stopVpnLocally(context)
+        val state = java.util.UUID.randomUUID().toString()
+        return com.silent.vpn.vk.VkOAuthActivity.intent(
+            context,
+            com.silent.vpn.vk.VkOAuthUrls.buildAuthorizeUrl(state),
+        )
+    }
+
+    fun onVkLoginFailed(message: String?) {
+        _vkAccountBusy.value = false
+        _vkAccountMsg.value = message?.trim().orEmpty().ifBlank { "Вход в VK отменён" }
+    }
+
+    /** Вход прошёл: сохраняем токен, создаём один звонок аккаунта и переключаемся на запасной путь. */
+    fun onVkAccountLinked(token: String?, userId: Long, context: Context? = null) {
+        val access = token?.trim().orEmpty()
+        if (access.isBlank()) {
+            onVkLoginFailed("VK не вернул токен")
+            return
+        }
+        repo.saveVkAccessToken(access)
+        if (userId > 0L) repo.saveVkUserId(userId)
+        _vkAccountMsg.value = ""
+        viewModelScope.launch {
+            _vkAccountBusy.value = true
+            VkCallApi.createCallHash(access)
+                .onSuccess { hash ->
+                    val clean = HashParser.extract(hash) ?: hash.trim()
+                    if (clean.isBlank()) {
+                        _vkAccountMsg.value = "VK не вернул звонок"
+                        return@onSuccess
+                    }
+                    repo.saveVkAccountCallHash(clean)
+                    refreshHashState()
+                    _vkAccountMsg.value = ""
+                    // Авторизовался через ВК Звонок: «время вышло — закройте приложение»
+                    // больше не блокирует вход. Таймер и надпись — как на основном пути.
+                    _bootstrapExpired.value = false
+                    resetBootstrapDeadline()
+                    DebugLog.i("MainViewModel", "CALL IN: аккаунт VK привязан, включён запасной путь")
+                    // Сценарий: основной путь перестал работать, пользователь вышел из аккаунта
+                    // и авторизовался через ВК на экране входа. Временный канал поднимаем
+                    // заново — уже на звонке аккаунта.
+                    if (context != null && !repo.isLoggedIn()) {
+                        restartBootstrapClean(context)
+                    }
+                }
+                .onFailure { _vkAccountMsg.value = it.message ?: "Не удалось создать звонок VK" }
+            _vkAccountBusy.value = false
+        }
+    }
+
+    /** Выход из ВК: убирает токен и звонок аккаунта, возвращает основной путь VK Teams. */
+    fun vkAccountLogout(context: Context) {
+        stopVpnLocally(context)
+        repo.clearVkAccount()
+        _vkAccountMsg.value = ""
+        refreshHashState()
+        _statusMsg.value = ""
+        // Снова анонимный режим: таймер и «время вышло» возвращаются,
+        // но отсчёт начинаем заново — иначе канал не поднимется за старым флагом.
+        _bootstrapExpired.value = false
+        resetBootstrapDeadline()
+        DebugLog.i("MainViewModel", "CALL IN: выход из VK, основной путь VK Teams")
+        // Временный канал основного пути поднимается заново, уже VK Teams.
+        if (!repo.isLoggedIn()) {
+            viewModelScope.launch { restartBootstrapClean(context) }
+        }
+    }
+
+    /**
+     * Перезапуск временного канала после смены способа получения кредов
+     * (CALL IN включён или выключен). Сервис останавливается асинхронно:
+     * ждём, пока он реально уйдёт, иначе ensureBootstrapVpn упирается в ворота
+     * «уже подключается» и канал не поднимается.
+     */
+    private suspend fun restartBootstrapClean(context: Context) {
+        stopVpnLocally(context)
+        var waited = 0
+        while (SilentVpnService.isRunning && waited < 40) {
+            delay(100)
+            waited++
+        }
+        bootstrapConnectingInternal = false
+        bootstrapVpnMode = false
+        _bootstrapConnecting.value = false
+        _vpnState.value = VpnState.DISCONNECTED
+        delay(300)
+        ensureBootstrapVpn(context)
     }
 
     /** После login bootstrap VPN отключается; legacy prefs очищаем. */
@@ -2081,7 +2188,7 @@ class MainViewModel @Inject constructor(
                             repo.cacheVpnConfig(Gson().toJson(candidate))
                         }
                         runCatching { repo.getApi().getVpnHashes() }.getOrNull()?.let { hres ->
-                            if (hres.isSuccessful) {
+                            if (hres.isSuccessful && !repo.usesAppManagedHashes()) {
                                 vpnConfig = mergeHashesIntoConfig(hres, fp, vpnConfig!!)
                             }
                         }
@@ -2844,7 +2951,7 @@ class MainViewModel @Inject constructor(
     /** Автоподключение bootstrap VPN на экране входа (хеш зашит в BuildConfig). */
     fun ensureBootstrapForAuthFlow(context: Context) {
         if (logoutTransitionActive) return
-        if (_bootstrapExpired.value) return
+        if (_bootstrapExpired.value && !bootstrapSessionUnlimited()) return
         reconcileLoginBootstrapSession(context)
         if (!isHashReady()) return
         if (bootstrapVpnMode && SilentVpnService.isRunning && WdttTunnelManager.tunnelReady.value) return
@@ -2862,7 +2969,7 @@ class MainViewModel @Inject constructor(
             _bootstrapReady.value = false
             return
         }
-        if (_bootstrapExpired.value) return
+        if (_bootstrapExpired.value && !bootstrapSessionUnlimited()) return
         if (repo.isLoggedIn()) {
             _bootstrapReady.value = false
             return
@@ -3706,6 +3813,13 @@ class MainViewModel @Inject constructor(
         updateBootstrapReadyFlag()
     }
 
+    /**
+     * Запасной путь (аккаунт ВК привязан через CALL IN): истечение таймера больше не
+     * блокирует вход — пользователь может войти без перезапуска приложения.
+     * Сам таймер и надпись «Канал готов. Осталось …» — как на основном пути.
+     */
+    private fun bootstrapSessionUnlimited(): Boolean = repo.isVkAccountMode()
+
     private fun startBootstrapSessionTimeout(context: Context, forceNewDeadline: Boolean = false) {
         if (!bootstrapVpnMode) return
         val now = System.currentTimeMillis()
@@ -3775,6 +3889,7 @@ class MainViewModel @Inject constructor(
     private fun expireBootstrapSession() {
         val ctx = bootstrapContext ?: return
         if (!bootstrapVpnMode || repo.isLoggedIn()) return
+        if (bootstrapSessionUnlimited()) return
         DebugLog.i("MainViewModel", "bootstrap session expired (${com.silent.vpn.util.DevicePlatform.bootstrapSessionMs(appContext) / 1000}s)")
         resetBootstrapDeadline()
         stopVpnLocally(ctx)
@@ -3823,7 +3938,7 @@ class MainViewModel @Inject constructor(
             WdttTunnelManager.traceApp("integrity_fail", AppIntegrity.failMessage(), isError = true)
             return
         }
-        if (_bootstrapExpired.value) {
+        if (_bootstrapExpired.value && !bootstrapSessionUnlimited()) {
             WdttTunnelManager.traceApp("bootstrap_skip", "bootstrap пропущен: сессия истекла")
             return
         }
@@ -4888,16 +5003,19 @@ class MainViewModel @Inject constructor(
         }
         repo.saveSessionDeviceId(cfg.device_id)
         _sessionDeviceId.value = cfg.device_id
-        val hres = repo.getApi().getVpnHashes()
-        if (hres.isSuccessful) {
-            val body = hres.body()
-            val hashItems = body?.toHashItems().orEmpty()
-            if (hashItems.isNotEmpty()) {
-                repo.saveHashItems(hashItems)
-                clearBootstrapIfServerHashesReady(hashItems)
+        // VK Teams: слоты звонков задаёт приложение, серверные хеши в конфиг не пишем.
+        if (!repo.usesAppManagedHashes()) {
+            val hres = repo.getApi().getVpnHashes()
+            if (hres.isSuccessful) {
+                val body = hres.body()
+                val hashItems = body?.toHashItems().orEmpty()
+                if (hashItems.isNotEmpty()) {
+                    repo.saveHashItems(hashItems)
+                    clearBootstrapIfServerHashesReady(hashItems)
+                }
+                val serverHashes = hashItems.activeServerHashes().map { it.hash }
+                if (serverHashes.isNotEmpty()) cfg = cfg.copy(vk_hashes = serverHashes)
             }
-            val serverHashes = hashItems.activeServerHashes().map { it.hash }
-            if (serverHashes.isNotEmpty()) cfg = cfg.copy(vk_hashes = serverHashes)
         }
         repo.cacheVpnConfig(Gson().toJson(cfg))
         repo.mergeSavedHashesIntoCachedConfig()

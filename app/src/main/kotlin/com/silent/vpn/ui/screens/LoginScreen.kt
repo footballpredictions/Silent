@@ -10,6 +10,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -112,6 +113,11 @@ fun LoginScreen(
     onSyncBootstrap: () -> Unit = {},
     onCloseApp: () -> Unit = {},
     appearanceMode: AppearanceMode = AppearanceMode.LIGHT,
+    /** CALL IN: запасной вход через аккаунт VK, если основной путь (VK Teams) перестал работать. */
+    vkAccountReady: Boolean = false,
+    vkAccountBusy: Boolean = false,
+    vkAccountMsg: String = "",
+    onCallIn: () -> Unit = {},
     onToggleAppearance: () -> Unit = {},
     qrPayload: String = "",
     qrWaiting: Boolean = false,
@@ -196,6 +202,22 @@ fun LoginScreen(
         Box(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
+            // CALL IN — слева вверху экрана входа, шрифт и размер как у логотипа.
+            // Запасной вход через аккаунт VK на случай, если основной путь перестанет работать.
+            TvTextButton(
+                onClick = onCallIn,
+                enabled = !vkAccountBusy,
+                modifier = Modifier.align(Alignment.CenterStart),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+            ) {
+                // Размер и вес — как у «Лог» справа.
+                Text(
+                    if (vkAccountBusy) "CALL IN…" else "CALL IN",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (vkAccountReady) ui.green else ui.fg.copy(alpha = 0.6f),
+                )
+            }
             Row(
                 modifier = Modifier.align(Alignment.CenterEnd),
                 verticalAlignment = Alignment.CenterVertically,
@@ -208,6 +230,14 @@ fun LoginScreen(
                 )
                 DebugLogButton(onClick = { showDebugLog = true })
             }
+        }
+        if (vkAccountMsg.isNotBlank()) {
+            Text(
+                vkAccountMsg,
+                fontSize = 12.sp,
+                color = ui.hint,
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 24.dp),
+            )
         }
 
         Column(

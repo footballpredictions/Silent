@@ -199,7 +199,11 @@ func TestRelayQualityUsesActualTURNBindingResultRatherThanSuccessfulUDPWrite(t *
 	}
 	defer server.Close()
 	address := serverConn.LocalAddr().String()
-	conn, _, err := dialUDPTURN(context.Background(), []string{address}, 0, &TurnParams{})
+	endpoint, err := parseUDPEndpoint(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := dialUDPTURN(context.Background(), endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}

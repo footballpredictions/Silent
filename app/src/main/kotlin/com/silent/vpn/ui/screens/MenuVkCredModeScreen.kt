@@ -68,6 +68,14 @@ fun MenuVkCredModeScreen(
         }
 
         VkCredModeOption(
+            title = "VK Teams (без входа в ВК)",
+            subtitle = "Без аккаунта и без ссылки на звонок: гостевой вход VK Teams создаёт свой звонок",
+            selected = mode == SilentRepository.VK_CRED_TEAMS,
+            enabled = !SilentVpnService.isRunning,
+            fg = fg,
+            onSelect = { pendingMode = SilentRepository.VK_CRED_TEAMS },
+        )
+        VkCredModeOption(
             title = "VKCalls (по умолчанию)",
             subtitle = "api.vk.me — без капчи, как в proxy-turn-vk-android",
             selected = mode == SilentRepository.VK_CRED_VKCALLS,

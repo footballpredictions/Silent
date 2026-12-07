@@ -46,7 +46,7 @@ jobs:
     timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
-      IOS_ANDROID_SHA: cf26f22f5948bc1fad283e8eb4ee4590558dad9e
+      IOS_ANDROID_SHA: 88e9de7583a4327ad9fccacdd7fad25942426c3f
     steps:
       - name: Check out iOS
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

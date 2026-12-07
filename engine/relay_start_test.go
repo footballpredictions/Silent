@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 )
@@ -157,5 +158,66 @@ func TestIOSRelayDoesNotRetryAfterCancellation(t *testing.T) {
 	})
 	if calls != 1 || !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %d attempts, %v", calls, err)
+	}
+}
+
+func TestIOSLaunchStartsGroupsTogetherWithoutWaitingForReadiness(t *testing.T) {
+	groups := planIOSWorkerGroups([]string{"a", "b", "c", "d", "e", "f"}, "f", 63, 9)
+	var started []int
+	var mu sync.Mutex
+	began := time.Now()
+	left := launchIOSWorkerGroups(context.Background(), len(groups), 1,
+		func() int64 { return 1 << 30 },
+		func(index int) { mu.Lock(); started = append(started, index); mu.Unlock() },
+		nil)
+	elapsed := time.Since(began)
+	if left != len(groups)-1 {
+		t.Fatalf("started %d groups after the first, want %d", left, len(groups)-1)
+	}
+	if elapsed > time.Duration(len(groups))*iosGroupStep+300*time.Millisecond {
+		t.Fatalf("launch took %v: a group was waited for instead of started", elapsed)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for i, index := range started {
+		if index != i+1 {
+			t.Fatalf("groups out of order: %v", started)
+		}
+	}
+}
+
+func TestIOSLaunchStopsAtTheMemoryReserve(t *testing.T) {
+	var started int
+	stoppedAt := -1
+	left := launchIOSWorkerGroups(context.Background(), 7, 1,
+		func() int64 {
+			if started >= 3 {
+				return 1 << 20
+			}
+			return 1 << 30
+		},
+		func(int) { started++ },
+		func(index int) { stoppedAt = index })
+	if left != 3 || started != 3 {
+		t.Fatalf("started %d groups, want 3 (memory floor)", left)
+	}
+	if stoppedAt != 4 {
+		t.Fatalf("memory stop reported at group %d, want 4", stoppedAt)
+	}
+}
+
+func TestIOSLaunchStopsOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	started := 0
+	left := launchIOSWorkerGroups(ctx, 7, 1,
+		func() int64 { return 1 << 30 },
+		func(int) {
+			started++
+			if started == 2 {
+				cancel()
+			}
+		}, nil)
+	if left != 2 {
+		t.Fatalf("started %d groups after cancel, want 2", left)
 	}
 }

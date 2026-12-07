@@ -90,3 +90,43 @@ func tryIOSRelayHashes[T any](ctx context.Context, hashes []string, start func(c
 	}
 	return value, err
 }
+
+// iosGroupStep is the pause between starting one worker group and the next.
+// Groups used to start strictly in turn, each waiting for the previous one to
+// finish its worker stagger: 500 ms per worker made seven groups of nine take
+// about half a minute to reach the target.
+const iosGroupStep = 150 * time.Millisecond
+
+// iosMemoryReserve is the floor below which no further group is started.
+const iosMemoryReserve = 16 << 20
+
+// launchIOSWorkerGroups starts every remaining group a short step apart and
+// reports how many workers were sent. It never waits for a group to become
+// ready: the memory reserve is what bounds the ramp. Stopping early on low
+// memory or on cancellation is reported through the returned count.
+func launchIOSWorkerGroups(ctx context.Context, total int, first int, availableMemory func() int64, launch func(int), stopped func(int)) int {
+	launched := 0
+	for index := first; index < total; index++ {
+		if ctx.Err() != nil {
+			break
+		}
+		if availableMemory != nil && availableMemory() < iosMemoryReserve {
+			if stopped != nil {
+				stopped(index)
+			}
+			break
+		}
+		launch(index)
+		launched++
+		if index == total-1 {
+			break
+		}
+		timer := time.NewTimer(iosGroupStep)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+	return launched
+}

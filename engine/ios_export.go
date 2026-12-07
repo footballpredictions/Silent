@@ -528,33 +528,33 @@ func startIOSRelay(parent context.Context, peer *net.UDPAddr, groups []iosWorker
 
 		var pool sync.WaitGroup
 		var launched int
-		launch := func(index int, ready, groupDone chan struct{}) {
+		launch := func(index int, ready chan struct{}, done chan struct{}) {
 			group := groups[index]
 			launched += group.size
 			pool.Go(func() {
-				defer close(groupDone)
+				if done != nil {
+					defer close(done)
+				}
 				runIOSWorkers(ctx, disp, stats, peer, group, wrapKey, deviceID, password, localPort, configCh, index+1, ready)
 			})
 		}
+		// Only the first group reports that it finished: the relay waits on it
+		// when GETCONF never arrives. Later groups are not waited for one by one.
 		launch(0, nil, primaryDone)
 		if len(groups) > 1 {
 			select {
 			case <-ctx.Done():
 			case <-primaryDone:
 			case <-expand:
-				for index := 1; index < len(groups) && ctx.Err() == nil; index++ {
-					if C.os_proc_available_memory() < 16<<20 {
-						writeIOSJournal("[КЛИЕНТ] Достигнут резерв памяти iOS · новые группы не запускаются", 0)
-						break
-					}
-					ready, groupDone := make(chan struct{}), make(chan struct{})
-					launch(index, ready, groupDone)
-					select {
-					case <-ctx.Done():
-					case <-ready:
-					case <-groupDone:
-					}
-				}
+				// Groups start together a short step apart; the memory
+				// reserve is what bounds the ramp. The loop lives in
+				// relay_start.go, where it is covered by a test.
+				launchIOSWorkerGroups(ctx, len(groups), 1,
+					func() int64 { return int64(C.os_proc_available_memory()) },
+					func(index int) { launch(index, nil, nil) },
+					func(index int) {
+						writeIOSJournal(fmt.Sprintf("[КЛИЕНТ] Достигнут резерв памяти iOS · группы после %d не запускаются", index), 0)
+					})
 				writeIOSJournal(fmt.Sprintf("[КЛИЕНТ] Воркеров направлено в запуск: %d", launched), 0)
 			}
 		}
@@ -637,14 +637,15 @@ func reportIOSWorkers(ctx context.Context, disp *Dispatcher, stats *Stats, targe
 	}
 }
 
-// describeIOSCredentialError раскрывает причину отказа: шаг цепочки и ответ
-// VK. Без этого пользователь видел общую фразу и не мог отличить «звонок
-// завершён» от «ВК отказал в доступе». Токены и адреса в текст не попадают.
+// describeIOSCredentialError names the step and the codes behind a refused
+// credential request, so "the call is unavailable" can be told apart from
+// "VK refused access". Only step names and numeric codes are reported: the
+// text VK returns is not under our control and the journal can be copied.
 func describeIOSCredentialError(err error) string {
 	if err == nil {
 		return ""
 	}
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 4)
 	var failure *vkCallsFailure
 	if errors.As(err, &failure) && failure != nil {
 		if failure.Step != "" {
@@ -655,46 +656,30 @@ func describeIOSCredentialError(err error) string {
 		}
 	}
 	var callErr *CallUnavailableError
-	if errors.As(err, &callErr) && callErr != nil {
-		if callErr.Code != 0 {
-			parts = append(parts, fmt.Sprintf("код ВК %d", callErr.Code))
-		}
-		if msg := strings.TrimSpace(callErr.Message); msg != "" {
-			parts = append(parts, truncateRunes(msg, 120))
-		}
+	if errors.As(err, &callErr) && callErr != nil && callErr.Code != 0 {
+		parts = append(parts, fmt.Sprintf("код ВК %d", callErr.Code))
 	}
 	var apiErr *vkCallsVKAPIError
-	if errors.As(err, &apiErr) && apiErr != nil {
+	if errors.As(err, &apiErr) && apiErr != nil && apiErr.Code != 0 {
 		parts = append(parts, fmt.Sprintf("код VK %d", apiErr.Code))
-		if msg := strings.TrimSpace(apiErr.Message); msg != "" {
-			parts = append(parts, truncateRunes(msg, 120))
-		}
 	}
 	var okErr *vkCallsOKAPIError
-	if errors.As(err, &okErr) && okErr != nil {
+	if errors.As(err, &okErr) && okErr != nil && okErr.Code != 0 {
 		parts = append(parts, fmt.Sprintf("код OK %d", okErr.Code))
-		if msg := strings.TrimSpace(okErr.Message); msg != "" {
-			parts = append(parts, truncateRunes(msg, 120))
-		}
 	}
 	return strings.Join(parts, " · ")
 }
 
-// truncateRunes обрезает текст по символам, а не по байтам (кириллица).
-func truncateRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "…"
-}
-
+// iosCredentialError turns a refused credential request into the message the
+// app shows. The journal gets the step and the code first, because the
+// summary below is the same for several different causes.
 func iosCredentialError(err error) error {
-	// Причину пишем в журнал всегда: сводная фраза ниже её скрывает.
 	if detail := describeIOSCredentialError(err); detail != "" {
 		writeIOSJournal("[VK] Отказ получения параметров: "+detail, 2)
 	} else {
-		writeIOSJournal("[VK] Отказ получения параметров: "+truncateRunes(err.Error(), 160), 2)
+		// No step and no code: a network or internal failure. The error text
+		// can echo a VK response, so it stays out of the copyable journal.
+		writeIOSJournal("[VK] Отказ получения параметров: сетевая или внутренняя ошибка", 2)
 	}
 	if _, unavailable := asCallUnavailableError(err); unavailable {
 		return errors.New("VK не подтвердил доступность звонка для ретранслятора")

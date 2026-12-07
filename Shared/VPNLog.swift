@@ -44,6 +44,10 @@ struct VPNLogRow: Identifiable {
     private static func eventName(_ message: String) -> String {
         if message.hasPrefix("[СТАТИСТИКА]") { return "stats" }
         if message.hasPrefix("[РЕСУРСЫ]") { return "resources" }
+        // The ramp line is a progress snapshot: every figure changes on each
+        // report, so it needs one key of its own. Otherwise each report is a
+        // separate row and the log fills with dozens of nearly identical lines.
+        if message.hasPrefix("[TURN] Набор") { return "ramp" }
         // Normalize changing values only in the key. Keep the entire latest
         // message on screen and in copied logs; distinct error codes stay apart.
         var key = message

@@ -122,7 +122,7 @@ fun MainActivityRoot(
                 val userId = result.data?.getLongExtra(VkOAuthActivity.EXTRA_USER_ID, 0L) ?: 0L
                 vm.onVkAccountLinked(token, userId, activity)
             } else {
-                vm.onVkLoginFailed(result.data?.getStringExtra(VkOAuthActivity.EXTRA_ERROR))
+                vm.onVkLoginFailed(result.data?.getStringExtra(VkOAuthActivity.EXTRA_ERROR), activity)
             }
         }
         val appearanceMode = if (appearanceDark) AppearanceMode.DARK else AppearanceMode.LIGHT

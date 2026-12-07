@@ -425,9 +425,16 @@ class MainViewModel @Inject constructor(
         )
     }
 
-    fun onVkLoginFailed(message: String?) {
+    fun onVkLoginFailed(message: String?, context: Context? = null) {
         _vkAccountBusy.value = false
-        _vkAccountMsg.value = message?.trim().orEmpty().ifBlank { "Вход в VK отменён" }
+        val reason = message?.trim().orEmpty()
+        _vkAccountMsg.value = reason.ifBlank { "" }
+        // Вход отменили или он не удался: аккаунт ВК не привязан, основной путь
+        // (VK Teams) остаётся. Туннель был остановлен на время входа — поднимаем его.
+        if (context != null && !repo.isLoggedIn() && !repo.isVkAccountMode()) {
+            DebugLog.i("MainViewModel", "CALL IN: вход отменён (${reason.ifBlank { "назад" }}), возврат к основному пути")
+            viewModelScope.launch { restartBootstrapClean(context) }
+        }
     }
 
     /** Вход прошёл: сохраняем токен, создаём один звонок аккаунта и переключаемся на запасной путь. */
@@ -454,8 +461,6 @@ class MainViewModel @Inject constructor(
                     _vkAccountMsg.value = ""
                     // Авторизовался через ВК Звонок: «время вышло — закройте приложение»
                     // больше не блокирует вход. Таймер и надпись — как на основном пути.
-                    _bootstrapExpired.value = false
-                    resetBootstrapDeadline()
                     DebugLog.i("MainViewModel", "CALL IN: аккаунт VK привязан, включён запасной путь")
                     // Сценарий: основной путь перестал работать, пользователь вышел из аккаунта
                     // и авторизовался через ВК на экране входа. Временный канал поднимаем
@@ -478,8 +483,6 @@ class MainViewModel @Inject constructor(
         _statusMsg.value = ""
         // Снова анонимный режим: таймер и «время вышло» возвращаются,
         // но отсчёт начинаем заново — иначе канал не поднимется за старым флагом.
-        _bootstrapExpired.value = false
-        resetBootstrapDeadline()
         DebugLog.i("MainViewModel", "CALL IN: выход из VK, основной путь VK Teams")
         // Полный выход из ВК: куки и хранилище сайта. Экран входа уже закрыт,
         // следующий CALL IN идёт как первый раз.
@@ -508,6 +511,11 @@ class MainViewModel @Inject constructor(
         bootstrapVpnMode = false
         _bootstrapConnecting.value = false
         _vpnState.value = VpnState.DISCONNECTED
+        // Пока был открыт экран ВК, таймер мог истечь. Отсчёт начинаем заново,
+        // иначе ensureBootstrapVpn уйдёт за воротами «сессия истекла».
+        _bootstrapExpired.value = false
+        resetBootstrapDeadline()
+        _statusMsg.value = ""
         delay(300)
         ensureBootstrapVpn(context)
     }

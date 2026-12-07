@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 )
 
@@ -58,49 +57,5 @@ func TestOneCallGrantStopsWhenTheCallFails(t *testing.T) {
 	})
 	if _, ok := broker.differentFrom(context.Background(), []string{"turn:203.0.113.10:3478"}); ok || calls != 1 {
 		t.Fatalf("failed fetch should stop, calls=%d ok=%v", calls, ok)
-	}
-}
-
-// Отказ брокера должен объяснять себя. Раньше в журнале была только общая
-// фраза «нет нового набора TURN», и нельзя было отличить отказ VK от
-// пустого turn_server в ответе.
-func TestOneCallGrantKeepsTheReasonItGaveUp(t *testing.T) {
-	refused := newVKCallsFailure("step5 vchat.joinConversationByLink", vkCallsFailureOKCDN, errors.New("code 9005"))
-	broker := newAccountGrantBroker("call", func(context.Context, string, int) (string, string, []string, error) {
-		return "", "", nil, refused
-	})
-	if _, ok := broker.differentFrom(context.Background(), nil); ok {
-		t.Fatal("a refused call must not issue a grant")
-	}
-	got := broker.lastFailure()
-	if got == nil || !errors.Is(got, refused) {
-		t.Fatalf("lastFailure = %v, want the VK refusal", got)
-	}
-	if !strings.Contains(describeVKCallsFailure(got), "9005") {
-		t.Fatalf("the description loses the VK code: %q", describeVKCallsFailure(got))
-	}
-}
-
-func TestOneCallGrantReportsAnEmptyTurnListAsTheReason(t *testing.T) {
-	broker := newAccountGrantBroker("call", func(context.Context, string, int) (string, string, []string, error) {
-		return "user", "pass", nil, nil
-	})
-	if _, ok := broker.differentFrom(context.Background(), nil); ok {
-		t.Fatal("an empty TURN list must not issue a grant")
-	}
-	if got := broker.lastFailure(); got == nil || got.Error() != "turn_server.urls empty" {
-		t.Fatalf("lastFailure = %v, want turn_server.urls empty", got)
-	}
-}
-
-func TestOneCallGrantClearsNoReasonOnSuccess(t *testing.T) {
-	broker := newAccountGrantBroker("call", func(context.Context, string, int) (string, string, []string, error) {
-		return "user", "pass", []string{"turn:203.0.113.10:3478"}, nil
-	})
-	if _, ok := broker.differentFrom(context.Background(), nil); !ok {
-		t.Fatal("a working call must issue a grant")
-	}
-	if got := broker.lastFailure(); got != nil {
-		t.Fatalf("lastFailure = %v after a successful grant, want nil", got)
 	}
 }

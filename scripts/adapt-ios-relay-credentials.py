@@ -8,11 +8,15 @@ allocation it now asks the group whether the current credentials are still
 valid, and refreshes them first if they are not. Established channels are not
 affected.
 
-Freshness is read from the shared credential cache, not from the group's own
-copy: another group may have refreshed the cache while this one still holds
-the expired set. The cache comparison is rounded to wall time, because a
-time.Time read keeps its monotonic component, which stops advancing while
-the device sleeps.
+Freshness of the anonymous VK cache is read from the shared cache, not from
+the group's own copy: another group may have refreshed the cache while this
+one still holds the expired set. The comparison is rounded to wall time,
+because a time.Time read keeps its monotonic component, which stops advancing
+while the device sleeps.
+
+VK Teams does not fill that anonymous cache. Its expiry lives on the grant.
+Treating an empty cache as "expired" made every worker miss the 15s refresh
+limiter and sleep 5–15s before it could try the next TURN after a 486.
 """
 from pathlib import Path
 import sys
@@ -52,14 +56,32 @@ CACHE_FRESH = (
     "\t\t\tcredsMu.RLock()\n"
     "\t\t\tcache := getStreamCache(creds.CacheStreamID)\n"
     "\t\t\tactive := cache.creds.Link == creds.Slot && len(cache.creds.ServerAddrs) > 0\n"
+    "\t\t\townFresh := !creds.expired(time.Now())\n"
     "\t\t\tcredsMu.RUnlock()\n"
-    "\t\t\tcache.mutex.RLock()\n"
-    "\t\t\tfresh := active && time.Now().Before(cache.creds.ExpiresAt.Round(0))\n"
-    "\t\t\tcache.mutex.RUnlock()\n"
-    "\t\t\tif fresh {\n"
-    "\t\t\t\treturn true\n"
+    "\t\t\t// Teams stores the expiry on the grant. An empty anonymous cache\n"
+    "\t\t\t// must not look expired: that sleep blocks the next TURN after 486.\n"
+    "\t\t\tif !active {\n"
+    "\t\t\t\tif ownFresh {\n"
+    "\t\t\t\t\treturn true\n"
+    "\t\t\t\t}\n"
+    "\t\t\t} else {\n"
+    "\t\t\t\tcache.mutex.RLock()\n"
+    "\t\t\t\tfresh := time.Now().Before(cache.creds.ExpiresAt.Round(0))\n"
+    "\t\t\t\tcache.mutex.RUnlock()\n"
+    "\t\t\t\tif fresh {\n"
+    "\t\t\t\t\treturn true\n"
+    "\t\t\t\t}\n"
     "\t\t\t}\n"
     "\t\t}\n"
+)
+
+# A 486 pause without the original STUN error still means "this TURN is
+# paused, try the next one". The shared loop only takes the 200ms path when
+# isTurnQuotaError matches, and a later pause carries no STUN cause.
+QUOTA_LINE = "\t\t\t\t\tisQuota := isTurnQuotaError(sessErr)\n"
+QUOTA_SKIP = (
+    "\t\t\t\t\tisQuota := isTurnQuotaError(sessErr) || "
+    "strings.Contains(errStrLower, \"allocation cooldown\")\n"
 )
 
 
@@ -72,14 +94,19 @@ def adapt_cache(source):
 
 
 def adapt_group(source):
-    if CACHE_FRESH in source and REFRESH_IF_EXPIRED in source:
-        return source
-    if source.count(SHARED_FRESH) != 1:
-        raise ValueError("Shared credential freshness check changed; review the iOS relay credentials adapter")
-    source = source.replace(SHARED_FRESH, CACHE_FRESH, 1)
-    if source.count(WORKER_ALLOCATE) != 1:
-        raise ValueError("Shared worker allocate changed; review the iOS relay credentials adapter")
-    return source.replace(WORKER_ALLOCATE, REFRESH_IF_EXPIRED + WORKER_ALLOCATE, 1)
+    if CACHE_FRESH not in source:
+        if source.count(SHARED_FRESH) != 1:
+            raise ValueError("Shared credential freshness check changed; review the iOS relay credentials adapter")
+        source = source.replace(SHARED_FRESH, CACHE_FRESH, 1)
+    if REFRESH_IF_EXPIRED not in source:
+        if source.count(WORKER_ALLOCATE) != 1:
+            raise ValueError("Shared worker allocate changed; review the iOS relay credentials adapter")
+        source = source.replace(WORKER_ALLOCATE, REFRESH_IF_EXPIRED + WORKER_ALLOCATE, 1)
+    if QUOTA_SKIP not in source:
+        if source.count(QUOTA_LINE) != 1:
+            raise ValueError("Shared 486 classification changed; review the iOS relay credentials adapter")
+        source = source.replace(QUOTA_LINE, QUOTA_SKIP, 1)
+    return source
 
 
 if __name__ == "__main__":

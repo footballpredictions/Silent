@@ -6,10 +6,24 @@ enum AppIdentity {
     static let configName = "tunnel-config.json"
     static let errorName = "tunnel-error.txt"
 
+    static var releaseVersion: String {
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return version.isEmpty ? "?" : version
+    }
+
+    static var buildNumber: String {
+        let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return build.isEmpty ? "?" : build
+    }
+
+    /// Marketing version with the TestFlight build in parentheses, then the git code.
+    /// The app and the VPN extension each read their own bundle, so both lines
+    /// show the build that was actually installed.
     static var buildDescription: String {
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
         let revision = Bundle.main.object(forInfoDictionaryKey: "SilentBuildRevision") as? String ?? "unknown"
-        return "Сборка \(build) · код \(revision.prefix(12))"
+        return "\(releaseVersion) (\(buildNumber)) · код \(revision.prefix(12))"
     }
 
     static var groupURL: URL? {

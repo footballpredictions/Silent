@@ -43,6 +43,8 @@ targets:
       path: Silent/Info.plist
       properties:
         CFBundleDisplayName: Silent VPN
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         SilentBuildRevision: $(SILENT_BUILD_REVISION)
         SilentBootstrapVKHash: $(SILENT_BOOTSTRAP_VK_HASH)
         SilentBootstrapTransport: $(SILENT_BOOTSTRAP_TRANSPORT)
@@ -91,6 +93,8 @@ targets:
       path: SilentTunnel/Info.plist
       properties:
         CFBundleDisplayName: Silent VPN Tunnel
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         SilentBuildRevision: $(SILENT_BUILD_REVISION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel

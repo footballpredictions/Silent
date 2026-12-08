@@ -389,17 +389,12 @@ class APIService: ObservableObject {
     }
 
     func logoutSession(access: String) async {
+        guard await VpnManager.shared.isApiTunnelActive() else { return }
         struct Req: Encodable { let device_fingerprint: String }
-        let request = Req(device_fingerprint: deviceFingerprint)
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask {
-                _ = try? await self.requestData("api/users/logout", method: "POST", body: request,
-                                                allowRefresh: false, accessOverride: access)
-            }
-            group.addTask { try? await Task.sleep(nanoseconds: 8_000_000_000) }
-            _ = await group.next()
-            group.cancelAll()
-        }
+        _ = try? await requestOnce("api/users/logout", method: "POST",
+                                   body: Req(device_fingerprint: deviceFingerprint),
+                                   auth: true, base: PublicApiFailover.tunnelAPI,
+                                   allowRefresh: false, verifyTLS: true, timeout: 2, accessOverride: access)
     }
 
     func initPayment(plan: String, promo: String? = nil, base: String) async throws -> PaymentResponse {
@@ -440,6 +435,15 @@ class APIService: ObservableObject {
     func vpnConfig(preferredServer: String, tunnelOnly: Bool = false) async throws -> VpnConfig {
         try await request(PublicApiFailover.serverQuery("api/vpn/config", fingerprint: deviceFingerprint, preferred: preferredServer),
                           tunnelOnly: tunnelOnly)
+    }
+
+    /// Один короткий запрос к Улью. Если сеть его не пускает, тумблер не ждёт
+    /// остальные публичные адреса: конфиг забирается временным VPN.
+    func vpnConfigQuick(preferredServer: String) async throws -> VpnConfig {
+        let path = PublicApiFailover.serverQuery("api/vpn/config", fingerprint: deviceFingerprint, preferred: preferredServer)
+        let data = try await requestOnce(path, method: "GET", body: nil, auth: true,
+                                         base: PublicApiFailover.hiveHttps, allowRefresh: true, timeout: 3)
+        return try JSONDecoder().decode(VpnConfig.self, from: data)
     }
 
     func previewVpnConfig(server: String, tunnelActive: Bool, refreshExpiredToken: Bool = false) async throws -> VpnConfig {

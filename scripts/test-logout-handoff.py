@@ -96,12 +96,12 @@ enum KeychainHelper { static func delete(_ key: String) {} }
             exit(1)
         }
         while vm.vpn.stopGate == nil { await Task.yield() }
-        precondition(vm.log == ["old VPN"] && vm.api.serverLogoutOn == nil)
+        precondition(vm.log == ["old VPN"] && vm.api.serverLogoutOn == .connected)
         vm.logout()
         vm.vpn.stopGate?.resume()
         await vm.logoutTask?.value
         precondition(vm.vpn.stopCount == 1 && !vm.loggedIn && !vm.api.isLoggedIn)
-        precondition(vm.api.serverLogoutOn == .disconnected)
+        precondition(vm.api.serverLogoutOn == .connected)
         precondition(vm.log == ["temporary VPN"] && vm.logResets == 1 && vm.canLogout)
 
         let retry = VM()
@@ -112,7 +112,7 @@ enum KeychainHelper { static func delete(_ key: String) {} }
         await retry.logoutTask?.value
         precondition(retry.loggedIn && retry.api.isLoggedIn && retry.canLogout)
         precondition(retry.log == ["old VPN"] && retry.errorMessage != nil)
-        precondition(retry.api.serverLogoutOn == nil)
+        precondition(retry.api.serverLogoutOn == .connected)
         retry.vpn.stopGate = nil
         retry.vpn.stopSucceeds = true
         retry.bootstrapConfigured = false
@@ -121,7 +121,7 @@ enum KeychainHelper { static func delete(_ key: String) {} }
         retry.vpn.stopGate?.resume()
         await retry.logoutTask?.value
         precondition(!retry.loggedIn && retry.log.isEmpty && retry.logResets == 1)
-        print("PASS: stop precedes logout, old log is cleared once, failed stop can be retried")
+        print("PASS: server logout uses the live tunnel, old log is cleared once, failed stop can be retried")
     }
 }
 '''

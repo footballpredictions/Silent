@@ -914,6 +914,7 @@ final class MainViewModel: ObservableObject {
         vpnActionInProgress = true
         canRecoverTunnel = false
         errorMessage = nil
+        menuOpen = false
         if vpnState != .disconnected { vpnState = .disconnecting }
         tunnelRecovery?.cancel()
         prefetchTask?.cancel()
@@ -923,6 +924,9 @@ final class MainViewModel: ObservableObject {
                 logoutTask = nil
                 vpnActionInProgress = false
             }
+            // Пока туннель жив, серверу хватает двух секунд. После его остановки
+            // публичные адреса часто молчат, и выход висел на них до 8 секунд.
+            if let access = api.accessToken { await api.logoutSession(access: access) }
             let stopped = await vpn.disconnect()
             vpnState = vpn.state
             guard stopped else {
@@ -932,7 +936,6 @@ final class MainViewModel: ObservableObject {
             connectedAt = nil
             russianListReceived = false
             beginVPNLogSession()
-            if let access = api.accessToken { await api.logoutSession(access: access) }
             api.logout()
             serverConfigCache = nil
             KeychainHelper.delete(serverConfigCacheKey)
@@ -1113,7 +1116,11 @@ final class MainViewModel: ObservableObject {
     private func requestMainConfig(_ slot: String, tunnelOnly: Bool = false) async throws -> VpnConfig {
         let config: VpnConfig
         do {
-            config = try await api.vpnConfig(preferredServer: slot, tunnelOnly: tunnelOnly)
+            if tunnelOnly {
+                config = try await api.vpnConfig(preferredServer: slot, tunnelOnly: true)
+            } else {
+                config = try await api.vpnConfigQuick(preferredServer: slot)
+            }
         } catch APIError.http(404, _) {
             config = try await api.registerDevice(name: UIDevice.current.name, preferredServer: slot, tunnelOnly: tunnelOnly)
         }

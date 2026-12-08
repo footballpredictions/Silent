@@ -631,6 +631,8 @@ class MainViewModel @Inject constructor(
                         DebugLog.w("MainViewModel", "refreshSession: ${e.message}")
                     }
             }
+            // При старте основной VPN не включается: его поднимает только тумблер.
+            // Анимация получает конфиг, не трогая главный экран.
             repo.mergeSavedHashesIntoCachedConfig()
             startConfigSync()
             // После переустановки APK olcrtc-кеш пуст; раньше прогрев был только на login.
@@ -955,6 +957,15 @@ class MainViewModel @Inject constructor(
                 _sessionDeviceId.value = cfg.device_id
                 repo.cacheVpnConfig(Gson().toJson(cfg))
                 DebugLog.i("MainViewModel", "login cache device=${cfg.device_id.take(8)} hashes=${cfg.vk_hashes.size}")
+                // Вход начинает новую сессию: конфиги остальных серверов, полученные
+                // до входа, к ней не относятся. Пока временный туннель ещё работает,
+                // получаем и сохраняем конфиги всех слотов заново — иначе смена
+                // сервера на главном экране уйдёт в закрытый публичный API.
+                runCatching {
+                    prefetchAllServerSlotsAtLaunch(fp)
+                }.onFailure { e ->
+                    DebugLog.w("MainViewModel", "login slot configs: ${e.message}")
+                }
             }
         }.onFailure { e ->
             DebugLog.w("MainViewModel", "login config sync: ${e.message}")
@@ -1484,8 +1495,8 @@ class MainViewModel @Inject constructor(
         silentBootstrapSync = true
         try {
             repo.clearTunnelApiBase()
-            // LTE: публичный bootstrapConfig почти всегда таймаут — сразу локальный boot-хеш.
-            var config = if (onMobile) {
+            // Splash и LTE не ждут публичный bootstrapConfig: туннель должен подняться на анимации.
+            var config = if (onMobile || forLaunch) {
                 bootstrapLaunchConfig(BootstrapVpnConfig.build(boot, fp))
             } else {
                 runCatching {
@@ -1576,19 +1587,15 @@ class MainViewModel @Inject constructor(
         } finally {
             val userTookOver = ephemeralShouldYieldToUser()
             silentBootstrapSync = false
+            val keepForSplash = forLaunch && !userTookOver && !paymentBootstrapHeld
             // A payment can acquire the existing bootstrap while API sync is finishing.
-            if (!userTookOver && !paymentBootstrapHeld && WdttTunnelManager.isBootstrapMode()) {
+            if (keepForSplash) {
+                DebugLog.i("MainViewModel", "launch bootstrap stays up until splash finishes")
+            } else if (!userTookOver && !paymentBootstrapHeld && WdttTunnelManager.isBootstrapMode()) {
                 stopVpnLocally(context.applicationContext)
                 repo.clearTunnelApiBase()
-                if (forLaunch) {
-                    waitVpnServiceDown()
-                }
-                // ensureCleanSlate только вне splash: на launch teardown делает finishLaunchBootstrapTunnel
-                // лёгким wait — второй clean slate ломал первый connect тумблера.
-                if (!forLaunch) {
-                    withContext(Dispatchers.IO) {
-                        VpnConnectHelper.ensureCleanSlate(context.applicationContext)
-                    }
+                withContext(Dispatchers.IO) {
+                    VpnConnectHelper.ensureCleanSlate(context.applicationContext)
                 }
             } else if (!userTookOver) {
                 repo.clearTunnelApiBase()
@@ -2280,6 +2287,8 @@ class MainViewModel @Inject constructor(
             }
         }
 
+        // Повторный поход напрямую после попытки через туннель — ещё один длинный
+        // таймаут в закрытой сети. Если туннель был доступен, он уже всё сделал.
         if (vpnConfig == null && !accessDenied && forLaunch && !onMobile) {
             runCatching {
                 repo.clearTunnelApiBase()
@@ -2482,7 +2491,12 @@ class MainViewModel @Inject constructor(
             if (fetch.vpnConfig == null) {
                 rememberWarmConnectFromCache()
             }
-            prefetchAllServerSlotsAtLaunch(fp)
+            if (WdttTunnelManager.isBootstrapMode() && WdttTunnelManager.tunnelReady.value) {
+                runCatching { withEphemeralBackendApi { prefetchAllServerSlotsAtLaunch(fp) } }
+                    .onFailure { e -> DebugLog.w("MainViewModel", "launch slot prefetch: ${e.message}") }
+            } else {
+                prefetchAllServerSlotsAtLaunch(fp)
+            }
             if (userOwnsMainVpn()) {
                 DebugLog.i("MainViewModel", "launch prefetch finished after user connect — keep GETCONF")
             }
@@ -2493,8 +2507,15 @@ class MainViewModel @Inject constructor(
     private fun loadSlotCachedVpnConfig(slot: String): VpnConfig? {
         val json = repo.getCachedVpnConfigForSlot(slot) ?: return null
         val parsed = runCatching { Gson().fromJson(json, VpnConfig::class.java) }.getOrNull() ?: return null
-        if (repo.isLoggedIn() && parsed.device_id.startsWith("boot:")) return null
-        if (parsed.device_id != repo.getSessionDeviceId()) return null
+        if (!com.silent.vpn.policy.CachedConfigPolicy.usableForSession(
+                deviceId = parsed.device_id,
+                sessionDeviceId = repo.getSessionDeviceId(),
+                bootstrap = false,
+                loggedIn = repo.isLoggedIn(),
+            )
+        ) {
+            return null
+        }
         return parsed.takeIf { isConfigConnectable(it) && cachedConfigMatchesPreferred(it, slot) }
     }
 
@@ -2577,22 +2598,38 @@ class MainViewModel @Inject constructor(
             DebugLog.i("MainViewModel", "launch bootstrap skip stop: user owns main VPN")
             return
         }
-        bootstrapVpnMode = false
-        val leftoverBoot =
-            WdttTunnelManager.isBootstrapMode() ||
-                (SilentVpnService.isRunning && !repo.isMainVpnTunnelUp())
-        if (leftoverBoot) {
-            stopVpnLocally(context.applicationContext)
-            repo.clearTunnelApiBase()
-            waitVpnServiceDown()
-        } else {
-            repo.clearTunnelApiBase()
+        // Экран входа поднимает свой временный VPN, пока анимация ещё идёт: это
+        // не остаток, а его рабочий туннель. Выходим до сброса bootstrapVpnMode —
+        // иначе экран входа решит, что туннеля нет, и запустит второй поверх.
+        if (!com.silent.vpn.policy.LaunchTunnelPolicy.ownsLoginTunnel(
+                loggedIn = repo.isLoggedIn(),
+                serviceRunning = SilentVpnService.isRunning || WdttTunnelManager.running.value,
+            )
+        ) {
+            bootstrapVpnMode = false
+            val leftoverBoot = com.silent.vpn.policy.LaunchTunnelPolicy.shouldStopLeftover(
+                loggedIn = repo.isLoggedIn(),
+                paymentOwnsTunnel = isPaymentConfirmationPending(),
+                userOwnsMainVpn = userOwnsMainVpn(),
+                serviceRunning = SilentVpnService.isRunning,
+                bootstrapMode = WdttTunnelManager.isBootstrapMode(),
+                mainTunnelUp = repo.isMainVpnTunnelUp(),
+            )
+            if (leftoverBoot) {
+                stopVpnLocally(context.applicationContext)
+                repo.clearTunnelApiBase()
+                waitVpnServiceDown()
+            } else {
+                repo.clearTunnelApiBase()
+            }
+            silentBootstrapSync = false
+            DebugLog.i(
+                "MainViewModel",
+                "launch bootstrap cleared svc=${SilentVpnService.isRunning} bootMode=${WdttTunnelManager.isBootstrapMode()}",
+            )
+            return
         }
-        silentBootstrapSync = false
-        DebugLog.i(
-            "MainViewModel",
-            "launch bootstrap cleared svc=${SilentVpnService.isRunning} bootMode=${WdttTunnelManager.isBootstrapMode()}",
-        )
+        DebugLog.i("MainViewModel", "launch bootstrap kept: login screen owns the temporary VPN")
     }
 
     private suspend fun mergeHashesIntoConfig(
@@ -3277,7 +3314,6 @@ class MainViewModel @Inject constructor(
                     return@launch
                 }
                 ensureTunnelApiBaseForLogin()
-                val ctx = activity?.applicationContext ?: appContext
                 val loginDevice = LoginDeviceInfo(
                     device_fingerprint = repo.startNewSession(),
                     device_type = repo.getApiDeviceType(),
@@ -3311,13 +3347,17 @@ class MainViewModel @Inject constructor(
                     }
                 }
                 if (loginSucceeded) {
-                    disconnectBootstrapVpn(ctx)
-                    rememberWarmConnectFromCache()
-                    goToMain(skipProfileFetch = true)
-                    startConfigSync()
-                    if (offerSavePassword) {
-                        activity?.let { CredentialHelper.offerSavePassword(it, email, password) }
-                    }
+                    // Временный VPN экрана входа ещё работает, а тумблер на главном
+                    // экране мог уже ждать конфиг. Переход делает LoginVpnHandoff:
+                    // сначала всё останавливается и сервис реально уходит, только
+                    // затем запускается основной VPN — иначе сервис отклоняет его
+                    // запуск («already connected») и остаются 9 воркеров временного.
+                    loginVpnHandoff(activity, offerSavePassword, email, password).run(
+                        cancelPendingConnect = {
+                            connectJob?.cancel()
+                            connectJob = null
+                        },
+                    )
                 }
             } catch (e: Exception) {
                 _authError.value = e.message ?: "Ошибка входа"
@@ -3859,8 +3899,63 @@ class MainViewModel @Inject constructor(
         _vpnState.value = VpnState.DISCONNECTED
         repo.clearTunnelApiBase()
         clearBootstrapHashAfterLogin()
-        _statusMsg.value = "Интернет отключён. VPN включайте на главном экране."
         updateBootstrapReadyFlag()
+    }
+
+    /**
+     * Переход от экрана входа к основному VPN: остановить временный, дождаться,
+     * пока сервис реально уйдёт, открыть главный экран и запустить основной VPN.
+     */
+    private fun loginVpnHandoff(
+        activity: ComponentActivity?,
+        offerSavePassword: Boolean,
+        email: String,
+        password: String,
+    ): com.silent.vpn.policy.LoginVpnHandoff {
+        val ctx = activity?.applicationContext ?: appContext
+        return com.silent.vpn.policy.LoginVpnHandoff(
+            stopMainWaiter = {
+                tunnelSyncWatchJob?.cancel()
+                tunnelSyncWatchJob = null
+                backendSyncJob?.cancel()
+                backendSyncJob = null
+            },
+            stopTemporary = {
+                // Вход мог пройти и без временного (уже был основной или его не было):
+                // тогда останавливать нечего.
+                if (bootstrapVpnMode || SilentVpnService.isRunning || WdttTunnelManager.running.value) {
+                    disconnectBootstrapVpn(ctx)
+                }
+            },
+            isServiceDown = { !SilentVpnService.isRunning && !WdttTunnelManager.running.value },
+            resetState = {
+                bootstrapConnectingInternal = false
+                _bootstrapConnecting.value = false
+                bootstrapVpnMode = false
+                _vpnState.value = VpnState.DISCONNECTED
+                _bootstrapExpired.value = false
+                _statusMsg.value = ""
+                _vpnError.value = null
+            },
+            openMain = {
+                goToMain(skipProfileFetch = true)
+            },
+            startMain = {
+                // Конфиг только что получен через временный туннель и лежит в кэше:
+                // основной VPN поднимается сразу, без повторного запроса.
+                if (!SilentVpnService.isRunning && !WdttTunnelManager.running.value) {
+                    connect(ctx)
+                }
+            },
+            offerSavedPassword = {
+                // Окно сохранения пароля — последним: на некоторых прошивках оно
+                // перезапускает приложение, и основной VPN к этому моменту уже запущен.
+                if (offerSavePassword) {
+                    activity?.let { CredentialHelper.offerSavePassword(it, email, password) }
+                }
+            },
+            log = { DebugLog.w("MainViewModel", "login handoff: $it") },
+        )
     }
 
     /**
@@ -4873,11 +4968,16 @@ class MainViewModel @Inject constructor(
     private fun loadCachedVpnConfig(): VpnConfig? {
         val cached = repo.getCachedVpnConfig() ?: return null
         val parsed = runCatching { Gson().fromJson(cached, VpnConfig::class.java) }.getOrNull() ?: return null
-        if (repo.isLoggedIn() && parsed.device_id.startsWith("boot:")) {
-            DebugLog.w("MainViewModel", "cached VPN config is bootstrap — ignore after login")
+        if (!com.silent.vpn.policy.CachedConfigPolicy.usableForSession(
+                deviceId = parsed.device_id,
+                sessionDeviceId = repo.getSessionDeviceId(),
+                bootstrap = false,
+                loggedIn = repo.isLoggedIn(),
+            )
+        ) {
+            DebugLog.w("MainViewModel", "cached VPN config belongs to another session — ignore")
             return null
         }
-        if (parsed.device_id != repo.getSessionDeviceId()) return null
         return parsed
     }
 
@@ -5206,6 +5306,9 @@ class MainViewModel @Inject constructor(
 
     private fun isTunnelReadyForConnect(requireGetconfAccess: Boolean): Boolean {
         if (!WdttTunnelManager.running.value) return false
+        // Готовый временный туннель экрана входа — не основной: иначе connect()
+        // принимает его за свой и завершается «успехом» на 9 воркерах.
+        if (WdttTunnelManager.isBootstrapMode()) return false
         return if (requireGetconfAccess) {
             WdttTunnelManager.isGetconfWgUp()
         } else {

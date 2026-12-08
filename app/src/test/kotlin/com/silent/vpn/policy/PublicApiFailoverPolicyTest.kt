@@ -79,10 +79,11 @@ class PublicApiFailoverPolicyTest {
     }
 
     @Test
-    fun `splash still tries public cells before hive bootstrap vpn`() {
-        assertFalse(ConnectConfigFetchPolicy.skipPublicFailover(onMobile = false, forLaunch = true))
-        assertFalse(ConnectConfigFetchPolicy.skipPublicFailover(onMobile = true, forLaunch = true))
+    fun `splash starts temporary vpn on wifi and mobile before public cells`() {
+        assertTrue(ConnectConfigFetchPolicy.skipPublicFailover(onMobile = false, forLaunch = true))
+        assertTrue(ConnectConfigFetchPolicy.skipPublicFailover(onMobile = true, forLaunch = true))
         assertFalse(ConnectConfigFetchPolicy.skipPublicFailover(onMobile = false, forLaunch = false))
+        assertFalse(ConnectConfigFetchPolicy.skipPublicFailover(onMobile = true, forLaunch = false))
     }
 
     @Test

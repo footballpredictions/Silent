@@ -246,6 +246,12 @@ class SilentRepository @Inject constructor(
                     req = req.newBuilder().header("Authorization", "Bearer $token").build()
                 }
                 req = req.newBuilder().header("X-App-Version", BuildConfig.VERSION_NAME).build()
+                // Звонки для TURN создаёт сам клиент (VK Teams или звонок аккаунта),
+                // с сервера приходит только конфиг. Без этого заголовка Улей ждёт
+                // готовности серверных хешей и может ответить «хеши ещё готовятся».
+                if (usesAppManagedHashes()) {
+                    req = req.newBuilder().header("X-Device-Owned-Hashes", "1").build()
+                }
                 // HTTPS по IP: nginx ждёт Host nip.io. Туннель 10.66.66.1 — нет
                 // (иначе :80 301 → POST register становится GET → 404).
                 ApiHostHeaderPolicy.nipIoHostHeader(req.url.host, nipHost)?.let { hostHdr ->

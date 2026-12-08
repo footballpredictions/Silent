@@ -1,11 +1,18 @@
 package com.silent.vpn.policy
 
-/** Splash/тумблер: сначала публичный API (Улей, затем соты). Hive WG bootstrap — если API молчит. */
+/**
+ * Откуда брать конфиг сервера.
+ *
+ * Стартовая анимация поднимает временный VPN сразу — и на Wi-Fi, и на LTE, —
+ * и получает конфиг через него. Тумблер сначала спрашивает публичный API
+ * (Улей, затем соты по очереди) и не стартует туннель, если ответ уже есть.
+ */
 object ConnectConfigFetchPolicy {
-    fun skipPublicFailover(onMobile: Boolean, forLaunch: Boolean): Boolean {
-        // Раньше splash (`forLaunch`) и LTE сразу шли в ephemeral на Улей :56000.
-        // При блоке 443/WG анимация не поднимала временный интернет и не видела подписку.
-        return false
+    /** Пропускать ли публичный API и сразу идти через временный VPN. */
+    fun skipPublicFailover(@Suppress("UNUSED_PARAMETER") onMobile: Boolean, forLaunch: Boolean): Boolean {
+        // Splash поднимает временный VPN сразу и на Wi-Fi, и на LTE, пока идёт анимация.
+        // Тумблер сначала спрашивает публичный API и не стартует туннель, если ответ уже есть.
+        return forLaunch
     }
 
     /**

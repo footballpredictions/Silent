@@ -44,6 +44,7 @@ test('real IPC stops obsolete public failover after VPN starts, without waiting 
     hivePublicSlowUntil: 0,
     publicApiPreferredBase: '',
     wgApplied: false, tunnelApiDown: false, tunnelApiRetryAfter: 0,
+    vpnBootstrapMode: false, vpnConnectInFlight: false,
     captchaInProgress: false, apiQuietUntil: 0, wgRouteSettleUntil: 0,
     wgFullTunnelUpgradeInFlight: false, wgCredPhase: false,
     isOlcrtc2ApiPath: () => false, shouldLogTunnelApiFallback: () => true,

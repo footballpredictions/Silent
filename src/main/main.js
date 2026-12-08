@@ -2085,7 +2085,8 @@ async function beginWdttSession(config, { switching = false } = {}) {
       return false
     } finally {
       const superseded = vpnConnectSeq !== wgConnectSeq
-      wgInstallInFlight = false
+      // Старый apply не снимает замок, который уже взяло следующее подключение.
+      if (!superseded) wgInstallInFlight = false
       if (superseded && vpnSessionActive && !wgApplied && typeof requestApplyWgAfterCaptcha === 'function') {
         requestApplyWgAfterCaptcha()
       }

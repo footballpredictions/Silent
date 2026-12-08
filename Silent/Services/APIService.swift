@@ -437,12 +437,12 @@ class APIService: ObservableObject {
                           tunnelOnly: tunnelOnly)
     }
 
-    /// Один короткий запрос к Улью. Если сеть его не пускает, тумблер не ждёт
-    /// остальные публичные адреса: конфиг забирается временным VPN.
+    /// Один запрос к Улью. Оборот змейки на тумблере — 2.2 с, поэтому молчащий
+    /// адрес не должен съедать больше секунды: дальше конфиг берёт временный VPN.
     func vpnConfigQuick(preferredServer: String) async throws -> VpnConfig {
         let path = PublicApiFailover.serverQuery("api/vpn/config", fingerprint: deviceFingerprint, preferred: preferredServer)
         let data = try await requestOnce(path, method: "GET", body: nil, auth: true,
-                                         base: PublicApiFailover.hiveHttps, allowRefresh: true, timeout: 3)
+                                         base: PublicApiFailover.hiveHttps, allowRefresh: true, timeout: 1)
         return try JSONDecoder().decode(VpnConfig.self, from: data)
     }
 

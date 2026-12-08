@@ -366,9 +366,11 @@ func wdtt_start(
 		path = "ВК Звонок (аккаунт)"
 	}
 	writeIOSJournal(fmt.Sprintf("[VK] Путь: %s · слотов=%d", path, len(hashes)), 0)
+	// Teams не пользуется токеном аккаунта. Строка «не передан» на этом пути
+	// выглядела как ошибка, хотя канал поднимается без неё.
 	if token := getVKUserAccessToken(); token != "" {
 		writeIOSJournal(fmt.Sprintf("[VK] Токен аккаунта передан в туннель, символов=%d", len(token)), 0)
-	} else {
+	} else if getVKAuthMode() == vkAuthModeAccount {
 		writeIOSJournal("[VK] Токен аккаунта в туннель не передан", 2)
 	}
 

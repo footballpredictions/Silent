@@ -29,6 +29,7 @@ final class MainViewModel: ObservableObject {
     @Published var authLoadingTitle = "Вход…"
     @Published var showVkLogin = false
     @Published private(set) var vkBusy = false
+    private var accountCallsTask: Task<Void, Never>?
     @Published var vkMessage = ""
     /// Аккаунт VK привязан (запасной путь включён). Управляет цветом CALL IN.
     @Published private(set) var vkAccountOn = VkSession.usesAccount
@@ -769,6 +770,9 @@ final class MainViewModel: ObservableObject {
                 bootstrapAttempted = false
                 bootstrapActive = false
                 await startBootstrap(reportFailure: true)
+                // Остальные звонки — в фоне: канал уже поднят, основной VPN
+                // дождётся этого же задания и не создаст их второй раз.
+                Task { await self.completeAccountCalls() }
             } catch {
                 vkMessage = error.localizedDescription
                 bootstrapAttempted = false
@@ -777,14 +781,10 @@ final class MainViewModel: ObservableObject {
         }
     }
 
-    /// Звонки аккаунта для запасного пути. Полного набора может не получиться:
-    /// VK ограничивает частое создание звонков. Одного достаточно, чтобы
-    /// временный канал поднялся, недостающие добавит `completeAccountCalls`.
+    /// Звонки аккаунта для запасного пути. Временному каналу хватает одного:
+    /// шесть звонков с паузами VK держали включение десятки секунд после пароля.
+    /// Недостающие добавит `completeAccountCalls` перед основным VPN.
     private func createAccountCalls(accessToken: String) async throws -> [String] {
-        if let hashes = try? await VkCallClient.createHashes(accessToken: accessToken, count: VkSession.accountCallTarget),
-           !hashes.isEmpty {
-            return hashes
-        }
         let call = try await VkCallClient.createAccountCall(accessToken: accessToken)
         return [call.hash]
     }
@@ -792,6 +792,17 @@ final class MainViewModel: ObservableObject {
     /// Аккаунт привязан, а звонков меньше, чем слотов у основного VPN:
     /// создаём недостающие, не закрывая уже работающие.
     func completeAccountCalls() async {
+        if let running = accountCallsTask {
+            await running.value
+        }
+        guard VkSession.usesAccount, VkSession.missingAccountCalls > 0, VkSession.accessToken != nil else { return }
+        let task = Task { await self.fillAccountCalls() }
+        accountCallsTask = task
+        await task.value
+        if accountCallsTask == task { accountCallsTask = nil }
+    }
+
+    private func fillAccountCalls() async {
         guard VkSession.usesAccount else { return }
         let missing = VkSession.missingAccountCalls
         guard missing > 0, let token = VkSession.accessToken else { return }

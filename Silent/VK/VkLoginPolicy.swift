@@ -75,7 +75,7 @@ enum VkOAuthUrls {
         let raw = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if raw.isEmpty || raw == "about:blank" || raw.hasPrefix("about:") { return true }
         if raw.contains("not_robot") || raw.contains("captcha") { return true }
-        if raw.contains("/login") || raw.contains("act=auth") { return true }
+        if raw.contains("/login") || raw.contains("act=auth") || raw.contains("password") { return true }
         let idHost = raw.contains("id.vk.ru") || raw.contains("id.vk.com")
         return idHost && (raw.contains("auth") || raw.contains("login"))
     }
@@ -86,6 +86,15 @@ enum VkOAuthUrls {
               parts.scheme?.lowercased() == "https", parts.path == "/blank.html",
               let host = parts.host?.lowercased() else { return false }
         return host == "vk.ru" || host.hasSuffix(".vk.ru") || host == "vk.com" || host.hasSuffix(".vk.com")
+    }
+
+    /// OAuth клиента звонков открываем только когда сессия сайта уже есть и
+    /// на экране не форма пароля, не проверка и не пустой redirect.
+    /// Иначе страница пароля сменяется белым oauth-спиннером.
+    static func shouldOpenGrant(url: String, hasSession: Bool) -> Bool {
+        guard hasSession else { return false }
+        if isAuthChallenge(url) || isBlankPage(url) { return false }
+        return true
     }
 
     static func authorizeURL() -> String {

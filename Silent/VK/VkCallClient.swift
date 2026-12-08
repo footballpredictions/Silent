@@ -35,21 +35,6 @@ enum VkCallClient {
         return hashes
     }
 
-    static func createHashes(accessToken: String, count: Int = 5) async throws -> [String] {
-        try await closeOpenCalls(accessToken)
-        var hashes: [String] = []
-        var attempts = 0
-        while hashes.count < count && attempts < count + 4 {
-            if attempts > 0 { try await Task.sleep(nanoseconds: 380_000_000) }
-            attempts += 1
-            guard let call = try? await createCall(accessToken) else { continue }
-            _ = try? await hangup(accessToken: accessToken, call: call)
-            if !hashes.contains(call.hash) { hashes.append(call.hash) }
-        }
-        if hashes.count < count { throw VkCallError("Не удалось создать звонки VK") }
-        return hashes
-    }
-
     static func createCall(_ accessToken: String) async throws -> StartedCall {
         let body = try await vkPost("calls.start", token: accessToken)
         if let error = body["error"] as? [String: Any] {

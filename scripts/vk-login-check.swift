@@ -11,6 +11,15 @@ enum VkLoginCheck {
         precondition(VkOAuthUrls.isAuthChallenge("https://m.vk.ru/login") == true)
         precondition(VkOAuthUrls.isAuthChallenge("https://vk.ru/feed") == false)
         precondition(VkOAuthUrls.interactiveAuthorizeURL(VkOAuthUrls.authorizeURL()).contains("display=page"))
+        // Пароль, пустое окно и blank.html не подменяются OAuth: иначе белый экран и кружок.
+        precondition(VkOAuthUrls.shouldOpenGrant(url: "about:blank", hasSession: true) == false)
+        precondition(VkOAuthUrls.shouldOpenGrant(url: "https://m.vk.ru/login", hasSession: true) == false)
+        precondition(VkOAuthUrls.isAuthChallenge("https://id.vk.com/auth/password") == true)
+        precondition(VkOAuthUrls.shouldOpenGrant(url: "https://id.vk.ru/auth?uuid=1", hasSession: true) == false)
+        precondition(VkOAuthUrls.shouldOpenGrant(url: "https://id.vk.com/auth/password", hasSession: true) == false)
+        precondition(VkOAuthUrls.shouldOpenGrant(url: "https://oauth.vk.ru/blank.html", hasSession: true) == false)
+        precondition(VkOAuthUrls.shouldOpenGrant(url: "https://vk.ru/feed", hasSession: false) == false)
+        precondition(VkOAuthUrls.shouldOpenGrant(url: "https://vk.ru/feed", hasSession: true) == true)
 
         let permanent = "https://oauth.vk.ru/blank.html#access_token=abc&expires_in=0&user_id=7"
         guard case .accept(let grant) = VkGrant.read(permanent) else { preconditionFailure("permanent token") }

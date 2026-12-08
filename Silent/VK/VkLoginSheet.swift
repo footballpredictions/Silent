@@ -51,17 +51,27 @@ private struct VkLoginWebView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(authorizeURL: authorizeURL, onFinish: onFinish) }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> UIView {
+        // SwiftUI владеет только контейнером. Страница пароля — его дочернее
+        // окно, а не сосед WKWebView: иначе форма телефона со спиннером
+        // остаётся сверху.
+        let container = UIView()
+        container.backgroundColor = .systemBackground
         let configuration = WKWebViewConfiguration()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
-        let view = WKWebView(frame: .zero, configuration: configuration)
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        let view = WKWebView(frame: container.bounds, configuration: configuration)
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
+        container.addSubview(view)
         context.coordinator.attach(view)
-        return view
+        return container
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.layout(in: uiView.bounds)
+    }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let authorizeURL: String
@@ -106,8 +116,8 @@ private struct VkLoginWebView: UIViewRepresentable {
                     }
                     if let url = webView?.url?.absoluteString {
                         if apply(url) { return }
-                        // OAuth запускаем только при настоящей сессии сайта и вне формы входа.
-                        if !grantRequested, !VkOAuthUrls.isAuthChallenge(url), await remixsidPresent() {
+                        // Пароль, about:blank и blank.html не подменяем OAuth.
+                        if !grantRequested, VkOAuthUrls.shouldOpenGrant(url: url, hasSession: await remixsidPresent()) {
                             openGrantPage()
                         }
                     }
@@ -131,6 +141,13 @@ private struct VkLoginWebView: UIViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
+            // blank.html без токена — белая страница VK. Её не показываем.
+            if VkOAuthUrls.isBlankPage(url) {
+                decisionHandler(.cancel)
+                let page = webView
+                Task { @MainActor in self.retreatFromBlank(page) }
+                return
+            }
             decisionHandler(.allow)
         }
 
@@ -139,9 +156,9 @@ private struct VkLoginWebView: UIViewRepresentable {
             if apply(url) { return }
             // blank.html без токена: доступ не выдан. Страницу-предупреждение не
             // показываем — возвращаемся на форму входа VK.
-            if VkOAuthUrls.isBlankPage(url), webView === rootWebView {
-                grantRequested = false
-                webView.load(URLRequest(url: URL(string: VkOAuthUrls.siteLogin)!))
+            if VkOAuthUrls.isBlankPage(url) {
+                let page = webView
+                Task { @MainActor in self.retreatFromBlank(page) }
             }
         }
 
@@ -153,26 +170,35 @@ private struct VkLoginWebView: UIViewRepresentable {
             if ["vkontakte", "intent", "market"].contains(scheme) { return nil }
             configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
             let anchor = rootWebView ?? webView
-            let popup = WKWebView(frame: anchor.bounds, configuration: configuration)
+            let container = anchor.superview ?? anchor
+            let popup = WKWebView(frame: container.bounds, configuration: configuration)
+            popup.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             popup.navigationDelegate = self
             popup.uiDelegate = self
             popup.customUserAgent = webView.customUserAgent ?? Self.mobileBrowserAgent()
             popup.isOpaque = true
             popup.backgroundColor = .white
             popup.scrollView.backgroundColor = .white
-            popup.translatesAutoresizingMaskIntoConstraints = false
-            let container = anchor.superview ?? anchor
             container.addSubview(popup)
-            NSLayoutConstraint.activate([
-                popup.leadingAnchor.constraint(equalTo: anchor.leadingAnchor),
-                popup.trailingAnchor.constraint(equalTo: anchor.trailingAnchor),
-                popup.topAnchor.constraint(equalTo: anchor.topAnchor),
-                popup.bottomAnchor.constraint(equalTo: anchor.bottomAnchor),
-            ])
-            container.bringSubviewToFront(popup)
             popupStack.append(popup)
             self.webView = popup
+            revealTop()
             return popup
+        }
+
+        func layout(in bounds: CGRect) {
+            rootWebView?.frame = bounds
+            for popup in popupStack { popup.frame = bounds }
+            revealTop()
+        }
+
+        /// Верхнее окно — единственное видимое. Форма телефона со спиннером
+        /// под ним не рисуется.
+        private func revealTop() {
+            let top = popupStack.last ?? rootWebView
+            rootWebView?.isHidden = top !== rootWebView
+            for popup in popupStack { popup.isHidden = popup !== top }
+            if let top { top.superview?.bringSubviewToFront(top) }
         }
 
         func webViewDidClose(_ webView: WKWebView) {
@@ -180,6 +206,33 @@ private struct VkLoginWebView: UIViewRepresentable {
             popupStack.removeAll { $0 === webView }
             if self.webView === webView {
                 self.webView = popupStack.last ?? rootWebView
+            }
+            revealTop()
+        }
+
+        /// blank.html без токена. Попап закрываем и оставляем форму под ним.
+        /// В корневом окне возвращаемся на вход и снимаем remixsid, иначе
+        /// монитор сразу снова откроет OAuth и останется белый спиннер.
+        private func retreatFromBlank(_ webView: WKWebView) {
+            guard !finished else { return }
+            if webView !== rootWebView {
+                webViewDidClose(webView)
+                return
+            }
+            grantRequested = false
+            if let login = URL(string: VkOAuthUrls.siteLogin) {
+                webView.load(URLRequest(url: login))
+            }
+            Task { await clearRemixsid() }
+        }
+
+        private func clearRemixsid() async {
+            let store = rootWebView?.configuration.websiteDataStore.httpCookieStore
+            let cookies = await store?.allCookies() ?? []
+            for cookie in cookies where cookie.name == "remixsid" {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    store?.delete(cookie) { continuation.resume() }
+                }
             }
         }
 

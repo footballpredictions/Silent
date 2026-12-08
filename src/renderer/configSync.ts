@@ -57,7 +57,7 @@ async function fetchSyncState(): Promise<SyncStateResponse | null> {
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e)
     // Капча / settle после WG — не засоряем лог ECONNABORTED/ETIMEDOUT.
-    if (!/CAPTCHA_BUSY|paused during captcha|ECONNABORTED|ETIMEDOUT|ECONNRESET/i.test(msg)) {
+    if (!/CAPTCHA_BUSY|paused during captcha|ECONNABORTED|ETIMEDOUT|ECONNRESET|AbortError|aborted/i.test(msg)) {
       pushLog('ConfigSync', `sync-state: ${msg}`, 'W')
     }
     return null

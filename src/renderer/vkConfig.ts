@@ -1,5 +1,5 @@
 import { extractCallHash } from './hashConfig'
-import { getEmbeddedBootstrapHash } from './embeddedBootstrapHash'
+import { ACCOUNT_CALL_TARGET, TEAMS_BOOTSTRAP_SLOT } from './vkPlan'
 import { getPreferredServer, slotFromSelectedServer } from './bypassStore'
 
 const BOOT_HASH_KEY = 'silent_vk_bootstrap_hash'
@@ -46,17 +46,72 @@ export interface ClientSyncBundle {
 
 const REFERRAL_CACHE_KEY = 'silent_referral_cache'
 
-export function saveBootstrapHash(_hash: string) {
-  // Хеш задаётся при сборке (debug — фиксированный, release — BOOTSTRAP_VK_HASH).
+export function saveBootstrapHash(hash: string) {
+  const parsed = extractCallHash(hash) || hash.trim()
+  if (parsed) localStorage.setItem(BOOT_HASH_KEY, parsed)
 }
 
 export function getBootstrapHash(): string | null {
-  const raw = getEmbeddedBootstrapHash()
-  return extractCallHash(raw) || raw.trim() || null
+  if (getVkAccessToken()) {
+    const saved = localStorage.getItem(BOOT_HASH_KEY)
+    const parsed = saved ? (extractCallHash(saved) || saved.trim()) : ''
+    if (parsed) return parsed
+  }
+  return TEAMS_BOOTSTRAP_SLOT
+}
+
+export function saveDeviceCallSet(hashes: string[]) {
+  const unique = hashes.map(hash => extractCallHash(hash) || hash.trim()).filter(Boolean)
+  const distinct = [...new Set(unique)]
+  if (distinct.length < ACCOUNT_CALL_TARGET) throw new Error('Не удалось заменить старые хеши VK')
+  localStorage.removeItem('silent_saved_hash_items')
+  localStorage.removeItem('silent_saved_hash_items_ts')
+  saveBootstrapHash(distinct[0])
+  const items = distinct.slice(0, ACCOUNT_CALL_TARGET).map((hash, index) => ({
+    hash,
+    label: `Сервер #${index + 1}`,
+    source: 'device',
+    slot_index: index,
+    is_active: true,
+    status: 'active',
+  }))
+  localStorage.setItem('silent_saved_hash_items', JSON.stringify(items))
+  localStorage.setItem('silent_saved_hash_items_ts', String(Date.now()))
+}
+
+export function deviceOwnedMainHashes(): string[] {
+  if (!getVkAccessToken()) return []
+  try {
+    const raw = localStorage.getItem('silent_saved_hash_items')
+    const items = raw ? JSON.parse(raw) as Array<{ hash?: string; source?: string; is_active?: boolean; status?: string }> : []
+    return items
+      .filter(item => item.source === 'device' && item.is_active && item.status === 'active' && item.hash?.trim())
+      .map(item => String(item.hash).trim())
+      .slice(0, ACCOUNT_CALL_TARGET)
+  } catch {
+    return []
+  }
 }
 
 export function clearBootstrapHash() {
   localStorage.removeItem(BOOT_HASH_KEY)
+}
+
+/** Выключение CALL IN: токен и звонки аккаунта убираются, временный VPN снова на Teams. */
+export function clearVkAccount() {
+  localStorage.removeItem(VK_ACCESS_KEY)
+  localStorage.removeItem(VK_USER_ID_KEY)
+  localStorage.removeItem(BOOT_HASH_KEY)
+  try {
+    const raw = localStorage.getItem('silent_saved_hash_items')
+    const items = raw ? JSON.parse(raw) as Array<{ source?: string }> : []
+    const rest = items.filter(item => item?.source !== 'device')
+    if (rest.length) localStorage.setItem('silent_saved_hash_items', JSON.stringify(rest))
+    else {
+      localStorage.removeItem('silent_saved_hash_items')
+      localStorage.removeItem('silent_saved_hash_items_ts')
+    }
+  } catch { /* ignore */ }
 }
 
 export function getVkAccessToken(): string | null {
@@ -98,18 +153,7 @@ export function applyClientSyncBundle(bundle?: ClientSyncBundle | null): void {
     if (bundle.profile) localStorage.setItem('silent_cached_profile_json', JSON.stringify(bundle.profile))
     if (bundle.theme) localStorage.setItem('silent_cached_theme_json', JSON.stringify(bundle.theme))
     if (bundle.referral) localStorage.setItem(REFERRAL_CACHE_KEY, JSON.stringify(bundle.referral))
-    if (bundle.hashes?.length) {
-      const items = bundle.hashes.map((hash, i) => ({
-        hash,
-        label: `Сервер ${i + 1}`,
-        source: 'server',
-        slot_index: i,
-        is_active: true,
-        status: 'active',
-      }))
-      localStorage.setItem('silent_saved_hash_items', JSON.stringify(items))
-      localStorage.setItem('silent_saved_hash_items_ts', String(Date.now()))
-    }
+    // Хеши создаёт клиент (Teams или CALL IN). Серверный набор в туннель не пишем.
     const sync = bundle.sync
     if (sync) {
       if (sync.hashes) localStorage.setItem('silent_sync_hashes_rev', String(sync.hashes))

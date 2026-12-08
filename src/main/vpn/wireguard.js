@@ -82,6 +82,12 @@ function confCryptoIdentity(confText) {
   return `${priv}|${pub}`
 }
 
+function tunnelKeysMatch(confText) {
+  const next = confCryptoIdentity(confText)
+  const prev = confCryptoIdentity(lastStableConfText())
+  return !!(next && prev && next === prev)
+}
+
 function lastStableConfText() {
   try {
     const p = path.join(STABLE_CONF_DIR, TUNNEL_CONF_NAME)
@@ -651,6 +657,7 @@ async function capturePhysicalGateway(send) {
       alias: String(route.InterfaceAlias || ''),
     }
     send?.(`[WG] Шлюз до VPN: ${savedPhysicalGateway.nextHop} (${savedPhysicalGateway.alias || savedPhysicalGateway.ifIndex})`)
+    flushLiveTurnIps(send)
     return savedPhysicalGateway
   } catch {
     return prev?.nextHop ? prev : null
@@ -737,6 +744,56 @@ exit 0
 `
 }
 
+const turnBypassIps = new Set()
+let pendingLiveTurnIps = []
+let liveTurnTimer = null
+
+function isPublicTurnIp(ip) {
+  const parts = String(ip).split('.').map(Number)
+  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false
+  if (parts[0] === 0 || parts[0] === 10 || parts[0] === 127) return false
+  if (parts[0] === 192 && parts[1] === 168) return false
+  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return false
+  return true
+}
+
+/** Строка кредов Teams: `TURN 91.231.135.154:19302, 95.163.34.139:19302`. */
+function turnIpsFromLog(line) {
+  const text = String(line || '')
+  if (!/\bTURN\b|\bturns?:|turn_server\.urls/i.test(text)) return []
+  const found = text.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || []
+  const out = []
+  for (const ip of found) {
+    if (!isPublicTurnIp(ip) || out.includes(ip)) continue
+    out.push(ip)
+  }
+  return out
+}
+
+function queueTurnIp(ip) {
+  if (turnBypassIps.has(ip)) return 0
+  turnBypassIps.add(ip)
+  pendingLiveTurnIps.push(ip)
+  return 1
+}
+
+function flushLiveTurnIps(send) {
+  if (!savedPhysicalGateway?.nextHop || liveTurnTimer) return
+  liveTurnTimer = setTimeout(() => {
+    liveTurnTimer = null
+    const batch = pendingLiveTurnIps.splice(0)
+    if (batch.length) void addServerBypassRoutes(batch, send, { label: 'TURN' })
+  }, 100)
+}
+
+function noteTurnEndpointFromLog(line, send) {
+  const ips = turnIpsFromLog(line)
+  let added = 0
+  for (const ip of ips) added += queueTurnIp(ip)
+  if (added) flushLiveTurnIps(send)
+  return added
+}
+
 /** Явный маршрут через физический шлюз: IP или CIDR (x.x.x.x/n). */
 async function addServerBypassRoutes(excludeIPs, send, options = {}) {
   return enqueueBypass(() => addServerBypassRoutesUnlocked(excludeIPs, send, options))
@@ -747,7 +804,9 @@ async function addServerBypassRoutesUnlocked(excludeIPs, send, options = {}) {
     (excludeIPs || []).map(parseBypassTarget).filter(Boolean).map(t => t.dest),
   )]
   if (!targets.length) return false
-  if (!options.label || options.label === 'API') browserRouter.protectBypassTargets(targets)
+  if (!options.label || options.label === 'API' || options.label === 'TURN') {
+    browserRouter.protectBypassTargets(targets)
+  }
   const quiet = options.quiet === true
   const label = String(options.label || 'API').trim() || 'API'
   const chunkSize = 40
@@ -820,20 +879,20 @@ async function removeHostBypassRoutes(excludeIPs, send, epoch = null, options = 
     }
     return
   }
-  for (const t of targets) {
-    if (epoch != null && epoch !== wgApplyEpoch) {
-      send?.('[WG] Bypass host: снятие прервано — уже новый connect')
-      return
-    }
-    try {
-      await execAsync(`route delete ${t.ip}`, { windowsHide: true, timeout: 5000 })
-    } catch { /* ignore */ }
-    try {
-      await execAsync(
-        `powershell.exe -NoProfile -Command "Remove-NetRoute -DestinationPrefix '${t.dest}' -Confirm:$false -ErrorAction SilentlyContinue"`,
-        { windowsHide: true, timeout: 5000 },
-      )
-    } catch { /* ignore */ }
+  const scriptPath = path.join(os.tmpdir(), `silent-bypass-remove-${Date.now()}.ps1`)
+  const lines = [
+    ...targets.map(t => `cmd /c "route delete ${t.ip}" | Out-Null`),
+    ...targets.map(t => `Remove-NetRoute -DestinationPrefix '${t.dest}' -Confirm:$false -ErrorAction SilentlyContinue`),
+  ]
+  try {
+    fs.writeFileSync(scriptPath, lines.join('\n'), 'utf8')
+    await execAsync(
+      `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`,
+      { windowsHide: true, timeout: 12000 },
+    )
+  } catch { /* один проход, не по маршруту */ }
+  finally {
+    try { fs.unlinkSync(scriptPath) } catch { /* ignore */ }
   }
   if (epoch != null && epoch !== wgApplyEpoch) return
   send?.(`[WG] Bypass host routes сняты: ${targets.length}`)
@@ -866,11 +925,10 @@ async function applyWgDns(send, dnsValue = WG_DNS) {
 }
 
 async function finalizeTunnelUp(send, excludeIPs, subnetOnly, dnsValue = WG_DNS, mtu = WG_MTU_DEFAULT) {
+  if (subnetOnly) return
   await polishWgNetworkProfile(send, mtu)
-  if (!subnetOnly) {
-    await applyWgDns(send, dnsValue)
-    await blockIpv6Leak(send)
-  }
+  await applyWgDns(send, dnsValue)
+  await blockIpv6Leak(send)
   if (excludeIPs.length) {
     await addServerBypassRoutes(excludeIPs, send)
   }
@@ -1023,7 +1081,10 @@ function copyStableConf(confPath) {
 }
 
 async function isWgStillPresentAsync() {
-  return (await isTunnelUpAsync()) || (await isServiceRunningAsync())
+  const service = await queryWgService()
+  if (!service.exists) return false
+  if (service.running) return true
+  return isTunnelUpAsync()
 }
 
 /**
@@ -1035,26 +1096,21 @@ async function disableWgAdapters(send, epoch = null) {
     send?.('[WG] Disable-NetAdapter отменён — уже новый connect')
     return
   }
-  await psExecAsync(`
-    Get-NetAdapter -ErrorAction SilentlyContinue |
-      Where-Object {
-        $_.Name -eq '${TUNNEL_NAME}'
-      } |
-      ForEach-Object {
-        try {
-          Disable-NetAdapter -Name $_.Name -Confirm:$false -ErrorAction Stop
-        } catch {
-          netsh.exe interface set interface name="$($_.Name)" admin=disabled 2>$null | Out-Null
-        }
-      }
-  `)
   send?.('[WG] Адаптер wg-turn: попытка Disable-NetAdapter')
+  try {
+    await execAsync(
+      `netsh interface set interface name="${TUNNEL_NAME}" admin=disabled`,
+      { windowsHide: true, timeout: 4000 },
+    )
+  } catch {
+    await psExecAsync(`Disable-NetAdapter -Name '${TUNNEL_NAME}' -Confirm:$false -ErrorAction SilentlyContinue`)
+  }
 }
 
 async function stopWgServiceLocal(wgExe, runtimeDir, send) {
   await runCmdAsync(`sc.exe config "${SERVICE_NAME}" start= demand`, undefined, 8000)
   if (wgExe && fs.existsSync(wgExe)) {
-    const out = await runCmdAsync(`"${wgExe}" /uninstalltunnelservice ${TUNNEL_NAME}`, runtimeDir, 20000)
+    const out = await runCmdAsync(`"${wgExe}" /uninstalltunnelservice ${TUNNEL_NAME}`, runtimeDir, 6000)
     if (out && isAccessDeniedOut(out)) {
       send?.('[WG] uninstall: Access is denied')
       return { accessDenied: true }
@@ -1216,11 +1272,12 @@ async function forceStopWireGuard(isDev, dirname, send) {
   })
 }
 
-async function stopWireGuardTunnel(isDev, dirname, send, excludeIPs = []) {
+async function stopWireGuardTunnel(isDev, dirname, send, excludeIPs = [], options = {}) {
   const epoch = wgApplyEpoch
   // Сначала туннель: иначе bypass снят, а /1+/1 остаются → нет интернета (Win10).
   await forceStopWireGuard(isDev, dirname, send)
   await restoreIpv6Leak(send)
+  if (options.skipRoutes) return
   // Снятие bypass — в той же очереди stop, иначе waitWgStopIdle возвращается
   // раньше, новый туннель встаёт, а route delete догоняет и вырезает API/VK.
   await enqueueWgStop(async () => {
@@ -1556,7 +1613,7 @@ async function applyWireGuardConfig(confPath, isDev, dirname, send, excludeIPs =
   }
 
   if (options.isCancelled?.()) return false
-  if (!subnetOnly && options.browserRouting) {
+  if (options.browserRouting) {
     if (!(await isProcessElevated())) {
       send('[WG] Для раздельных правил запустите SilentVPN-Admin.bat', 'E')
       return false
@@ -1570,15 +1627,32 @@ async function applyWireGuardConfig(confPath, isDev, dirname, send, excludeIPs =
         conf: fs.readFileSync(confPath, 'utf8'), gateway, send,
         protectedTargets: excludeIPs,
         resourcesPath: isDev ? path.resolve(dirname, '../../resources') : process.resourcesPath,
-        initialPolicy: { ...options.browserPolicy, dns: String(resolvedDns).split(/[,\s]+/).filter(Boolean) },
+        initialPolicy: { ...options.browserPolicy, dns: subnetOnly ? [] : String(resolvedDns).split(/[,\s]+/).filter(Boolean) },
         isCancelled: options.isCancelled,
+        fullTunnel: !subnetOnly,
       })
-      await finalizeTunnelUp(send, excludeIPs, false, resolvedDns, resolvedMtu)
       if (options.isCancelled?.()) return false
-      send('[WG] Туннель с независимыми правилами браузеров активен')
+      send(subnetOnly
+        ? '[WG] Временный туннель активен (только API, без установки службы)'
+        : '[WG] Туннель с независимыми правилами браузеров активен')
+      if (!subnetOnly) {
+        // DNS, IPv6 и обходные маршруты не держат экран: воркеры уже гоняют трафик.
+        void finalizeTunnelUp(send, excludeIPs, false, resolvedDns, resolvedMtu).catch((error) => {
+          send('[WG] ' + (error?.message || error), 'E')
+        })
+      }
+      // Адаптер уже есть, а маршрут до 10.66.66.1 — ещё нет. Не отдавать «готов»,
+      // пока первый TCP в шлюз не проходит, иначе профиль и connect ловят EHOSTUNREACH.
+      const routeDeadline = Date.now() + 8000
+      while (Date.now() < routeDeadline && !options.isCancelled?.()) {
+        if (await probeTunnelGateway(800)) break
+        await sleep(300)
+      }
       return true
     } catch (error) {
-      send('[WG] ' + error.message, 'E')
+      send('[WG] ' + (error?.message || error), 'E')
+      // Служба после неудачного адаптера — это как раз зависание выхода:
+      // установка WireGuardTunnel$wg-turn идёт десятки секунд и спорит со снятием.
       return false
     }
   }
@@ -1613,9 +1687,11 @@ async function applyWireGuardConfig(confPath, isDev, dirname, send, excludeIPs =
     } else {
       send?.('[WG] syncconf не удался — переустановка службы…', 'W')
     }
+    if (options.isCancelled?.()) return false
     await forceStopWireGuard(isDev, dirname, send)
     await sleep(200)
   } else if (serviceUp || (await isTunnelUpAsync())) {
+    if (options.isCancelled?.()) return false
     await forceStopWireGuard(isDev, dirname, send)
     await sleep(200)
   }
@@ -1623,6 +1699,11 @@ async function applyWireGuardConfig(confPath, isDev, dirname, send, excludeIPs =
   if (options.isCancelled?.()) return false
   const finishOk = async () => {
     if (options.isCancelled?.()) return false
+    if (subnetOnly) {
+      void gatewayPromise
+      send('[WG] Туннель активен')
+      return true
+    }
     await gatewayPromise
     await finalizeTunnelUp(send, excludeIPs, subnetOnly, resolvedDns, resolvedMtu)
     await sleep(400)
@@ -1730,9 +1811,12 @@ module.exports = {
   applyWireGuardConfig,
   probeTunnelGateway,
   addServerBypassRoutes,
+  turnIpsFromLog,
+  noteTurnEndpointFromLog,
   removeHostBypassRoutes,
   capturePhysicalGateway,
   normalizeWgConfText,
+  tunnelKeysMatch,
   waitWgStopIdle,
   beginWgApply,
   currentWgApplyEpoch,

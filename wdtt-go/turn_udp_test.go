@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"github.com/pion/turn/v5"
 	"net"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -12,7 +15,7 @@ import (
 func TestUDPSelectionPreservesProviderProtocolAndOrder(t *testing.T) {
 	urls := []string{"turn:first.example:3478?transport=udp", "turn:first.example:443?transport=tcp", "turns:secure.example:5349?transport=tcp", "second.example:4567"}
 	for i := 0; i < 9; i++ {
-		got, err := selectUDPEndpoint(urls, i, "", "")
+		got, err := selectUDPEndpoint(urls, i, "", "", "")
 		want := []udpEndpoint{{"first.example", "3478"}, {"second.example", "4567"}}[i%2]
 		if err != nil || got != want {
 			t.Fatalf("session %d: %+v %v, want %+v", i, got, err, want)
@@ -25,6 +28,71 @@ func TestUDPSelectionPreservesProviderProtocolAndOrder(t *testing.T) {
 	}
 }
 
+func TestPausedTURNIsSkippedForTheNextAllocate(t *testing.T) {
+	turnQuotaUntil = sync.Map{}
+	t.Cleanup(func() { turnQuotaUntil = sync.Map{} })
+	urls := []string{"turn:first.example:3478?transport=udp", "turn:second.example:3478?transport=udp"}
+	markTURNQuota("alice", udpEndpoint{Host: "first.example", Port: "3478"})
+	got, err := selectUDPEndpoint(urls, 0, "", "", "alice")
+	if err != nil || got.Host != "second.example" {
+		t.Fatalf("paused server must be skipped, got %+v %v", got, err)
+	}
+	fresh, err := selectUDPEndpoint(urls, 0, "", "", "bob")
+	if err != nil || fresh.Host != "first.example" {
+		t.Fatalf("a new TURN login must use the server the previous login paused, got %+v %v", fresh, err)
+	}
+	markTURNQuota("alice", udpEndpoint{Host: "second.example", Port: "3478"})
+	if _, err := selectUDPEndpoint(urls, 1, "", "", "alice"); err == nil || !strings.Contains(err.Error(), "паузе") {
+		t.Fatalf("both paused servers must not be dialed, err=%v", err)
+	}
+}
+
+func TestPausedGrantIsNotALiveSlot(t *testing.T) {
+	turnQuotaUntil = sync.Map{}
+	t.Cleanup(func() { turnQuotaUntil = sync.Map{} })
+	if grantFullyPaused("alice", []string{"turn:1.2.3.4:19302", "95.163.34.139:19302"}) {
+		t.Fatal("unmarked servers are live")
+	}
+	markTURNQuota("alice", udpEndpoint{Host: "1.2.3.4", Port: "19302"})
+	markTURNQuota("alice", udpEndpoint{Host: "95.163.34.139", Port: "19302"})
+	if !grantFullyPaused("alice", []string{"turn:1.2.3.4:19302", "95.163.34.139:19302"}) {
+		t.Fatal("every paused address must not count as the next slot")
+	}
+	if grantFullyPaused("alice", []string{"turn:1.2.3.4:19302", "turn:8.8.8.8:19302"}) {
+		t.Fatal("one live server is enough to carry traffic")
+	}
+	if grantFullyPaused("bob", []string{"turn:1.2.3.4:19302"}) {
+		t.Fatal("a new guest is not paused just because the old login is")
+	}
+}
+
+func TestQuotaDropOncePerMinute(t *testing.T) {
+	now := time.Now()
+	if !quotaDropAllowed(time.Time{}, now) {
+		t.Fatal("the first exhausted cache may be dropped so a new guest is minted")
+	}
+	if quotaDropAllowed(now, now.Add(10*time.Second)) {
+		t.Fatal("workers must not mint a new guest on every 486")
+	}
+	if !quotaDropAllowed(now, now.Add(time.Minute)) {
+		t.Fatal("after a minute the saved guest may be replaced")
+	}
+}
+
+func TestAllPausedTURNWaitsInsteadOfSpinning(t *testing.T) {
+	turnQuotaUntil = sync.Map{}
+	t.Cleanup(func() { turnQuotaUntil = sync.Map{} })
+	markTURNQuota("alice", udpEndpoint{Host: "first.example", Port: "3478"})
+	markTURNQuota("alice", udpEndpoint{Host: "second.example", Port: "3478"})
+	wait := quotaRetryWait(fmt.Errorf("TURN квота: все адреса на паузе"))
+	if wait < 30*time.Second {
+		t.Fatalf("all paused servers must wait out the minute, got %v", wait)
+	}
+	if quotaRetryWait(fmt.Errorf("TURN квота: Allocate error 486")) != 200*time.Millisecond {
+		t.Fatal("a single 486 must try the next server immediately")
+	}
+}
+
 func TestUDPRejectsStreamOnlyAndCancelledDial(t *testing.T) {
 	for _, raw := range []string{"turn:relay.example?transport=tcp", "turns:relay.example", "https://relay.example", "turn:user:password@relay.example:3478", "turn:relay.example:0", "turn:relay.example:3478\ninvalid"} {
 		if _, err := parseUDPEndpoint(raw); err == nil {
@@ -33,7 +101,7 @@ func TestUDPRejectsStreamOnlyAndCancelledDial(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, err := dialUDPTURN(ctx, []string{"127.0.0.1:1"}, 0, &TurnParams{}); err == nil {
+	if _, _, err := dialUDPTURN(ctx, []string{"127.0.0.1:1"}, 0, &TurnParams{}, ""); err == nil {
 		t.Fatal("Cancelled dial succeeded")
 	}
 }
@@ -59,7 +127,7 @@ func TestUDPActualRelayWithDesktopLanDialer(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	transport, _, err := dialUDPTURN(ctx, []string{"turn:" + addr + "?transport=udp"}, 0, &TurnParams{})
+	transport, _, err := dialUDPTURN(ctx, []string{"turn:" + addr + "?transport=udp"}, 0, &TurnParams{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

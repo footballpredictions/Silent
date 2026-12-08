@@ -1,6 +1,6 @@
 {
   "name": "silent-vpn-pc",
-  "version": "1.0.176",
+  "version": "1.0.178",
   "description": "Silent VPN PC Client",
   "main": "src/main/main.js",
   "scripts": {

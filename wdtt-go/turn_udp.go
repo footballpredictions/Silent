@@ -6,10 +6,86 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pion/stun/v3"
 )
+
+var turnQuotaUntil sync.Map
+
+func quotaKey(user string, endpoint udpEndpoint) string {
+	return user + "@" + net.JoinHostPort(endpoint.Host, endpoint.Port)
+}
+
+func markTURNQuota(user string, endpoint udpEndpoint) {
+	if endpoint.Host == "" {
+		return
+	}
+	turnQuotaUntil.Store(quotaKey(user, endpoint), time.Now().Add(60*time.Second))
+}
+
+func turnQuotaBlocked(user string, endpoint udpEndpoint) bool {
+	value, ok := turnQuotaUntil.Load(quotaKey(user, endpoint))
+	if !ok {
+		return false
+	}
+	until, ok := value.(time.Time)
+	return ok && time.Now().Before(until)
+}
+
+// grantFullyPaused — каждый адрес этого логина уже на паузе.
+// Такой набор нельзя считать «следующим слотом»: воркеры только переписывают
+// одну и ту же квоту, а трафик не идёт, хотя счётчик уже полный.
+func grantFullyPaused(user string, urls []string) bool {
+	if user == "" || len(urls) == 0 {
+		return false
+	}
+	seen := 0
+	for _, raw := range urls {
+		endpoint, err := parseUDPEndpoint(raw)
+		if err != nil {
+			continue
+		}
+		seen++
+		if !turnQuotaBlocked(user, endpoint) {
+			return false
+		}
+	}
+	return seen > 0
+}
+
+func earliestTURNQuotaWait() time.Duration {
+	now := time.Now()
+	var soonest time.Duration
+	turnQuotaUntil.Range(func(_, value any) bool {
+		until, ok := value.(time.Time)
+		if !ok || !until.After(now) {
+			return true
+		}
+		wait := until.Sub(now)
+		if soonest == 0 || wait < soonest {
+			soonest = wait
+		}
+		return true
+	})
+	return soonest
+}
+
+// Отказ одного адреса — сразу другой. Если пауза на всех, не крутить попытки каждые 200 мс.
+func quotaRetryWait(err error) time.Duration {
+	if err != nil && strings.Contains(err.Error(), "на паузе") {
+		wait := earliestTURNQuotaWait()
+		if wait < time.Second {
+			wait = time.Second
+		}
+		if wait > 60*time.Second {
+			return 60 * time.Second
+		}
+		return wait
+	}
+	return 200 * time.Millisecond
+}
 
 type udpEndpoint struct{ Host, Port string }
 
@@ -39,8 +115,9 @@ func validatedTURNURL(raw string) (string, error) {
 	return strings.TrimSpace(raw), nil
 }
 
-func selectUDPEndpoint(urls []string, sessionID int, hostOverride, portOverride string) (udpEndpoint, error) {
+func selectUDPEndpoint(urls []string, sessionID int, hostOverride, portOverride, user string) (udpEndpoint, error) {
 	var options []udpEndpoint
+	paused := 0
 	for _, raw := range urls {
 		endpoint, err := parseUDPEndpoint(raw)
 		if err != nil {
@@ -56,9 +133,16 @@ func selectUDPEndpoint(urls []string, sessionID int, hostOverride, portOverride 
 			}
 			endpoint.Port = portOverride
 		}
+		if turnQuotaBlocked(user, endpoint) {
+			paused++
+			continue
+		}
 		options = append(options, endpoint)
 	}
 	if len(options) == 0 {
+		if paused > 0 {
+			return udpEndpoint{}, fmt.Errorf("TURN квота: все адреса на паузе")
+		}
 		return udpEndpoint{}, fmt.Errorf("провайдер не выдал UDP-адрес TURN")
 	}
 	if sessionID < 0 {
@@ -67,11 +151,11 @@ func selectUDPEndpoint(urls []string, sessionID int, hostOverride, portOverride 
 	return options[sessionID%len(options)], nil
 }
 
-func dialUDPTURN(ctx context.Context, urls []string, sessionID int, params *TurnParams) (net.PacketConn, udpEndpoint, error) {
+func dialUDPTURN(ctx context.Context, urls []string, sessionID int, params *TurnParams, user string) (net.PacketConn, udpEndpoint, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, udpEndpoint{}, err
 	}
-	endpoint, err := selectUDPEndpoint(urls, sessionID, params.Host, params.Port)
+	endpoint, err := selectUDPEndpoint(urls, sessionID, params.Host, params.Port, user)
 	if err != nil {
 		return nil, endpoint, err
 	}

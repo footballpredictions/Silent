@@ -1,40 +1,131 @@
-const VK_API_VERSION = '5.199'
+const crypto = require('crypto')
+const { extractCallHash } = require('./policy')
 
-function extractHash(joinLink) {
-  const m = String(joinLink || '').match(/\/join\/([A-Za-z0-9_-]+)/)
-  if (m) return m[1]
-  const s = String(joinLink || '').trim()
-  if (s.length >= 8 && /^[A-Za-z0-9_-]+$/.test(s)) return s
-  return null
-}
+const API = 'https://api.vk.ru/method'
+const TOTAL = 6
 
-async function vkGet(url) {
-  const res = await fetch(url)
+async function vkPost(method, token, fields = {}) {
+  const body = new URLSearchParams({ v: '5.199', ...fields })
+  const res = await fetch(`${API}/${method}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body,
+  })
   const data = await res.json()
+  if (!res.ok) throw new Error(`VK HTTP ${res.status}`)
+  if (data.error) {
+    const code = data.error.error_code
+    const msg = data.error.error_msg || method
+    throw new Error(code ? `[${code}] ${msg}` : msg)
+  }
   return data
 }
 
-async function createCallHash(accessToken) {
-  const url = `https://api.vk.ru/method/calls.start?access_token=${encodeURIComponent(accessToken)}&v=${VK_API_VERSION}&client_id=6287487`
-  const data = await vkGet(url)
-  if (data.error) {
-    const code = data.error.error_code
-    const msg = data.error.error_msg || 'calls.start error'
-    throw new Error(code ? `[${code}] ${msg}` : msg)
+function currentCallIds(data) {
+  const items = data?.response?.items || []
+  const ids = []
+  for (const item of items) {
+    const call = item?.active_call || item
+    const id = String(call?.call_id || call?.id || item?.call_id || '').trim()
+    if (id && !ids.includes(id)) ids.push(id)
   }
-  const joinLink = data.response?.join_link || ''
-  const hash = extractHash(joinLink)
-  if (!hash) throw new Error('calls.start без join_link')
-  return hash
+  return ids
 }
 
-async function resolveUserId(accessToken) {
-  const url = `https://api.vk.ru/method/users.get?access_token=${encodeURIComponent(accessToken)}&v=${VK_API_VERSION}`
-  const data = await vkGet(url)
-  if (data.error) throw new Error(data.error.error_msg || 'users.get error')
+async function closeOpenCalls(token) {
+  let data
+  try {
+    data = await vkPost('messages.getCurrentCalls', token)
+  } catch {
+    return
+  }
+  for (const id of currentCallIds(data)) {
+    try {
+      await vkPost('calls.forceFinish', token, { call_id: id })
+    } catch {
+      /* leftover room can stay; new calls still proceed */
+    }
+  }
+}
+
+async function createCall(token) {
+  const data = await vkPost('calls.start', token)
+  const response = data.response || {}
+  const hash = extractCallHash(response.ok_join_link) || extractCallHash(response.join_link)
+  if (!hash || !response.call_id) throw new Error('calls.start без хеша')
+  return { callId: String(response.call_id), hash, joinLink: String(response.join_link || '') }
+}
+
+async function leaveCall(token, call) {
+  try {
+    const issued = await vkPost('messages.getCallToken', token, { env: 'production' })
+    const callToken = issued.response?.token
+    if (!callToken) return
+    const deviceId = crypto.randomUUID()
+    const sessionBody = new URLSearchParams({
+      method: 'auth.anonymLogin',
+      format: 'JSON',
+      application_key: 'CGMMEJLGDIHBABABA',
+      session_data: JSON.stringify({
+        version: 3,
+        device_id: deviceId,
+        client_version: '1.0.1',
+        auth_token: callToken,
+      }),
+    })
+    const login = await fetch('https://calls.okcdn.ru/fb.do', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: sessionBody,
+    })
+    const session = await login.json()
+    const sessionKey = session.session_key
+    if (!sessionKey) return
+    const hangup = new URLSearchParams({
+      method: 'vchat.hangupConversation',
+      format: 'JSON',
+      application_key: 'CGMMEJLGDIHBABABA',
+      session_key: sessionKey,
+      conversationId: call.callId,
+      reason: 'HUNGUP',
+    })
+    await fetch('https://calls.okcdn.ru/fb.do', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: hangup,
+    })
+  } catch {
+    /* the join link stays usable even if the owner leave request fails */
+  }
+}
+
+async function createAccountCallSet(token) {
+  await closeOpenCalls(token)
+  const hashes = []
+  let attempts = 0
+  while (hashes.length < TOTAL && attempts < TOTAL + 4) {
+    if (attempts > 0) await new Promise(resolve => setTimeout(resolve, 380))
+    attempts += 1
+    try {
+      const call = await createCall(token)
+      await leaveCall(token, call)
+      if (!hashes.includes(call.hash)) hashes.push(call.hash)
+    } catch (error) {
+      if (hashes.length === 0 && attempts >= 3) throw error
+    }
+  }
+  if (hashes.length < TOTAL) throw new Error('Не удалось создать звонки VK')
+  return { bootstrap: hashes[0], main: hashes.slice(), hashes }
+}
+
+async function resolveUserId(token) {
+  const data = await vkPost('users.get', token)
   const id = data.response?.[0]?.id
   if (!id) throw new Error('users.get пустой')
   return id
 }
 
-module.exports = { createCallHash, resolveUserId, extractHash }
+module.exports = { createAccountCallSet, resolveUserId, extractCallHash, currentCallIds }

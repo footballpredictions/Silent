@@ -52,31 +52,20 @@ export default function MenuHashesPanel({ fg, muted, onBack, vpnConnected = fals
     Math.max(serverItems.filter(i => i.status === 'active' && i.is_active && i.hash?.trim()).length, 1),
     MAX_HASHES,
   )
-  const maxTotal = maxTotalWorkers(activeHashCount)
-  const [totalWorkers, setTotalWorkers] = useState(() => getTotalWorkers(activeHashCount))
+  // Ползунок считает шесть слотов Teams, а не число серверных хешей в кэше.
+  const workerSlots = MAX_HASHES
+  const maxTotal = maxTotalWorkers(workerSlots)
+  const [totalWorkers, setTotalWorkers] = useState(() => getTotalWorkers(workerSlots))
 
   useEffect(() => {
     setItems(getSavedHashItems())
     setSavedAt(getSavedHashItemsUpdatedAt())
-    setTotalWorkers(getTotalWorkers(
-      Math.min(
-        Math.max(
-          getSavedHashItems().filter(i => i.status === 'active' && i.is_active && i.hash?.trim()).length,
-          1,
-        ),
-        MAX_HASHES,
-      ),
-    ))
+    setTotalWorkers(getTotalWorkers(MAX_HASHES))
   }, [])
 
-  useEffect(() => {
-    // Не затирать выбор пользователя при remount/ConfigSync — только подтянуть из storage.
-    setTotalWorkers(getTotalWorkers(activeHashCount))
-  }, [activeHashCount])
-
   const stepped = useMemo(
-    () => normalizeTotalWorkers(totalWorkers, activeHashCount),
-    [totalWorkers, activeHashCount],
+    () => normalizeTotalWorkers(totalWorkers, workerSlots),
+    [totalWorkers, workerSlots],
   )
 
   const serverHashRows = serverItems.filter(i => i.source !== 'bootstrap')
@@ -108,7 +97,7 @@ export default function MenuHashesPanel({ fg, muted, onBack, vpnConnected = fals
           </div>
         </div>
         <p className="text-[10px] mb-1" style={{ color: muted }}>
-          Потоков: {stepped} из {maxTotal} (шаг 9, макс {activeHashCount} хеша × 27)
+          Потоков: {stepped} из {maxTotal} (шаг 9, макс {workerSlots} хеша × 27)
         </p>
         <p className="text-[9px] mb-3" style={{ color: muted }}>
           {vpnConnected
@@ -123,9 +112,9 @@ export default function MenuHashesPanel({ fg, muted, onBack, vpnConnected = fals
           value={stepped}
           disabled={vpnConnected}
           onChange={e => {
-            const next = normalizeTotalWorkers(Number(e.target.value), activeHashCount)
+            const next = normalizeTotalWorkers(Number(e.target.value), workerSlots)
             setTotalWorkers(next)
-            saveTotalWorkers(next, activeHashCount)
+            saveTotalWorkers(next, workerSlots)
           }}
           className="w-full accent-current"
           style={{ color: fg }}

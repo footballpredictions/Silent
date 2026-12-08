@@ -111,7 +111,7 @@ func vkCallsShouldRetry(err error) bool {
 
 // vkCallsShouldEscalateCaptcha — хост не должен уходить в n=9 из‑за outdated token.
 func vkCallsShouldEscalateCaptcha(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, errVKUserTokenRejected) {
 		return false
 	}
 	if vkCallsIsStaleAnonToken(err) || vkCallsIsFlood(err) || vkCallsIsInternalServerError(err) {
@@ -493,6 +493,9 @@ func fetchVkCreds(ctx context.Context, link string, streamID int) (string, strin
 				return user, pass, addrs, nil
 			}
 			lastVKCallsErr = err
+			if errors.Is(err, errVKUserTokenRejected) {
+				return "", "", nil, err
+			}
 			if callErr, ok := asCallUnavailableError(err); ok {
 				log.Printf("[STREAM %d] [VK Auth] VK Calls non-retryable call error — no legacy/captcha: %v", streamID, callErr)
 				return "", "", nil, callErr
@@ -900,6 +903,13 @@ func isWebViewCaptchaTimeout(err error) bool {
 // в”Ђв”Ђв”Ђ GetCreds returns TURN credentials for a given stream в”Ђв”Ђв”Ђ
 
 func GetCreds(ctx context.Context, link string, streamID int) (string, string, []string, error) {
+	if getVKAuthMode() == vkAuthModeTeams {
+		creds, err := fetchTeamsCredentials(ctx, link, streamID)
+		if err != nil {
+			return "", "", nil, err
+		}
+		return creds.Username, creds.Password, creds.ServerAddrs, nil
+	}
 	return getVkCredsCached(ctx, link, streamID)
 }
 

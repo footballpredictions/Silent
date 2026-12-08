@@ -80,7 +80,7 @@ func RunSession(
 	if relayAttempt > 0 {
 		endpointIndex += relayAttempt
 	}
-	turnConn, endpoint, err := dialUDPTURN(ctx, creds.TurnURLs, endpointIndex, tp)
+	turnConn, endpoint, err := dialUDPTURN(ctx, creds.TurnURLs, endpointIndex, tp, creds.User)
 	if err != nil {
 		return false, err
 	}
@@ -124,6 +124,7 @@ func RunSession(
 		}
 		errStr := err.Error()
 		if strings.Contains(errStr, "Quota") || strings.Contains(errStr, "486") {
+			markTURNQuota(creds.User, endpoint)
 			return false, fmt.Errorf("TURN квота: %w", err)
 		}
 		return false, fmt.Errorf("TURN Allocate: %w", err)

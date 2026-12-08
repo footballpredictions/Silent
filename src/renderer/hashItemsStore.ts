@@ -28,6 +28,9 @@ export function getSavedHashItemsUpdatedAt(): number {
 }
 
 export function saveHashItems(items: HashItem[]): void {
+  const existing = getSavedHashItems()
+  const token = localStorage.getItem('silent_vk_access_token')
+  if (token && existing.some(item => item.source === 'device')) return
   const serverOnly = items.filter(i => i.source !== 'bootstrap' && i.hash?.trim())
   localStorage.setItem(ITEMS_KEY, JSON.stringify(serverOnly))
   localStorage.setItem(TS_KEY, String(Date.now()))

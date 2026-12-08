@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,6 +66,10 @@ func normalizeVKAuthMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "legacy":
 		return "legacy"
+	case "teams":
+		return vkAuthModeTeams
+	case "vk-account":
+		return vkAuthModeAccount
 	default:
 		return "vkcalls"
 	}
@@ -210,6 +215,12 @@ func main() {
 	if len(hashes) == 0 {
 		log.Fatal("[КЛИЕНТ] Нет хешей VK")
 	}
+	if dir, err := os.UserCacheDir(); err == nil {
+		setTeamsStoreDir(filepath.Join(dir, "silent-vpn", "teams"))
+	}
+	if vkAccountGrantsEnabled() {
+		accountGrants = newAccountGrantBrokers(hashes, fetchLiveAccountGrant)
+	}
 
 	if *connPassword == "" {
 		log.Fatal("[КЛИЕНТ] Нужен -password: WRAP ключ теперь выводится из пароля подключения")
@@ -226,10 +237,14 @@ func main() {
 	if *numW > maxWorkers {
 		*numW = maxWorkers
 	}
-	if *numW < workersPerGroup {
-		*numW = workersPerGroup
+	if *numW < 1 {
+		*numW = 1
 	}
-	*numW = (*numW / workersPerGroup) * workersPerGroup
+	// Канал входа меньше группы из 9: не добираем до 9, открываемся на запрошенном числе.
+	shortChannel := *numW < workersPerGroup
+	if !shortChannel {
+		*numW = (*numW / workersPerGroup) * workersPerGroup
+	}
 	// Legacy: boot максимум 1 группа (без параллельного шторма капчи).
 	// Рамп через -target-n разрешён — следующие группы по эстафете после успеха первой.
 	if activeVKAuthMode == "legacy" && *numW > workersPerGroup {
@@ -285,15 +300,21 @@ func main() {
 	if targetWorkers > maxWorkers {
 		targetWorkers = maxWorkers
 	}
-	if targetWorkers < workersPerGroup {
-		targetWorkers = workersPerGroup
+	if !shortChannel {
+		if targetWorkers < workersPerGroup {
+			targetWorkers = workersPerGroup
+		}
+		targetWorkers = (targetWorkers / workersPerGroup) * workersPerGroup
+		if *numW < workersPerGroup {
+			*numW = workersPerGroup
+		}
 	}
-	targetWorkers = (targetWorkers / workersPerGroup) * workersPerGroup
-	if *numW < workersPerGroup {
-		*numW = workersPerGroup
+	perGroup := workersPerGroup
+	if shortChannel {
+		perGroup = *numW
 	}
-	bootGroups := (*numW + workersPerGroup - 1) / workersPerGroup
-	numGroups := (targetWorkers + workersPerGroup - 1) / workersPerGroup
+	bootGroups := (*numW + perGroup - 1) / perGroup
+	numGroups := (targetWorkers + perGroup - 1) / perGroup
 	rampEnabled := *targetN > *numW && numGroups > bootGroups
 	var ramp *rampScheduler
 	if rampEnabled {
@@ -320,7 +341,7 @@ func main() {
 	if rampEnabled {
 		log.Printf("[КЛИЕНТ] Воркеров: %d → %d (boot групп: %d, всего групп: %d, рамп %v / %v)", *numW, targetWorkers, bootGroups, numGroups, *rampFirst, *rampNext)
 	} else {
-		log.Printf("[КЛИЕНТ] Воркеров: %d (групп: %d, по %d)", targetWorkers, numGroups, workersPerGroup)
+		log.Printf("[КЛИЕНТ] Воркеров: %d (групп: %d, по %d)", targetWorkers, numGroups, perGroup)
 	}
 	log.Printf("[КЛИЕНТ] Хешей: %d", len(hashes))
 	log.Printf("[КЛИЕНТ] Слушаю: %s | Пир: %s", *listen, cleanPeerAddr)
@@ -410,7 +431,7 @@ func main() {
 	log.Printf("[КЛИЕНТ] Boot: %d групп волнами по %d (хешей: %d), затем рамп до %d", bootGroups, waveSize, hashCount, targetWorkers)
 
 	for g := 0; g < numGroups; g++ {
-		ids := make([]int, workersPerGroup)
+		ids := make([]int, perGroup)
 		for i := range ids {
 			ids[i] = workerIDCounter
 			workerIDCounter++

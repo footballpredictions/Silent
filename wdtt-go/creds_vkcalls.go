@@ -23,8 +23,44 @@ import (
 const (
 	vkConnectClientID     = "8093730"
 	vkCallsAnonAPIVersion = "5.276"
+	vkAccountClientID     = "6287487"
+	vkAccountAPIVersion   = "5.285"
 	vkCallsJoinAttempts   = 4
+	defaultOKAPI          = "https://calls.okcdn.ru/fb.do"
 )
+
+func vkAccountGetCallTokenURL(apiHost string) string {
+	return fmt.Sprintf(
+		"https://%s/method/messages.getCallToken?v=%s&client_id=%s",
+		apiHost,
+		vkAccountAPIVersion,
+		vkAccountClientID,
+	)
+}
+
+func validatedOKApiURL(raw string) string {
+	parsed, err := neturl.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") {
+		return defaultOKAPI
+	}
+	host := strings.ToLower(parsed.Hostname())
+	allowedHost := host == "api.ok.ru" || host == "okcdn.ru" || strings.HasSuffix(host, ".okcdn.ru")
+	path := parsed.Path
+	if path == "" {
+		path = "/"
+	}
+	allowedPath := path == "/" || path == "/fb.do"
+	if !allowedHost || !allowedPath || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return defaultOKAPI
+	}
+	if port := parsed.Port(); port != "" && port != "443" {
+		return defaultOKAPI
+	}
+	parsed.Path = "/fb.do"
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed.String()
+}
 
 // Ротация хостов: api.vk.ru приоритет (VK уходит с .com); .me — fallback при DPI.
 var vkCallsAPIHosts = []string{
@@ -175,6 +211,9 @@ func getVKCredsViaVKCallsPath(ctx context.Context, link string, streamID int) (s
 }
 
 func getVKCredsViaVKCallsHost(ctx context.Context, link string, streamID int, apiHost string) (string, string, []string, error) {
+	if token := getVKUserAccessToken(); token != "" {
+		return getVKCredsViaAccountSession(ctx, link, streamID, apiHost, token)
+	}
 	deviceID := uuid.New().String()
 	name := generateName()
 	profile := vkCallsProfile
@@ -484,4 +523,136 @@ func truncateVKCallsResp(resp map[string]interface{}) string {
 		return fmt.Sprintf("(unmarshallable: %v)", err)
 	}
 	return truncateVKCallsLog(string(b), 300)
+}
+
+func getVKCredsViaAccountSession(ctx context.Context, link string, streamID int, apiHost string, accessToken string) (string, string, []string, error) {
+	deviceID := uuid.New().String()
+	profile := vkCallsProfile
+	client, err := tlsclient.NewHttpClient(tlsclient.NewNoopLogger(),
+		tlsclient.WithTimeoutSeconds(20),
+		tlsclient.WithClientProfile(profiles.Chrome_146),
+		tlsclient.WithCookieJar(tlsclient.NewCookieJar()),
+		vkAuthDialOption(),
+	)
+	if err != nil {
+		return "", "", nil, newVKCallsFailure("setup", vkCallsFailureSetup, fmt.Errorf("create tls client: %w", err))
+	}
+	log.Printf("[STREAM %d] [VKCalls] account session host=%s client_id=%s token=%d chars", streamID, apiHost, vkAccountClientID, len(accessToken))
+
+	doForm := func(step string, url string, form string, crossSite bool) (map[string]interface{}, error) {
+		req, err := fhttp.NewRequestWithContext(ctx, "POST", url, bytes.NewBufferString(form))
+		if err != nil {
+			return nil, newVKCallsFailure(step, vkCallsFailureSetup, fmt.Errorf("create request: %w", err))
+		}
+		req.Header.Set("User-Agent", profile.UserAgent)
+		req.Header.Set("Accept", "*/*")
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "https://vk.ru")
+		req.Header.Set("Referer", "https://vk.ru/")
+		if crossSite {
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+		} else {
+			req.Header.Set("Sec-Fetch-Site", "same-site")
+		}
+		req.Header.Set("Sec-Fetch-Mode", "cors")
+		req.Header.Set("Sec-Fetch-Dest", "empty")
+		httpResp, err := client.Do(req)
+		if err != nil {
+			return nil, newVKCallsFailure(step, vkCallsFailureNetwork, fmt.Errorf("request failed: %w", err))
+		}
+		defer func() {
+			if closeErr := httpResp.Body.Close(); closeErr != nil {
+				log.Printf("close response body: %s", closeErr)
+			}
+		}()
+		body, err := io.ReadAll(httpResp.Body)
+		if err != nil {
+			return nil, newVKCallsFailure(step, vkCallsFailureNetwork, fmt.Errorf("read response: %w", err))
+		}
+		var resp map[string]interface{}
+		if err := json.Unmarshal(body, &resp); err != nil {
+			return nil, newVKCallsFailure(step, vkCallsFailureDecode, fmt.Errorf("unmarshal JSON: %w, body: %s", err, truncateVKCallsLog(string(body), 200)))
+		}
+		return resp, nil
+	}
+
+	step1 := "step1 messages.getCallToken"
+	resp1, err := doForm(step1, vkAccountGetCallTokenURL(apiHost),
+		"env=production&access_token="+neturl.QueryEscape(accessToken),
+		false,
+	)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if apiErr := vkCallsAPIError(resp1); apiErr != nil {
+		var api *vkCallsVKAPIError
+		if errors.As(apiErr, &api) && rejectedUserTokenAPI(api.Code, api.Message) {
+			log.Printf("[STREAM %d] [VKCalls] getCallToken rejected saved token", streamID)
+			return "", "", nil, rejectUserToken(api.Code)
+		}
+		log.Printf("[STREAM %d] [VKCalls] getCallToken failed: %v", streamID, apiErr)
+		return "", "", nil, newVKCallsFailure(step1, vkCallsAPIErrorKind(apiErr), apiErr)
+	}
+	callToken, err := extractVKCallsStr(resp1, "response", "token")
+	if err != nil {
+		return "", "", nil, newVKCallsFailure(step1, vkCallsFailureParse, fmt.Errorf("parse token: %w", err))
+	}
+	apiURL := defaultOKAPI
+	if raw, ok := resp1["response"].(map[string]interface{}); ok {
+		if u, _ := raw["api_base_url"].(string); strings.TrimSpace(u) != "" {
+			apiURL = strings.TrimSpace(u)
+		}
+	}
+	apiURL = validatedOKApiURL(apiURL)
+
+	step4 := "step4 auth.anonymLogin"
+	sessionData := fmt.Sprintf(`{"auth_token":"%s","version":3,"device_id":"%s","client_version":"1.0.1"}`, callToken, deviceID)
+	loginForm := "session_data=" + neturl.QueryEscape(sessionData) +
+		"&device_id=" + neturl.QueryEscape(deviceID) +
+		"&verification_supported=true&verification_supported_v=1&client=test&gen_token=true" +
+		"&method=auth.anonymLogin&format=JSON&application_key=CGMMEJLGDIHBABABA"
+	resp4, err := doForm(step4, apiURL, loginForm, true)
+	if err != nil && vkCallsShouldRetry(err) && apiURL != defaultOKAPI {
+		apiURL = defaultOKAPI
+		resp4, err = doForm(step4, apiURL, loginForm, true)
+	}
+	if err != nil {
+		return "", "", nil, err
+	}
+	if okErr := vkCallsOKError(resp4); okErr != nil {
+		return "", "", nil, newVKCallsFailure(step4, vkCallsFailureOKCDN, okErr)
+	}
+	sessionKey, err := extractVKCallsStr(resp4, "session_key")
+	if err != nil {
+		return "", "", nil, newVKCallsFailure(step4, vkCallsFailureParse, fmt.Errorf("parse session_key: %w", err))
+	}
+
+	step5 := "step5 vchat.joinConversationByLink"
+	resp5, err := doForm(step5, apiURL,
+		"joinLink="+neturl.QueryEscape(link)+
+			"&isVideo=false&protocolVersion=5"+
+			"&method=vchat.joinConversationByLink&format=JSON&application_key=CGMMEJLGDIHBABABA"+
+			"&session_key="+neturl.QueryEscape(sessionKey),
+		true,
+	)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if okErr := vkCallsOKError(resp5); okErr != nil {
+		return "", "", nil, newVKCallsFailure(step5, vkCallsFailureOKCDN, okErr)
+	}
+	user, err := extractVKCallsStr(resp5, "turn_server", "username")
+	if err != nil {
+		return "", "", nil, newVKCallsFailure(step5, vkCallsFailureParse, fmt.Errorf("parse username: %w", err))
+	}
+	pass, err := extractVKCallsStr(resp5, "turn_server", "credential")
+	if err != nil {
+		return "", "", nil, newVKCallsFailure(step5, vkCallsFailureParse, fmt.Errorf("parse credential: %w", err))
+	}
+	addrs := parseVKCallsTURNAddresses(resp5)
+	if len(addrs) == 0 {
+		return "", "", nil, newVKCallsFailure(step5, vkCallsFailureParse, fmt.Errorf("turn_server.urls empty"))
+	}
+	log.Printf("[STREAM %d] [VKCalls] ACCOUNT SUCCESS, TURN urls=%d", streamID, len(addrs))
+	return user, pass, addrs, nil
 }

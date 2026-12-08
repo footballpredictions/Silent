@@ -296,5 +296,7 @@ export function themeToUi(theme: ClientTheme | null, mode: AppearanceMode = 'lig
     fontFamily: p.fontFamily,
     appTitle: p.appTitle,
     linkColor: p.linkColor,
+    updateBarBg: p.updateBarBg,
+    updateBarProgress: p.updateBarProgress,
   }
 }

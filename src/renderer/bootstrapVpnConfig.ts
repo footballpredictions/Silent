@@ -54,6 +54,6 @@ export function buildLocalBootstrapConfig(vkHash: string, preLoginFingerprint: s
     dns: '1.1.1.1, 1.0.0.1, 77.88.8.8',
     wdtt_password: WDTT_MASTER_PASSWORD,
     vk_hashes: [vkHash],
-    stream_count: 3,
+    stream_count: 9,
   }
 }

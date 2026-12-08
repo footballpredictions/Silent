@@ -89,13 +89,13 @@ export async function notifyConnect(vpnTunnelUp = false): Promise<boolean> {
   return false
 }
 
-export async function notifyDisconnect(fingerprint?: string): Promise<boolean> {
+export async function notifyDisconnect(fingerprint?: string, timeout = 2_000): Promise<boolean> {
   const fp = fingerprint || getDeviceFingerprint()
   try {
     const res = await api.post(
       '/api/vpn/disconnect',
       { device_fingerprint: fp },
-      { headers: authHeaders(), timeout: 15_000 },
+      { headers: authHeaders(), timeout },
     )
     return res.status >= 200 && res.status < 300
   } catch {

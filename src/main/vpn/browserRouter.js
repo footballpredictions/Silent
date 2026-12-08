@@ -105,26 +105,44 @@ async function updatePolicyUnlocked(patch) {
 }
 
 // The name is fixed, and every interpolated value below is validated before use.
-function adapterScript(address, mtu) {
+function adapterRoutes(full) {
+  // Временный VPN везёт только API. Полные /1 оставили бы весь интернет на 9 воркерах.
+  return full ? ['0.0.0.0/1', '128.0.0.0/1'] : ['10.66.66.0/24']
+}
+
+function adapterScript(address, mtu, options = {}) {
   if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address) || !Number.isInteger(mtu) || mtu < 576 || mtu > 9000) {
     throw new Error('Неверные параметры адаптера')
   }
+  const full = options.full !== false
+  const add = adapterRoutes(full)
+  const remove = adapterRoutes(!full)
   return `$ErrorActionPreference='Stop'
-    $a=Get-NetAdapter -Name 'wg-turn' -ErrorAction Stop
+    $a=$null
+    foreach ($try in 1..8) {
+      $a=Get-NetAdapter -Name 'wg-turn' -ErrorAction SilentlyContinue
+      if ($a) { break }
+      Start-Sleep -Milliseconds 400
+    }
+    if (-not $a) { throw 'adapter wg-turn is not visible yet' }
+    if ($a.Status -eq 'Disabled') { Enable-NetAdapter -Name 'wg-turn' -Confirm:$false }
     Set-NetIPInterface -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -Dhcp Disabled -InterfaceMetric 5
     Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -ne '${address}' } | Remove-NetIPAddress -Confirm:$false
     if (-not (Get-NetIPAddress -InterfaceIndex $a.ifIndex -IPAddress '${address}' -ErrorAction SilentlyContinue)) {
       New-NetIPAddress -InterfaceIndex $a.ifIndex -IPAddress '${address}' -PrefixLength 32 -PolicyStore ActiveStore | Out-Null
     }
     Set-NetIPInterface -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -NlMtuBytes ${mtu}
-    foreach ($prefix in @('0.0.0.0/1','128.0.0.0/1')) {
+    foreach ($prefix in @(${remove.map(prefix => `'${prefix}'`).join(',')})) {
+      Get-NetRoute -InterfaceIndex $a.ifIndex -DestinationPrefix $prefix -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
+    }
+    foreach ($prefix in @(${add.map(prefix => `'${prefix}'`).join(',')})) {
       if (-not (Get-NetRoute -InterfaceIndex $a.ifIndex -DestinationPrefix $prefix -ErrorAction SilentlyContinue)) {
         New-NetRoute -InterfaceIndex $a.ifIndex -DestinationPrefix $prefix -NextHop '0.0.0.0' -RouteMetric 5 -PolicyStore ActiveStore | Out-Null
       }
     }`
 }
 
-async function start({ conf, gateway, resourcesPath, initialPolicy, protectedTargets = [], send, isCancelled = () => false }) {
+async function start({ conf, gateway, resourcesPath, initialPolicy, protectedTargets = [], send, isCancelled = () => false, fullTunnel = true }) {
   const run = ++generation
   await stopCurrent()
   await policyUpdates
@@ -174,7 +192,7 @@ async function start({ conf, gateway, resourcesPath, initialPolicy, protectedTar
   try {
     child.stdin.write(JSON.stringify({ wireguard: conf, physicalIndex: gateway.ifIndex, policy }) + '\n')
     const adapter = await adapterReady
-    await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', adapterScript(adapter.address, adapter.mtu)], { windowsHide: true, timeout: 20000 })
+    await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', adapterScript(adapter.address, adapter.mtu, { full: fullTunnel })], { windowsHide: true, timeout: 20000 })
     if (current !== session || session.stopping || isCancelled()) throw new Error('Запуск VPN отменён')
     const result = await request(session, 'start')
     if (!result.ok) throw new Error('Маршрутизатор не запустился')
@@ -211,4 +229,4 @@ async function stopCurrent() {
   try { await exited } finally { clearTimeout(timer); if (current === session) current = null }
 }
 
-module.exports = { start, stop, isActive, updatePolicy, policySnapshot, setFailureHandler, adapterScript, protectBypassTargets, legacySiteRoutesScript }
+module.exports = { start, stop, isActive, updatePolicy, policySnapshot, setFailureHandler, adapterScript, adapterRoutes, protectBypassTargets, legacySiteRoutesScript }

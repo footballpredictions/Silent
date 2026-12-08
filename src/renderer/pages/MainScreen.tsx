@@ -18,6 +18,7 @@ import {
 } from '../vkConfig'
 import {
   disconnectBootstrapVpn,
+  waitUntilTunnelDown,
   ensureConnectBootstrapVpn,
   isConnectBootstrapActive,
   isBootstrapVpnActive,
@@ -27,7 +28,10 @@ import {
   stopPaymentBootstrapVpn,
 } from '../bootstrapVpn'
 import { fetchVpnConfigWithKeys } from '../vpnConfigFetch'
+import { prefetchServerSlotsViaTunnel } from '../slotPrefetch'
+import { clearSlotConfigs, preferredSlotConfig } from '../slotConfigs'
 import { waitVpnReady } from '../vpnReady'
+import { afterCancelledConnect } from '../connectRetry'
 import { warmupBrowsingPath } from '../warmupBrowsingPath'
 import SupportLinks from '../components/SupportLinks'
 import VpnToggle, { SNAKE_MIN_VISIBLE_MS } from '../components/VpnToggle'
@@ -258,6 +262,8 @@ export default function MainScreen({
   const [renameSaving, setRenameSaving] = useState(false)
   const [deleteSavingId, setDeleteSavingId] = useState<string | null>(null)
   const [activeWorkers, setActiveWorkers] = useState(0)
+  /** 0..1, пока временный VPN забирает конфиги всех серверов. null — полоски нет. */
+  const [slotPullProgress, setSlotPullProgress] = useState<number | null>(null)
   const [paymentStatus, setPaymentStatus] = useState<'idle' | 'waiting' | 'completed' | 'failed' | 'timeout'>('idle')
   const [shopDeviceTier, setShopDeviceTier] = useState<3 | 5>(3)
   const [showSubscriptionShop, setShowSubscriptionShop] = useState(false)
@@ -471,11 +477,16 @@ export default function MainScreen({
     // На главном экране login-bootstrap не должен жить.
     resetBootstrapRendererState()
     const api_ = (window as any).electronAPI
+    let cancelled = false
     void (async () => {
       try {
+        await new Promise(resolve => setTimeout(resolve, 400))
+        if (cancelled || userWantsVpnRef.current) return
         if (isPaymentBootstrapActive() || isConnectBootstrapActive()) return
         const st = await api_?.vpnIsReady?.()
-        if (st?.bootstrap && !st?.ready && !isPaymentBootstrapActive() && !isConnectBootstrapActive()) {
+        if (cancelled || userWantsVpnRef.current) return
+        if (st?.ready && !st?.bootstrap) return
+        if (st?.bootstrap && !st?.ready) {
           await disconnectBootstrapVpn()
           pushLog('Main', 'stale bootstrap VPN stopped on main screen')
         }
@@ -483,19 +494,19 @@ export default function MainScreen({
         /* ignore */
       }
     })()
+    return () => { cancelled = true }
   }, [])
 
   useEffect(() => {
-    void seedConfigSyncRevision()
-    fetchProfile()
-    // olcrtc-config — только login/syncBootstrap, не на каждом заходе на главный.
+    // Профиль и конфиги уже сняты на входе через временный VPN.
+    // Повторный запрос здесь бьёт в снятый 10.66.66.1 или в закрытый публичный API.
     const subMsg = localStorage.getItem('silent_subscription_msg')
     if (subMsg) {
       localStorage.removeItem('silent_subscription_msg')
       setMenuOpen(true)
       setMenuPage('subscription')
     }
-  }, [fetchProfile])
+  }, [])
 
   useEffect(() => {
     const api_ = (window as any).electronAPI
@@ -513,13 +524,14 @@ export default function MainScreen({
 
   useEffect(() => {
     if (!['devices', 'subscription', 'bonuses'].includes(menuPage || '')) return
+    if (!connected && !isBootstrapVpnActive()) return
     fetchProfile()
     const id = window.setInterval(() => {
       setPricingNow(Date.now())
       void fetchProfile()
     }, menuPage === 'devices' ? 10_000 : 30_000)
     return () => clearInterval(id)
-  }, [menuPage, fetchProfile])
+  }, [menuPage, fetchProfile, connected])
 
   const loadReferral = useCallback(async () => {
     const cached = getCachedReferral()
@@ -560,46 +572,25 @@ export default function MainScreen({
   }, [menuPage, loadReferral])
 
   useEffect(() => {
-    setMainVpnSessionActive(connected)
+    setMainVpnSessionActive(vpnReady)
     startConfigSync({
       onTheme: t => setClientTheme(t),
       onProfile: p => applyServerProfile(p as Profile),
       onHashesUpdated: () => setHashSyncKey(k => k + 1),
-      isVpnConnected: () => connected,
-      isPollAllowed: () => !connecting && !disconnecting,
+      isVpnConnected: () => vpnReady,
+      isPollAllowed: () => vpnReady && !disconnecting,
     })
     return () => stopConfigSync()
-  }, [connected, connecting, disconnecting, applyServerProfile])
+  }, [vpnReady, disconnecting, applyServerProfile])
 
   useEffect(() => {
+    if (!vpnReady) return
     api.get('/api/vpn/theme').then(r => setClientTheme(r.data)).catch(() => {})
-  }, [connected])
+  }, [vpnReady])
 
   const applyTunnelApiFromCache = useCallback(() => {
     setMainVpnSessionActive(true)
   }, [])
-
-  useEffect(() => {
-    if (connected) return
-    const cfg = getCachedVpnConfig()
-    if (cfg?.wg_private_key?.trim() && cfg?.server_public_key?.trim()) return
-    let fp: string | null = null
-    try {
-      fp = getDeviceFingerprint()
-    } catch {
-      return
-    }
-    void fetchVpnConfigWithKeys(fp).then(c => {
-      if (c) {
-        cacheVpnConfig(c)
-        hydrateFromVpnConfig(c)
-      }
-    }).catch((e: { response?: { status?: number } }) => {
-      if (e.response?.status === 402 || e.response?.status === 403) {
-        void fetchProfile()
-      }
-    })
-  }, [connected, hydrateFromVpnConfig, fetchProfile])
 
   const markOnlineOnServer = useCallback(async () => {
     if (onlineMarkedRef.current) return
@@ -862,6 +853,7 @@ export default function MainScreen({
     setConnected(false)
     setConnecting(false)
     setVpnReady(false)
+    setSlotPullProgress(null)
     setMainVpnSessionActive(false)
   }
 
@@ -894,10 +886,21 @@ export default function MainScreen({
       const fp = DEVICE_FINGERPRINT()
       setMainVpnSessionActive(false)
       onlineMarkedRef.current = false
-      // UI сразу в «выкл»; WG гасим сразу, notify — после. Иначе новый connect
-      // стартует поверх живого туннеля, а поздний vpnDisconnect его убивает.
+      // Сначала сервер через живой туннель. После снятия WG этот POST уходит
+      // на публичные адреса, а они с этой сети недоступны.
       connectLockRef.current = false
       void (async () => {
+        if (discToken === disconnectTokenRef.current && !isConnectBootstrapActive()) {
+          try {
+            await notifyDisconnect(fp, 2_000)
+          } catch (err: any) {
+            if (err.response?.status === 402 || err.response?.status === 403) alert(err.response.data.detail)
+          }
+        }
+        if (discToken !== disconnectTokenRef.current) {
+          pushLog('Main', 'disconnect skipped — уже новый connect')
+          return
+        }
         try {
           if (isConnectBootstrapActive()) {
             await disconnectBootstrapVpn()
@@ -905,17 +908,6 @@ export default function MainScreen({
             await (window as any).electronAPI.vpnDisconnect()
           }
         } catch { /* ignore */ }
-        if (discToken !== disconnectTokenRef.current) {
-          pushLog('Main', 'disconnect skipped — уже новый connect')
-          return
-        }
-        try {
-          await notifyDisconnect(fp)
-        } catch (err: any) {
-          if (err.response?.status === 402 || err.response?.status === 403) alert(err.response.data.detail)
-        }
-        if (discToken !== disconnectTokenRef.current) return
-        fetchProfile()
       })()
       return
     }
@@ -988,38 +980,29 @@ export default function MainScreen({
         setMenuPage('subscription')
         return
       }
-      void fetchProfile().then(p => {
-        if (connectGen !== connectGenRef.current) return
-        const hasAccess = !p || p.is_admin || p.subscription?.is_active
-        if (!hasAccess) {
-          pendingConnectAfterSubscriptionRefreshRef.current = true
-          void (window as any).electronAPI?.vpnDisconnect?.()
-          resetVpnUi()
-          alert('Пробный период закончился. Оформите подписку в меню → Подписка.')
-          setMenuOpen(true)
-          setMenuPage('subscription')
-        }
-      }).catch(() => { /* ignore */ })
 
-      let config: VpnConfigPayload | null = getCachedVpnConfig()
-      if (config && !cachedConfigMatchesPreferred(config)) {
-        pushLog('Main', `skip cache: selected=${config.selected_server || ''} want=${getPreferredServer()} ip=${config.server_ip || ''}`)
-        config = null
+      let config: VpnConfigPayload | null = preferredSlotConfig()
+      if (!config) {
+        const single = getCachedVpnConfig()
+        if (single && cachedConfigMatchesPreferred(single)) config = single
+        else if (single) {
+          pushLog('Main', `skip cache: selected=${single.selected_server || ''} want=${getPreferredServer()} ip=${single.server_ip || ''}`)
+        }
       }
       if (config?.device_id) saveSessionDeviceId(String(config.device_id))
       if (!config?.wg_private_key?.trim() || !config?.server_public_key?.trim() || !config?.vk_hashes?.length) {
         config = null
       }
-      if (!config) {
+      if (!config && !isOlcrtcBypass()) {
         try {
-          config = await fetchVpnConfigWithKeys(fp)
+          recoveryBootstrapOwned = true
+          setSlotPullProgress(0)
+          const recovered = await ensureConnectBootstrapVpn()
           if (connectGen !== connectGenRef.current) return
-          if (!config && !isOlcrtcBypass()) {
-            pushLog('Main', 'public config unavailable — recovering through temporary VK tunnel', 'W')
-            recoveryBootstrapOwned = true
-            const recovered = await ensureConnectBootstrapVpn()
-            if (connectGen !== connectGenRef.current) return
-            if (recovered) config = await fetchVpnConfigWithKeys(fp)
+          if (recovered) {
+            config = await prefetchServerSlotsViaTunnel(fp, (done, total) => {
+              setSlotPullProgress(total > 0 ? done / total : 1)
+            })
           }
         } catch (e: any) {
           if (connectGen !== connectGenRef.current) return
@@ -1029,26 +1012,24 @@ export default function MainScreen({
             alert(e.response?.data?.detail || 'Оформите подписку для доступа к интернету.')
             setMenuOpen(true)
             setMenuPage('subscription')
-            fetchProfile()
             return
           }
           throw e
         }
         if (connectGen !== connectGenRef.current) return
         if (config) {
-          cacheVpnConfig(config)
           hydrateFromVpnConfig(config)
           if (config.device_id) saveSessionDeviceId(String(config.device_id))
           pushLog(
             'Main',
-            `device/register OK device=${String(config.device_id || '').slice(0, 8)} hashes=${config.vk_hashes?.length ?? 0}`,
+            `slots ready device=${String(config.device_id || '').slice(0, 8)} hashes=${config.vk_hashes?.length ?? 0}`,
           )
         }
-      } else {
+      } else if (config) {
         hydrateFromVpnConfig(config)
         pushLog(
           'Main',
-          `connect from cache device=${String(config.device_id || '').slice(0, 8)} hashes=${config.vk_hashes?.length ?? 0}`,
+            `connect from cache slot=${config.selected_server || getPreferredServer()} device=${String(config.device_id || '').slice(0, 8)}`,
         )
       }
       if (!config) {
@@ -1065,20 +1046,18 @@ export default function MainScreen({
         return
       }
 
-      // vpnConnect сразу; змейка 1.5 оборота держит «Подключение...» (SNAKE_MIN_VISIBLE_MS).
+      // Конфиги уже в кэше. Полоска гаснет, временный VPN снимается, затем основной.
+      setSlotPullProgress(null)
       connectLockRef.current = false
 
       mainConnectStarted = true
       if (isBootstrapVpnActive()) {
-        void (async () => {
-          await disconnectBootstrapVpn()
-          if (connectGen !== connectGenRef.current) return
-          pushLog('Main', 'bootstrap VPN stopped before connect')
-          await runMainVpnConnect(config!, fp, connectGen)
-        })()
-      } else {
-        void runMainVpnConnect(config, fp, connectGen)
+        await disconnectBootstrapVpn()
+        await waitUntilTunnelDown()
+        if (connectGen !== connectGenRef.current) return
+        pushLog('Main', 'bootstrap VPN stopped before connect')
       }
+      await runMainVpnConnect(config, fp, connectGen)
     } catch (err: any) {
       if (connectGen !== connectGenRef.current) return
       if (err.response?.status === 402 || err.response?.status === 403) {
@@ -1128,6 +1107,13 @@ export default function MainScreen({
         pushLog('Main', `vpnConnect olcrtc provider=${olcrtcProviderLabel()}`)
         let res = await (window as any).electronAPI.vpnConnect(payload)
         if (connectGen !== connectGenRef.current) return
+        if (res?.cancelled && afterCancelledConnect(0, userWantsVpnRef.current) === 'retry') {
+          pushLog('Main', 'vpnConnect cancelled — повтор, клиент ещё не поднялся')
+          await new Promise(resolve => setTimeout(resolve, 400))
+          if (connectGen !== connectGenRef.current) return
+          res = await (window as any).electronAPI.vpnConnect(payload)
+          if (connectGen !== connectGenRef.current) return
+        }
         if (res?.cancelled) {
           pushLog('Main', 'vpnConnect cancelled')
           if (connectGen === connectGenRef.current) resetVpnUi()
@@ -1179,6 +1165,7 @@ export default function MainScreen({
         return
       }
 
+      let cancelRetries = 0
       for (let attempt = 0; attempt < 3; attempt++) {
         if (connectGen !== connectGenRef.current) return
         // prepare не блокирует тумблер (уже ON); хеши из кеша — быстро.
@@ -1187,11 +1174,17 @@ export default function MainScreen({
         const modeLabel = vkCredStrategyLabel(getEffectiveVkCredStrategy())
         pushLog(
           'Main',
-          `vpnConnect n=${connectCfg.stream_count} hashes=${connectCfg.vk_hashes?.length ?? 0} vk=${connectCfg.vkAuthMode} mode=${modeLabel}`,
+          `vpnConnect n=${connectCfg.stream_count} hashes=${connectCfg.vk_hashes?.length ?? 0} vk=${connectCfg.vkAuthMode}`,
         )
         const res = await (window as any).electronAPI.vpnConnect(connectCfg)
         if (connectGen !== connectGenRef.current) return
         if (res?.cancelled) {
+          if (afterCancelledConnect(cancelRetries, userWantsVpnRef.current) === 'retry') {
+            cancelRetries += 1
+            pushLog('Main', 'vpnConnect cancelled — повтор, клиент ещё не поднялся')
+            await new Promise(resolve => setTimeout(resolve, 400))
+            continue
+          }
           pushLog('Main', 'vpnConnect cancelled')
           if (connectGen === connectGenRef.current) resetVpnUi()
           return
@@ -1220,6 +1213,9 @@ export default function MainScreen({
         const late = await (window as any).electronAPI?.vpnIsReady?.().catch(() => null)
         const tunnelUp = ready === true || !!(late?.ready || (late?.workers > 0 && late?.wg))
         if (tunnelUp) {
+          const still = await (window as any).electronAPI?.vpnIsReady?.().catch(() => null)
+          if (connectGen !== connectGenRef.current) return
+          if (!still?.ready || still?.bootstrap) return
           setConnected(true)
           setVpnReady(true)
           await markOnlineOnServer()
@@ -1249,8 +1245,6 @@ export default function MainScreen({
             '2) Запустите снова от имени администратора\n' +
             '3) В окне UAC нажмите «Да»\n\n' +
             'Если не помогло: services.msc → WireGuardTunnel$wg-turn')
-        await api.post('/api/vpn/disconnect', { device_fingerprint: fp }).catch(() => null)
-        await fetchProfile()
         return
       }
     } catch (err: any) {
@@ -1300,24 +1294,33 @@ export default function MainScreen({
     onlineMarkedRef.current = false
 
     try {
-      const stopped = await (window as any).electronAPI?.vpnDisconnect?.({ slow: true })
-      if (stopped && !stopped.success) throw new Error('VPN ещё работает')
+      let ready: { ready?: boolean; bootstrap?: boolean } | null = null
       try {
-        if (fp && token) {
+        ready = await (window as any).electronAPI?.vpnIsReady?.()
+      } catch {
+        ready = null
+      }
+      const tunnelUp = !!(ready?.ready || ready?.bootstrap)
+      if (tunnelUp && fp && token) {
+        try {
           await Promise.race([
             api.post(
               '/api/users/logout',
               { device_fingerprint: fp },
               {
                 headers: { Authorization: `Bearer ${token}` },
-                timeout: 3_000,
+                timeout: 2_000,
               } as any,
             ),
-            new Promise<void>(r => setTimeout(r, 3_000)),
+            new Promise<void>(r => setTimeout(r, 2_000)),
           ])
-        }
-      } catch { /* ignore */ }
+        } catch { /* туннель уже мог оборваться */ }
+      }
+      const stopped = await (window as any).electronAPI?.vpnDisconnect?.()
+      if (stopped && !stopped.success) throw new Error('VPN ещё работает')
+      await waitUntilTunnelDown()
       clearCachedVpnConfig()
+      clearSlotConfigs()
       clearCachedProfile()
       clearSessionDeviceId()
       clearSessionFingerprint()
@@ -1484,6 +1487,21 @@ export default function MainScreen({
           >
             {statusLabel}
           </div>
+          {slotPullProgress != null ? (
+            <div
+              className="mt-3 h-1 w-48 overflow-hidden rounded-full"
+              style={{ background: updateBarBg }}
+            >
+              <div
+                className="h-full"
+                style={{
+                  width: `${Math.max(8, Math.round(slotPullProgress * 100))}%`,
+                  background: updateBarProgress,
+                  transition: 'width 280ms linear',
+                }}
+              />
+            </div>
+          ) : null}
         </div>
 
         <div className="relative z-[1]">

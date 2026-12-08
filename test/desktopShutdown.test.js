@@ -20,7 +20,11 @@ test('logout keeps the profile open until the main VPN has stopped, including wh
   const logout = vm.runInNewContext(ts.transpileModule(`(${renderer.slice(start, end).trim()})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
   }).outputText, {
-    window: { electronAPI: { vpnDisconnect: opts => { events.push(['stop', !!opts.slow]); return stopping } } },
+    window: { electronAPI: {
+      vpnIsReady: async () => ({ ready: true }),
+      vpnDisconnect: opts => { events.push(['stop', !!opts?.slow]); return stopping },
+    } },
+    pushLog() {},
     localStorage: { getItem: () => 'fixture-token' },
     DEVICE_FINGERPRINT: () => 'fixture-device',
     api: { post: async () => { events.push('api'); throw Error('offline') } },
@@ -28,7 +32,8 @@ test('logout keeps the profile open until the main VPN has stopped, including wh
     setMainVpnSessionActive: noop, setConnected: noop, setConnecting: noop,
     resetVpnUi: () => events.push('switch off'),
     resetBootstrapRendererState: noop, stopOlcrtcHeartbeatLoop: noop,
-    clearSnakeHold: noop, clearCachedVpnConfig: noop, clearCachedProfile: noop,
+    clearSnakeHold: noop, clearCachedVpnConfig: noop, clearSlotConfigs: noop, clearCachedProfile: noop,
+    waitUntilTunnelDown: async () => { events.push('down') },
     clearSessionDeviceId: noop, clearSessionFingerprint: noop, resetConfigSyncOnLogout: noop,
     resetReachabilityReporter: noop, clearTokens: () => events.push('clear tokens'),
     onLogout: () => events.push('show login'), alert: message => events.push(message),
@@ -41,10 +46,11 @@ test('logout keeps the profile open until the main VPN has stopped, including wh
     setTimeout: () => {},
   })
   const done = logout()
-  assert.deepEqual(events, ['switch off', ['stop', true]])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(events, ['switch off', 'api', ['stop', false]])
   finishStop({ success: true })
   await done
-  assert.deepEqual(events, ['switch off', ['stop', true], 'api', 'clear tokens', 'show login'])
+  assert.deepEqual(events, ['switch off', 'api', ['stop', false], 'down', 'clear tokens', 'show login'])
 })
 
 test('installed-apps IPC starts the scan outside Electron main', async () => {

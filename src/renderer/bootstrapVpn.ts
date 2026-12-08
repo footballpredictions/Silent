@@ -210,10 +210,10 @@ export async function ensureBootstrapVpn(): Promise<boolean> {
     const bootWithDns = dnsServers
       ? { ...bootCfg, dns_override: dnsServers, wg_dns: dnsServers }
       : bootCfg
-    const modeLabel = vkCredStrategyLabel(getEffectiveVkCredStrategy())
+    const modeLabel = bootWithDns.vkAuthMode === 'vk-account' ? 'VK CALL' : 'VK Teams'
     pushLog(
       'Bootstrap',
-      `vpnConnect n=${bootWithDns.stream_count} hashes=${bootWithDns.vk_hashes?.length ?? 0} mode=${modeLabel}`,
+      `vpnConnect n=${bootWithDns.stream_count} hashes=${bootWithDns.vk_hashes?.length ?? 0} vk=${bootWithDns.vkAuthMode}`,
     )
     notifyStatus(
       attempt === 0
@@ -312,6 +312,28 @@ export function resetBootstrapRendererState(): void {
   lastBootstrapWgAddress = null
   setBootstrapApiRouting(false)
   clearTunnelApiBase()
+}
+
+export async function restartBootstrapAfterVk(): Promise<boolean> {
+  bootstrapEnsureGeneration += 1
+  bootstrapActive = false
+  bootstrapExpired = false
+  return ensureBootstrapVpn()
+}
+
+/** Ждёт, пока старый туннель реально снят. Иначе новый стартует поверх и API бьёт в мёртвый 10.66.66.1. */
+export async function waitUntilTunnelDown(timeoutMs = 8000): Promise<void> {
+  const electron = (window as any).electronAPI
+  const started = Date.now()
+  for (;;) {
+    const state = await electron?.vpnIsReady?.().catch(() => null)
+    if (!state?.ready && !state?.bootstrap) return
+    if (Date.now() - started >= timeoutMs) {
+      pushLog('VPN', 'старый туннель ещё не снят', 'W')
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, 150))
+  }
 }
 
 export async function disconnectBootstrapVpn(): Promise<void> {

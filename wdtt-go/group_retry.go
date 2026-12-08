@@ -12,7 +12,97 @@ func workerStartDelay(index int) time.Duration {
 	if index <= 0 {
 		return 0
 	}
-	return time.Duration(index) * workerStagger
+	stagger := workerStagger
+	if fastWorkerStart() {
+		stagger = 100 * time.Millisecond
+	}
+	return time.Duration(index) * stagger
+}
+
+func fastWorkerStart() bool {
+	if hasVKUserAccessToken() {
+		return true
+	}
+	mode := getVKAuthMode()
+	return mode == vkAuthModeTeams || mode == vkAuthModeAccount
+}
+
+// Слот меняет одна группа, не каждый воркер. Иначе 63 воркера пишут сотни строк квоты.
+const quotaSlotRotateGap = 2 * time.Second
+
+func quotaRotateAllowed(last time.Time, now time.Time) bool {
+	if last.IsZero() {
+		return true
+	}
+	return now.Sub(last) >= quotaSlotRotateGap
+}
+
+// Первый отказ 486 сразу берёт следующий TURN из того же набора.
+// Минутная пауза остаётся, когда перебирать больше нечего.
+func sameTURNURLSet(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	seen := make(map[string]int, len(left))
+	for _, item := range left {
+		seen[item]++
+	}
+	for _, item := range right {
+		seen[item]--
+		if seen[item] < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func turnURLsChanged(prev, next []string) bool {
+	if len(next) == 0 || len(prev) != len(next) {
+		return len(next) > 0 && len(prev) != len(next)
+	}
+	for i := range prev {
+		if prev[i] != next[i] {
+			return true
+		}
+	}
+	return false
+}
+
+type credRefresh int
+
+const (
+	credRefreshThrottled credRefresh = iota
+	credRefreshSame
+	credRefreshChanged
+	credRefreshFailed
+)
+
+// Пауза 486 принадлежит логину, который её получил.
+// Пока группа не может взять следующий набор, ждём только её короткий интервал, не минуту старого логина.
+func nextQuotaWait(userChanged bool, refresh credRefresh, pause, cooldownLeft time.Duration) (time.Duration, bool) {
+	if userChanged || refresh == credRefreshChanged {
+		return 0, true
+	}
+	if refresh == credRefreshThrottled {
+		if cooldownLeft < time.Second {
+			cooldownLeft = time.Second
+		}
+		if cooldownLeft > 15*time.Second {
+			cooldownLeft = 15 * time.Second
+		}
+		return cooldownLeft, false
+	}
+	if pause < time.Second {
+		pause = time.Second
+	}
+	return pause, false
+}
+
+func quotaRetryDelay(attempt, urlCount int) time.Duration {
+	if urlCount > 1 && attempt > 0 && attempt < urlCount {
+		return 200 * time.Millisecond
+	}
+	return time.Duration(30+rand.Intn(31)) * time.Second
 }
 
 // shouldStopWorker — только смерть STUN/сокета. TURN retransmit на Улье

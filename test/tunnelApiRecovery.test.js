@@ -12,6 +12,7 @@ function harness(errors, settling = false) {
     tunnelCalls: 0,
     publicCalls: 0,
     wgApplied: true, tunnelApiDown: false, tunnelApiRetryAfter: 0,
+    vpnBootstrapMode: false, vpnConnectInFlight: false,
     captchaInProgress: false, apiQuietUntil: 0,
     wgRouteSettleUntil: settling ? 115000 : 0,
     wgFullTunnelUpgradeInFlight: false, wgCredPhase: false,
@@ -41,15 +42,11 @@ test('transient tunnel reset retries through VPN instead of latching public API'
   assert.equal(state.tunnelApiDown, false)
 })
 
-test('real cell refusal retains public fallback but rechecks the tunnel later', async () => {
+test('a refused tunnel stays on the VPN and does not walk public bases', async () => {
   const { state, request } = harness(['ECONNREFUSED'])
-  assert.equal((await request()).data.source, 'public')
-  assert.equal((await request()).data.source, 'public')
-  assert.equal(state.tunnelCalls, 1, 'keep the short fallback window for cells without tunnel API')
-  state.clock += 31000
   assert.equal((await request()).data.source, 'tunnel')
-  assert.equal(state.tunnelCalls, 2)
-  assert.equal(state.tunnelApiDown, false)
+  assert.equal(state.publicCalls, 0)
+  assert.ok(state.tunnelCalls >= 2)
 })
 
 test('startup refusal retries tunnel while WireGuard routes are settling', async () => {
@@ -74,16 +71,47 @@ test('GET started before VPN recovers over the newly ready tunnel when its publi
   assert.equal(state.publicCalls, 1)
 })
 
-test('failed public fallback rechecks a refused tunnel immediately rather than keeping a dead fallback for 30 seconds', async () => {
+test('a refused tunnel does not report the public outage', async () => {
   const { state, request } = harness(['ECONNREFUSED'])
   state.publicDirectRequest = async () => {
     state.publicCalls++
     throw new Error('All public API bases failed')
   }
   assert.equal((await request()).data.source, 'tunnel')
-  assert.equal(state.tunnelCalls, 2)
-  assert.equal(state.publicCalls, 1)
-  assert.equal(state.tunnelApiDown, false)
+  assert.equal(state.publicCalls, 0)
+  assert.ok(state.tunnelCalls >= 2)
+})
+
+test('login does not walk public servers while the temporary tunnel is still starting', async () => {
+  const logs = []
+  const { state, request } = harness([])
+  state.wgApplied = false
+  state.vpnBootstrapMode = true
+  state.sendLog = line => logs.push(line)
+  await assert.rejects(request({ method: 'POST', path: '/api/auth/login' }), /временный канал ещё не готов/)
+  assert.equal(state.publicCalls, 0)
+  assert.equal(state.tunnelCalls, 0)
+  assert.equal(logs.filter(line => /не выполнен|public/.test(line)).length, 0)
+})
+
+test('disconnect reset while the tunnel is closing is not logged and does not go public', async () => {
+  const logs = []
+  const { state, request } = harness(['read ECONNRESET'])
+  state.sendLog = line => logs.push(line)
+  await assert.rejects(request({ method: 'POST', path: '/api/vpn/disconnect' }), /tunnel down/)
+  assert.equal(state.tunnelCalls, 1)
+  assert.equal(state.publicCalls, 0)
+  assert.equal(logs.filter(line => /не выполнен/.test(line)).length, 0)
+})
+
+test('disconnect is not walked across public servers when the tunnel is already down', async () => {
+  const logs = []
+  const { state, request } = harness([])
+  state.wgApplied = false
+  state.sendLog = line => logs.push(line)
+  await assert.rejects(request({ method: 'POST', path: '/api/vpn/disconnect' }), /tunnel down/)
+  assert.equal(state.publicCalls, 0)
+  assert.equal(logs.filter(line => /All public API bases failed|не выполнен/.test(line)).length, 0)
 })
 
 test('an interrupted payment POST is not replayed automatically after a public failure', async () => {
@@ -98,15 +126,19 @@ test('an interrupted payment POST is not replayed automatically after a public f
   assert.equal(state.tunnelCalls, 0)
 })
 
-test('when public and tunnel both fail, keep the real failure and bound recovery attempts', async () => {
-  const { state, request } = harness(['ECONNREFUSED', 'ECONNREFUSED'])
+test('when the tunnel keeps refusing, the error stays the tunnel error', async () => {
+  const { state, request } = harness([])
+  state.tunnelHttpRequest = async () => {
+    state.tunnelCalls++
+    throw Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' })
+  }
   state.publicDirectRequest = async () => {
     state.publicCalls++
     throw new Error('All public API bases failed')
   }
-  await assert.rejects(request(), /All public API bases failed/)
-  assert.equal(state.tunnelCalls, 2)
-  assert.equal(state.publicCalls, 1)
+  await assert.rejects(request(), /ECONNREFUSED/)
+  assert.equal(state.publicCalls, 0)
+  assert.ok(state.tunnelCalls >= 2)
 })
 
 test('a lost mutation response inside an established tunnel is not replayed through tunnel or public', async () => {
@@ -123,15 +155,49 @@ test('a lost mutation response inside an established tunnel is not replayed thro
   }
 })
 
-test('mutation fallback is safe when tunnel TCP connection could not be opened', async () => {
+test('connect stays on the tunnel when the first socket is not opened', async () => {
   const { state, request } = harness([])
   state.tunnelHttpRequest = async () => {
     state.tunnelCalls++
-    throw Object.assign(new Error('ECONNREFUSED'), { requestDispatched: false })
+    if (state.tunnelCalls === 1) {
+      throw Object.assign(new Error('ECONNREFUSED'), { requestDispatched: false })
+    }
+    return { status: 200, data: { source: 'tunnel' } }
   }
-  assert.equal((await request({ method: 'POST', path: '/api/vpn/connect' })).data.source, 'public')
-  assert.equal(state.tunnelCalls, 1)
-  assert.equal(state.publicCalls, 1)
+  assert.equal((await request({ method: 'POST', path: '/api/vpn/connect' })).data.source, 'tunnel')
+  assert.equal(state.publicCalls, 0)
+  assert.equal(state.tunnelCalls, 2)
+})
+
+test('host unreachable while the tunnel route is settling is retried and not logged', async () => {
+  const logs = []
+  const misses = [
+    'connect EHOSTUNREACH 10.66.66.1:8000',
+    'connect EHOSTUNREACH 10.66.66.1:8000',
+    'connect EHOSTUNREACH 10.66.66.1:8000',
+    'connect EHOSTUNREACH 10.66.66.1:8000',
+    'connect EHOSTUNREACH 10.66.66.1:8000',
+  ]
+  const { state, request } = harness(misses, true)
+  state.sendLog = line => logs.push(line)
+  assert.equal((await request({ path: '/api/users/me' })).data.source, 'tunnel')
+  assert.equal(state.publicCalls, 0)
+  assert.equal(logs.filter(line => /не выполнен/.test(line)).length, 0)
+})
+
+test('connect POST waits out a missing tunnel route instead of failing once', async () => {
+  const logs = []
+  const misses = [
+    'connect EHOSTUNREACH 10.66.66.1:8000',
+    'connect EHOSTUNREACH 10.66.66.1:8000',
+    'connect EHOSTUNREACH 10.66.66.1:8000',
+    'connect EHOSTUNREACH 10.66.66.1:8000',
+  ]
+  const { state, request } = harness(misses, true)
+  state.sendLog = line => logs.push(line)
+  assert.equal((await request({ method: 'POST', path: '/api/vpn/connect' })).data.source, 'tunnel')
+  assert.equal(state.publicCalls, 0)
+  assert.equal(logs.length, 0)
 })
 
 test('an actual API failure is logged once with a safe path after all recovery fails', async () => {

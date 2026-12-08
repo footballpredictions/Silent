@@ -8,6 +8,7 @@ import api, {
   clearTokens,
   isLoggedIn,
   formatApiError,
+  getDeviceFingerprint,
   getRememberMe,
   getRememberedEmail,
   getRememberedPassword,
@@ -16,13 +17,20 @@ import api, {
 import {
   cacheVpnConfig,
   getBootstrapHash,
+  saveDeviceCallSet,
+  clearVkAccount,
+  getVkAccessToken,
+  saveVkAccessToken,
+  saveVkUserId,
 } from '../vkConfig'
 import { getPreferredServer } from '../bypassStore'
+import { prefetchServerSlotsViaTunnel } from '../slotPrefetch'
 import {
   ensureBootstrapVpn,
   disconnectBootstrapVpn,
+  waitUntilTunnelDown,
+  restartBootstrapAfterVk,
   isBootstrapExpired,
-  isBootstrapVpnActive,
   prefetchLoginDataViaBootstrap,
   resetBootstrapRendererState,
   shutdownBootstrapBeforeExit,
@@ -34,6 +42,7 @@ import SilentLogo from '../components/SilentLogo'
 import DebugLogPanel, { DebugLogButton } from '../components/DebugLogPanel'
 import ThemeModeToggle from '../components/ThemeModeToggle'
 import WindowControls from '../components/WindowControls'
+import { isVkAccountReady } from '../vkCredStore'
 import { pushLog } from '../debugLog'
 import { clearVpnLogs } from '../vpnLogStore'
 import { authStrings as s } from '../authStrings'
@@ -72,6 +81,8 @@ export default function LoginScreen({
   const [showDebugLog, setShowDebugLog] = useState(false)
   const [bootstrapStatus, setBootstrapStatus] = useState('')
   const [bootstrapReady, setBootstrapReady] = useState(false)
+  const [vkLinking, setVkLinking] = useState(false)
+  const [callInOn, setCallInOn] = useState(() => isVkAccountReady())
 
   const rememberLabel = theme?.login_remember_me_label || 'Запомнить меня'
   const forgotLabel = theme?.login_forgot_password_label || 'Забыли пароль?'
@@ -123,36 +134,105 @@ export default function LoginScreen({
       return
     }
     let alive = true
+    let startTimer = 0
     setBootstrapReady(false)
-    setBootstrapStatus(s.connectingWait)
     setBootstrapStatusListener((msg) => {
       if (!alive) return
-      // Не блокировать paint — статус через rAF
       requestAnimationFrame(() => {
         if (!alive) return
         setBootstrapStatus(msg)
         setBootstrapReady(/Канал готов|Канал olcrtc готов|Осталось \d+:\d+/i.test(msg))
       })
     })
-    // Дать UI отрисовать «Подключение…» до тяжёлого vpnConnect (WG install)
-    const startTimer = window.setTimeout(() => {
+    const startChannel = () => {
       if (!alive) return
-      void ensureBootstrapVpn().then((ok) => {
+      setBootstrapStatus(s.connectingWait)
+      startTimer = window.setTimeout(() => {
         if (!alive) return
-        if (ok) {
-          setBootstrapReady(true)
-          return
-        }
-        setBootstrapReady(false)
-        setBootstrapStatus(s.bootstrapFail)
+        void ensureBootstrapVpn().then((ok) => {
+          if (!alive) return
+          if (ok) {
+            setBootstrapReady(true)
+            return
+          }
+          setBootstrapReady(false)
+          setBootstrapStatus(s.bootstrapFail)
+        })
+      }, 120)
+    }
+    const restore = (window as any).electronAPI?.vkAccountSaved?.()
+    if (!restore || typeof restore.finally !== 'function') {
+      startChannel()
+    } else {
+      void restore.then((saved: { access_token?: string; bootstrap_hash?: string; main_hashes?: string[] } | null) => {
+        if (!alive || getVkAccessToken() || !saved?.access_token) return
+        saveVkAccessToken(saved.access_token)
+        const hashes = [saved.bootstrap_hash, ...(saved.main_hashes || [])].filter(Boolean) as string[]
+        if (hashes.length >= 6) saveDeviceCallSet(hashes)
+      }).finally(() => {
+        if (!alive) return
+        setCallInOn(isVkAccountReady())
+        startChannel()
       })
-    }, 120)
+    }
     return () => {
       alive = false
       window.clearTimeout(startTimer)
       setBootstrapStatusListener(null)
     }
   }, [sessionExpired])
+
+  const logoutCallIn = async () => {
+    setVkLinking(true)
+    setError('')
+    try {
+      clearVkAccount()
+      setCallInOn(false)
+      await (window as any).electronAPI?.vkAccountLogout?.()
+      pushLog('Login', 'CALL IN выключен, канал VK Teams')
+      const ready = await restartBootstrapAfterVk()
+      if (!ready) throw new Error('Не удалось включить временный интернет')
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : 'Не удалось выключить CALL IN'
+      setError(message)
+      pushLog('Login', message, 'E')
+    } finally {
+      setVkLinking(false)
+    }
+  }
+
+  const loginWithVk = async () => {
+    if (isVkAccountReady()) {
+      await logoutCallIn()
+      return
+    }
+    const api_ = (window as any).electronAPI
+    if (!api_?.vkAccountLogin) {
+      setError('Вход VK недоступен в этом окне')
+      return
+    }
+    setError('')
+    setVkLinking(true)
+    try {
+      const result = await api_.vkAccountLogin()
+      const token = String(result?.access_token || '').trim()
+      const hashes = [result?.bootstrap_hash, ...(result?.main_hashes || [])].filter(Boolean)
+      if (!token || hashes.length < 6) throw new Error('Не удалось заменить старые хеши VK')
+      saveVkAccessToken(token)
+      if (Number(result?.vk_user_id) > 0) saveVkUserId(Number(result.vk_user_id))
+      saveDeviceCallSet(hashes)
+      pushLog('Login', 'CALL IN включён, звонков 6')
+      setCallInOn(true)
+      const ready = await restartBootstrapAfterVk()
+      if (!ready) throw new Error('Не удалось включить временный интернет')
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : 'Вход в VK отменён'
+      setError(message)
+      pushLog('Login', message, 'E')
+    } finally {
+      setVkLinking(false)
+    }
+  }
 
   const openLoginSession = async (): Promise<{ ok: boolean; subscriptionExpired?: boolean }> => {
     const fp = startNewSession()
@@ -190,6 +270,21 @@ export default function LoginScreen({
     }
   }
 
+  const pullSlotConfigs = async () => {
+    try {
+      await prefetchServerSlotsViaTunnel(getDeviceFingerprint())
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e)
+      pushLog('Login', `slot configs: ${msg}`, 'W')
+    }
+  }
+
+  const leaveTemporaryTunnel = async () => {
+    await disconnectBootstrapVpn().catch(() => null)
+    await waitUntilTunnelDown()
+    resetBootstrapRendererState()
+  }
+
   const finishAuth = async () => {
     saveRememberMe(email, password, rememberMe)
     const sessionResult = await openLoginSession()
@@ -197,31 +292,29 @@ export default function LoginScreen({
       if (sessionResult.subscriptionExpired) {
         // Prefetch пока tunnel ещё жив, UI не ждём WG-uninstall
         await prefetchLoginDataViaBootstrap().catch(() => false)
+        await pullSlotConfigs()
         const themeRes = await api.get('/api/vpn/theme', { timeout: 15_000 }).catch(() => ({ data: theme }))
+        await leaveTemporaryTunnel()
         onLogin(themeRes.data ?? theme)
-        void disconnectBootstrapVpn().catch(() => null)
-        resetBootstrapRendererState()
       }
       return
     }
 
-    // 1) Пока bootstrap WG поднят — профиль/хеши/тема через main IPC (быстро).
-    // 2) Сразу на главный экран — не ждём «Остановка службы wg-turn».
-    // 3) Bootstrap гасим в фоне.
+    // Пока временный канал жив — профиль и конфиги всех серверов.
+    // Снимаем его до главного экрана, иначе запросы бьют в уже мёртвый шлюз.
     clearVpnLogs()
     let themeData = theme
     try {
       await prefetchLoginDataViaBootstrap()
+      await pullSlotConfigs()
       const themeRes = await api.get('/api/vpn/theme', { timeout: 15_000 })
       if (themeRes.data) themeData = themeRes.data
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e)
       pushLog('Login', `prefetch: ${msg}`, 'W')
     }
+    await leaveTemporaryTunnel()
     onLogin(themeData)
-    void disconnectBootstrapVpn()
-      .catch(() => null)
-      .finally(() => resetBootstrapRendererState())
   }
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -230,7 +323,7 @@ export default function LoginScreen({
     setError('')
     try {
       // Как Android: при bootstrap API через main → 10.66.66.1 (renderer xhr на public timeout).
-      pushLog('Login', isBootstrapVpnActive() ? 'auth via bootstrap tunnel (main IPC)' : 'auth public HTTPS')
+      pushLog('Login', 'вход через временный канал')
       const res = await api.post('/api/auth/login', { email, password }, { timeout: 25_000 })
       saveTokens(res.data.access_token, res.data.refresh_token)
       await finishAuth()
@@ -254,7 +347,7 @@ export default function LoginScreen({
       const res = await api.post('/api/auth/register', payload, { timeout: 25_000 })
       saveRememberMe(email, password, rememberMe)
       if (skipEmailConfirmation(theme?.skip_email_confirmation, res.data?.email_confirmation_required)) {
-        pushLog('Login', isBootstrapVpnActive() ? 'auth via bootstrap tunnel (main IPC)' : 'auth public HTTPS')
+        pushLog('Login', 'вход через временный канал')
         const loginRes = await api.post('/api/auth/login', { email, password }, { timeout: 25_000 })
         saveTokens(loginRes.data.access_token, loginRes.data.refresh_token)
         await finishAuth()
@@ -321,8 +414,8 @@ export default function LoginScreen({
   )
 
   const statusBlock = () => {
-    if (sessionExpired) return null
-    const text = bootstrapStatus || s.channelReady
+    if (sessionExpired || !bootstrapStatus) return null
+    const text = bootstrapStatus
     const isReady = /Канал готов|Канал olcrtc готов|Осталось \d+:\d+/i.test(text)
     return (
       <p className="mb-4 text-xs leading-relaxed" style={{ color: isReady ? ui.green : ui.hint }}>
@@ -350,9 +443,25 @@ export default function LoginScreen({
       style={{ background: ui.bg, color: ui.fg, fontFamily: ui.fontFamily }}
     >
       <div
-        className="flex justify-end px-4 py-2.5"
+        className="flex items-center justify-between px-4 py-2.5"
         style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
       >
+        <button
+          type="button"
+          onClick={() => { void loginWithVk() }}
+          disabled={vkLinking}
+          className="text-[10px] font-medium disabled:opacity-40"
+          style={{
+            color: callInOn ? ui.green : ui.fg,
+            opacity: callInOn ? 1 : 0.6,
+            background: 'none',
+            border: 'none',
+            cursor: 'pointer',
+            WebkitAppRegion: 'no-drag',
+          } as React.CSSProperties}
+        >
+          {vkLinking ? 'CALL IN…' : 'CALL IN'}
+        </button>
         <div
           className="flex items-center gap-1.5"
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}

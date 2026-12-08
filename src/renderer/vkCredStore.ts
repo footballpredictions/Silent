@@ -49,21 +49,12 @@ export function getVkCredSessionEscalateLevel(): number {
   return sessionEscalateLevel
 }
 
-/** Поднять на один шаг: vkcalls→auto→manual. false = уже на максимуме. */
+/** Капча поднимается только если её уже выбрали. Teams в капчу сам не падает. */
 export function escalateVkCredSession(): boolean {
   const current = getEffectiveVkCredStrategy()
-  if (current === VK_CRED_MANUAL) return false
+  if (current === VK_CRED_MANUAL || current === VK_CRED_VKCALLS) return false
   if (current === VK_CRED_AUTO) {
     sessionEscalateLevel = Math.max(sessionEscalateLevel, 2)
-    return true
-  }
-  // vkcalls
-  if (sessionEscalateLevel < 1) {
-    sessionEscalateLevel = 1
-    return true
-  }
-  if (sessionEscalateLevel < 2) {
-    sessionEscalateLevel = 2
     return true
   }
   return false
@@ -73,18 +64,31 @@ export function vkCredStrategyLabel(strategy: string = getEffectiveVkCredStrateg
   switch (strategy) {
     case VK_CRED_AUTO: return 'Авто капча'
     case VK_CRED_MANUAL: return 'Ручная'
-    default: return 'VKCalls'
+    default: return 'VK Teams'
+  }
+}
+
+export function isVkAccountReady(): boolean {
+  try {
+    if (!localStorage.getItem('silent_vk_access_token')) return false
+    const raw = localStorage.getItem('silent_saved_hash_items')
+    const items = raw ? JSON.parse(raw) as Array<{ hash?: string; source?: string }> : []
+    const owned = items.filter(item => item?.source === 'device' && String(item.hash || '').trim().length >= 6)
+    return owned.length >= 6
+  } catch {
+    return false
   }
 }
 
 export function resolveVkCredLaunchParams(): VkCredLaunchParams {
+  if (isVkAccountReady()) return { vkAuthMode: 'vk-account', captchaMode: 'auto' }
   switch (getEffectiveVkCredStrategy()) {
     case VK_CRED_AUTO:
       return { vkAuthMode: 'legacy', captchaMode: 'auto' }
     case VK_CRED_MANUAL:
       return { vkAuthMode: 'legacy', captchaMode: 'manual' }
     default:
-      return { vkAuthMode: 'vkcalls', captchaMode: 'auto' }
+      return { vkAuthMode: 'teams', captchaMode: 'auto' }
   }
 }
 
@@ -93,7 +97,15 @@ export function isLegacyCaptchaStrategy(strategy: string = getEffectiveVkCredStr
   return strategy === VK_CRED_AUTO || strategy === VK_CRED_MANUAL
 }
 
-export function attachVkCredLaunchParams<T extends Record<string, unknown>>(config: T): T & VkCredLaunchParams {
+export function attachVkCredLaunchParams<T extends Record<string, unknown>>(config: T): T & VkCredLaunchParams & { vk_access_token?: string } {
   const p = resolveVkCredLaunchParams()
-  return { ...config, captchaMode: p.captchaMode, vkAuthMode: p.vkAuthMode }
+  const token = (() => {
+    try { return localStorage.getItem('silent_vk_access_token') || '' } catch { return '' }
+  })()
+  return {
+    ...config,
+    captchaMode: p.captchaMode,
+    vkAuthMode: p.vkAuthMode,
+    ...(token ? { vk_access_token: token } : {}),
+  }
 }

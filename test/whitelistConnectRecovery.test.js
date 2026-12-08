@@ -14,12 +14,20 @@ function fixture({ cached = null, denied = false } = {}) {
     connected: false, connecting: false, disconnecting: false,
     isOlcrtcBypass: () => false, getCachedProfile: () => null,
     fetchProfile: async () => null, notifyDisconnect: async () => {}, DEVICE_FINGERPRINT: () => 'test-fp',
-    getCachedVpnConfig: () => state.cached, cachedConfigMatchesPreferred: () => true,
+    getCachedVpnConfig: () => state.cached, preferredSlotConfig: () => null,
+    cachedConfigMatchesPreferred: () => true,
     getPreferredServer: () => 'server2', saveSessionDeviceId() {},
     cacheVpnConfig: c => { state.cached = c }, hydrateFromVpnConfig() {},
+    prefetchServerSlotsViaTunnel: async () => {
+      state.events.push(state.active ? 'tunnel-slots' : 'public-slots')
+      if (denied) throw { response: { status: typeof denied === 'number' ? denied : 402, data: { detail: 'Access denied' } } }
+      if (!state.active) throw Object.assign(new Error('connect EHOSTUNREACH 10.66.66.1:8000'), { code: 'EHOSTUNREACH' })
+      return config
+    },
     isBootstrapVpnActive: () => state.active,
     isConnectBootstrapActive: () => state.held,
     disconnectBootstrapVpn: async () => { state.active = false; state.held = false; state.events.push('stop-bootstrap') },
+    waitUntilTunnelDown: async () => { state.events.push('tunnel-down') },
     ensureConnectBootstrapVpn: async () => { state.held = true; state.active = true; state.events.push('start-bootstrap'); return true },
     runMainVpnConnect: async c => { state.launches.push(c); state.events.push('main-connect') },
 
@@ -27,23 +35,7 @@ function fixture({ cached = null, denied = false } = {}) {
   }
   for (const name of ['connectLockRef','connectInFlightRef','userWantsVpnRef','onlineMarkedRef','pendingConnectAfterSubscriptionRefreshRef','logoutBusyRef']) context[name] = { current: false }
   for (const name of ['connectGenRef','disconnectTokenRef','tunnelUpAtRef']) context[name] = { current: 0 }
-  for (const name of ['setMainVpnSessionActive','setActiveWorkers','clearVpnLogs','clearLogs','startSnakeHold','clearSnakeHold','setVpnReady','setMenuOpen','setMenuPage','setConnected','setConnecting','setDisconnecting','resetVpnUi']) context[name] = () => {}
-  const apiCall = async kind => {
-    state.events.push(`${state.active ? 'tunnel' : 'public'}-${kind}`)
-    if (denied) throw { response: { status: typeof denied === 'number' ? denied : 402, data: { detail: 'Access denied' } } }
-    if (!state.active) throw Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' })
-    return { data: config }
-  }
-  const module = { exports: {} }
-  const fetchContext = { exports: module.exports, require(name) {
-    if (name === './api') return { default: { post: () => apiCall('register'), get: () => apiCall('config') }, formatApiError: e => e.message }
-    if (name === './debugLog') return { pushLog() {} }
-    if (name === './bypassStore') return { getPreferredServer: context.getPreferredServer }
-    throw Error('Unexpected dependency ' + name)
-  } }
-  const fetchSource = fs.readFileSync(require.resolve('../src/renderer/vpnConfigFetch.ts'), 'utf8')
-  vm.runInNewContext(ts.transpileModule(fetchSource, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } }).outputText, fetchContext)
-  context.fetchVpnConfigWithKeys = module.exports.fetchVpnConfigWithKeys
+  for (const name of ['setMainVpnSessionActive','setActiveWorkers','clearVpnLogs','clearLogs','startSnakeHold','clearSnakeHold','setVpnReady','setMenuOpen','setMenuPage','setConnected','setConnecting','setDisconnecting','resetVpnUi','setSlotPullProgress']) context[name] = () => {}
   vm.runInNewContext(ts.transpileModule(source.slice(start,end), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText+'\nglobalThis.toggle = handleToggle',context)
   return { state, context, toggle: () => context.toggle() }
 }
@@ -54,7 +46,8 @@ test('PC connects on a whitelist-only network without first visiting unrestricte
   await new Promise(r => setImmediate(r))
   assert.deepEqual(f.state.alerts, [], 'must recover config instead of asking the user to log out and set hash')
   assert.equal(f.state.launches.length, 1, 'main VPN must start after fetching config over temporary VK tunnel')
-  assert.deepEqual(f.state.events, ['public-register', 'public-config', 'start-bootstrap', 'tunnel-register', 'stop-bootstrap', 'main-connect'])
+  assert.deepEqual(f.state.events, ['start-bootstrap', 'tunnel-slots', 'stop-bootstrap', 'tunnel-down', 'main-connect'])
+  assert.equal(f.state.events.includes('public-slots'), false)
 })
 
 test('a complete cached config starts offline without another bootstrap', async () => {
@@ -68,7 +61,7 @@ test('subscription rejection cannot start recovery or bypass access checks', asy
   const f = fixture({ denied: true })
   await f.toggle()
   assert.equal(f.state.launches.length, 0)
-  assert.deepEqual(f.state.events, ['public-register'])
+  assert.deepEqual(f.state.events, ['start-bootstrap', 'tunnel-slots', 'stop-bootstrap'])
 })
 
 
@@ -104,8 +97,8 @@ test('failed temporary tunnel is cleaned up and allows another attempt', async (
 
 test('access denied through recovered tunnel stops it without launching main VPN', async () => {
   const f = fixture()
-  const original = f.context.fetchVpnConfigWithKeys
-  f.context.fetchVpnConfigWithKeys = async fp => {
+  const original = f.context.prefetchServerSlotsViaTunnel
+  f.context.prefetchServerSlotsViaTunnel = async fp => {
     if (f.state.active) throw { response: { status: 403, data: { detail: 'Access denied' } } }
     return original(fp)
   }
@@ -117,9 +110,9 @@ test('access denied through recovered tunnel stops it without launching main VPN
 
 test('a later cancellation cannot stop the new connection after a stale config reply', async () => {
   const f = fixture()
-  const original = f.context.fetchVpnConfigWithKeys
+  const original = f.context.prefetchServerSlotsViaTunnel
   let release
-  f.context.fetchVpnConfigWithKeys = async fp => {
+  f.context.prefetchServerSlotsViaTunnel = async fp => {
     if (f.state.active) await new Promise(r => { release = r })
     return original(fp)
   }
@@ -140,7 +133,7 @@ test('a later cancellation cannot stop the new connection after a stale config r
 test('actual config loader preserves HTTP 403 and does not retry it as a network failure', async () => {
   const f = fixture({ denied: 403 })
   await f.toggle()
-  assert.deepEqual(f.state.events, ['public-register'])
+  assert.deepEqual(f.state.events, ['start-bootstrap', 'tunnel-slots', 'stop-bootstrap'])
   assert.equal(f.state.launches.length, 0)
   assert.equal(f.state.held, false)
 })

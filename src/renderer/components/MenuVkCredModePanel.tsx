@@ -87,7 +87,7 @@ export default function MenuVkCredModePanel({ fg, muted, bg, primary, vpnRunning
       </button>
       <h2 className="text-sm font-semibold mb-1" style={{ color: fg }}>Режим VK-кредов</h2>
       <p className="text-[11px] mb-4 leading-snug" style={{ color: muted }}>
-        Только debug-сборка. В release всегда VKCalls.
+        Teams — основной. Капча только если выбрать её здесь. CALL IN включается входом в аккаунт VK.
       </p>
       {vpnRunning && (
         <p className="text-xs mb-3" style={{ color: muted }}>
@@ -96,8 +96,8 @@ export default function MenuVkCredModePanel({ fg, muted, bg, primary, vpnRunning
       )}
 
       <ModeOption
-        title="VKCalls (по умолчанию)"
-        subtitle="api.vk.me — без капчи, как в proxy-turn-vk-android"
+        title="VK Teams (по умолчанию)"
+        subtitle="Гостевые звонки, шесть слотов, без капчи"
         selected={mode === VK_CRED_VKCALLS}
         enabled={!vpnRunning}
         fg={fg}

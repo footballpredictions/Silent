@@ -25,6 +25,7 @@ const {
   removeHostBypassRoutes,
   capturePhysicalGateway,
   normalizeWgConfText,
+  tunnelKeysMatch,
   waitWgStopIdle,
   beginWgApply,
   probeTunnelGateway,
@@ -50,7 +51,6 @@ const {
 const {
   cellIpsFromUrls,
   pickBootstrapOverlay,
-  isHiveBootstrapIp,
   HIVE_IP: BOOTSTRAP_HIVE_IP,
 } = require('./vpn/bootstrapOverlay')
 const { HIVE_PUBLIC_IP, collectTunnelBypassIps } = require('./vpn/bypassTargets')
@@ -65,7 +65,7 @@ const {
 const buildFlags = require('./buildFlags')
 const { verifyWdttIntegrity, softTamperHints } = require('./integrity')
 const { otaPlatform, wdttBinaryName, killOrphanWdttCmd } = require('./otaPlatform')
-const { effectiveConnectWorkers, WORKERS_PER_GROUP } = require('./workerLimits')
+const { effectiveConnectWorkers, accountBootWorkers, WORKERS_PER_GROUP } = require('./workerLimits')
 const workerProgress = require('./workerProgress').createWorkerProgress()
 const { getWindowsConnectionHints } = require('./vpn/connectionDiagnostics')
 const {
@@ -228,7 +228,21 @@ function trace() {
   return sessionTrace
 }
 
-if (!app.requestSingleInstanceLock()) {
+const instanceLockSleep = new Int32Array(new SharedArrayBuffer(4))
+
+function takeSingleInstanceLock() {
+  if (app.requestSingleInstanceLock()) return true
+  // Лаунчер убивает прошлый процесс и сразу стартует новый. Замок ещё держится
+  // секунду — без ожидания этот запуск молча выходит, окно появляется со второго раза.
+  const deadline = Date.now() + 4000
+  while (Date.now() < deadline) {
+    Atomics.wait(instanceLockSleep, 0, 0, 200)
+    if (app.requestSingleInstanceLock()) return true
+  }
+  return false
+}
+
+if (!takeSingleInstanceLock()) {
   app.quit()
 } else {
   app.on('second-instance', (_, argv) => {
@@ -359,6 +373,10 @@ function createWindow() {
   }
 
   mainWindow.webContents.on('did-finish-load', () => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      mainWindow.show()
+      mainWindow.focus()
+    }
     if (pendingVkDeepLink) {
       mainWindow.webContents.send('vk-deep-link', pendingVkDeepLink)
       pendingVkDeepLink = null
@@ -575,12 +593,15 @@ function sendLog(line) {
 
   noteVkFloodFromLog(trimmed)
 
-  // Mac/Linux: TURN IP из WDTT → host-route bypass до full /1 (иначе петля utun).
-  if (/turns?:|turn_server\.urls/i.test(trimmed) && (process.platform === 'darwin' || process.platform === 'linux')) {
+  // TURN IP из WDTT → /32 мимо туннеля. Иначе полный маршрут заворачивает
+  // relay обратно в wg-turn: Ютуб висит, 10.66.66.1 отвечает Tunnel API timeout.
+  if (/\bTURN\s+\d|\bturns?:|turn_server\.urls/i.test(trimmed)) {
     try {
       const mod = process.platform === 'darwin'
         ? require('./vpn/wireguardDarwin')
-        : require('./vpn/wireguardLinux')
+        : process.platform === 'linux'
+          ? require('./vpn/wireguardLinux')
+          : require('./vpn/wireguard')
       if (typeof mod.noteTurnEndpointFromLog === 'function') {
         mod.noteTurnEndpointFromLog(trimmed, sendLog)
       }
@@ -689,6 +710,7 @@ function cleanupVpn() {
   clearTelegramWarmupTimers()
   telegramWarmupMinWorkersDone = false
   resetHashFailureSessionState()
+  const skipBootstrapRoutes = vpnBootstrapMode
   vpnBootstrapMode = false
   vpnOlcrtcMode = false
   const bypassStops = [stopOlcrtcSession(sendLog), stopOlcrtc2Session(sendLog)]
@@ -726,7 +748,7 @@ function cleanupVpn() {
       await require('./vpn/browserRouter').stop()
     }
     await Promise.allSettled(pendingApplies)
-    await stopWireGuardTunnel(isDev, __dirname, sendLog, excludeIPs)
+    await stopWireGuardTunnel(isDev, __dirname, sendLog, excludeIPs, { skipRoutes: skipBootstrapRoutes })
   })()
   const hostsClear = Promise.resolve().then(() => syncAdminNipHosts(false, sendLog)).catch(() => false)
   vpnCleanupPromise = Promise.allSettled([tunnelStop, hostsClear, ...routeStops, ...bypassStops]).then(results => {
@@ -1425,14 +1447,14 @@ async function ensureNipIoBypassRoutes(sendLogFn = sendLog) {
  * Не дёргать bypass чаще раза в 3с — иначе гонка маршрутов.
  */
 let lastPublicBypassAt = 0
-async function ensurePublicApiBypass(sendLogFn = sendLog) {
+async function ensurePublicApiBypass(sendLogFn = sendLog, options = {}) {
   if (!wgApplied || vpnBootstrapMode) return
   const now = Date.now()
-  if (now - lastPublicBypassAt < 3000) return
+  if (!options.force && now - lastPublicBypassAt < 3000) return
   lastPublicBypassAt = now
   try {
-    // Соты — первый public API. Без /32 их IP уходит в full tunnel и :9100 даёт socket hang up.
-    const cellApiIps = ['87.58.213.193', '78.17.74.27']
+    // Соты и Улей. Без /32 их IP уходит в full tunnel после снятия bypass.
+    const cellApiIps = ['87.58.213.193', '78.17.74.27', SERVER_IP_FALLBACK].filter(Boolean)
     sessionExcludeIPs = [...new Set([...(sessionExcludeIPs || []), ...cellApiIps])]
     await ensureNipIoBypassRoutes(sendLogFn)
   } catch (e) {
@@ -1547,16 +1569,66 @@ ipcMain.handle('clipboard-write', (_, text) => {
   return true
 })
 
-ipcMain.handle('vk-guest-bootstrap', async (_, authUrl) => {
-  const { runVkAndroidOAuth } = require('./vk/oauth')
-  const { createCallHash, resolveUserId } = require('./vk/calls')
-  const { accessToken, userId } = await runVkAndroidOAuth(authUrl)
-  const hash = await createCallHash(accessToken)
-  const uid = userId > 0 ? userId : await resolveUserId(accessToken)
-  return { access_token: accessToken, vk_user_id: uid, bootstrap_hash: hash }
+ipcMain.handle('vk-account-logout', async () => {
+  const { forgetVkAccount } = require('./vk/accountStore')
+  const { signOutVkAccount } = require('./vk/oauth')
+  forgetVkAccount(app.getPath('userData'))
+  await signOutVkAccount()
+  sendLog('[VK] CALL IN выключен, основной путь VK Teams')
+  return true
 })
 
+ipcMain.handle('vk-account-saved', () => {
+  const { loadVkAccount } = require('./vk/accountStore')
+  const saved = loadVkAccount(app.getPath('userData'))
+  if (!saved) return null
+  return {
+    access_token: saved.token,
+    bootstrap_hash: saved.bootstrap,
+    main_hashes: saved.main,
+  }
+})
+
+ipcMain.handle('vk-account-login', async () => {
+  const { runVkAccountLogin } = require('./vk/oauth')
+  const { createAccountCallSet, resolveUserId } = require('./vk/calls')
+  const { accessToken, userId } = await runVkAccountLogin()
+  const calls = await createAccountCallSet(accessToken)
+  const uid = userId > 0 ? userId : await resolveUserId(accessToken)
+  const { saveVkAccount } = require('./vk/accountStore')
+  saveVkAccount(app.getPath('userData'), { token: accessToken, hashes: calls.hashes })
+  sendLog(`[VK] вход выполнен, звонков ${calls.hashes.length}`)
+  return {
+    access_token: accessToken,
+    vk_user_id: uid,
+    bootstrap_hash: calls.bootstrap,
+    main_hashes: calls.main,
+  }
+})
+
+let vkUserTokenRefreshUsed = false
+
+async function refreshRejectedVkToken(config) {
+  const { refreshStoredAccessToken } = require('./vk/oauth')
+  const { loadVkAccount, saveVkAccount } = require('./vk/accountStore')
+  const grant = await refreshStoredAccessToken()
+  const token = String(grant.accessToken || '').trim()
+  if (!token) throw new Error('токен не выдан')
+  config.vk_access_token = token
+  if (lastVpnConnectConfig) lastVpnConnectConfig.vk_access_token = token
+  const saved = loadVkAccount(app.getPath('userData'))
+  if (saved) saveVkAccount(app.getPath('userData'), { token, hashes: saved.hashes })
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('vk-access-token', token)
+  }
+  sendLog('[VK] доступ обновлён из открытой сессии')
+  await stopWdttForReplace(sendLog, 'vk-token')
+  if (!vpnSessionActive || !lastVpnConnectConfig) return
+  await beginWdttSession(lastVpnConnectConfig, { switching: true })
+}
+
 async function beginWdttSession(config, { switching = false } = {}) {
+  if (!switching) vkUserTokenRefreshUsed = false
   const connectSeq = vpnConnectSeq
   vpnBootstrapMode = !!config.is_bootstrap
   if (vpnBootstrapMode) {
@@ -1628,14 +1700,23 @@ async function beginWdttSession(config, { switching = false } = {}) {
   const confPath = path.join(tmpDir, 'wg-turn.conf')
   if (!switching && fs.existsSync(confPath)) fs.unlinkSync(confPath)
 
+  if (!config.is_bootstrap) {
+    const { loadVkAccount, applySavedVkAccount } = require('./vk/accountStore')
+    const applied = applySavedVkAccount(config, loadVkAccount(app.getPath('userData')))
+    if (applied.restored) {
+      config = applied.config
+      sendLog(`[VPN] сохранённый вход VK: hashes=${(config.vk_hashes || []).length} token=yes chars=${String(config.vk_access_token || '').length}`)
+    }
+  }
+
   const hashList = (config.vk_hashes || []).filter(Boolean)
   sessionVkHashes = hashList
   groupHashPrefix.clear()
   zeroWorkersSinceMs = 0
   const hashes = hashList.join(',')
-  const rawN = Number(config.stream_count) || 63
+  const rawN = Number(config.stream_count) || 72
   const captchaMode = String(config.captchaMode || config.captcha_mode || 'auto').trim() || 'auto'
-  const vkAuthMode = String(config.vkAuthMode || config.vk_auth_mode || 'vkcalls').trim() || 'vkcalls'
+  const vkAuthMode = String(config.vkAuthMode || config.vk_auth_mode || 'teams').trim() || 'teams'
   const workers = effectiveConnectWorkers({
     isBootstrap: !!config.is_bootstrap,
     vkAuthMode,
@@ -1649,12 +1730,14 @@ async function beginWdttSession(config, { switching = false } = {}) {
   const legacyCaptcha = !config.is_bootstrap && vkAuthMode === 'legacy'
   sessionTargetWorkers = workers
   // Boot 9 (1 группа → быстрый GETCONF) → ramp до target.
-  const bootWorkers = config.is_bootstrap
-    ? workers
-    : legacyCaptcha
-      ? WORKERS_PER_GROUP
-    // Boot = по группе на каждый хеш (волна), иначе single-flow сидит на 1 хеше до рампа.
-    : Math.min(Math.max(9, hashList.length * 9), workers)
+  const hasVkToken = Boolean(String(config.vk_access_token || config.vkAccessToken || '').trim())
+  const bootWorkers = accountBootWorkers({
+    isBootstrap: !!config.is_bootstrap,
+    vkAuthMode,
+    hasVkToken,
+    hashCount: hashList.length,
+    workers,
+  })
   if (legacyCaptcha && workers > WORKERS_PER_GROUP) {
     sendLog(`[VPN] legacy/captcha: boot ${WORKERS_PER_GROUP} → target ${workers} (рамп, без шторма)`)
   }
@@ -1686,6 +1769,9 @@ async function beginWdttSession(config, { switching = false } = {}) {
   const excludePromise = collectExcludeIPs(config)
   // Linux/mac: hosts + LAN iface для WDTT до spawn.
   const spawnEnv = { ...process.env }
+  const vkToken = String(config.vk_access_token || config.vkAccessToken || '').trim()
+  if (vkToken) spawnEnv.WDTT_VK_ACCESS_TOKEN = vkToken
+  sendLog(`[VPN] VK token=${vkToken ? 'yes' : 'no'} chars=${vkToken.length}`)
   if (process.platform === 'linux' || process.platform === 'darwin') {
     try {
       const mod = process.platform === 'darwin'
@@ -1709,13 +1795,15 @@ async function beginWdttSession(config, { switching = false } = {}) {
   })
   wdttProcess = proc
   wdttStartedAtMs = Date.now()
-  if (!switching) {
+  let reuseBootstrapTunnel = !!config.keep_wireguard && (wgApplied || wgInstallInFlight)
+  if (!switching && !reuseBootstrapTunnel) {
     wgApplied = false
     wgInstallInFlight = false
     tunnelReadySent = false
     activeWorkerCount = 0
   } else {
     activeWorkerCount = 0
+    if (reuseBootstrapTunnel) tunnelReadySent = false
   }
 
   let excludeIPs = collectTunnelBypassIps({ serverIp: config?.server_ip })
@@ -1899,16 +1987,21 @@ async function beginWdttSession(config, { switching = false } = {}) {
           return false
         }
       }
-      const browserPolicy = process.platform === 'win32' && !vpnBootstrapMode
-        ? await prepareBrowserRoutingPolicy() : undefined
+      const browserPolicy = process.platform !== 'win32'
+        ? undefined
+        : vpnBootstrapMode
+          ? { whitelist: false, targets: [], domains: [], excluded: [], dns: [], pendingDNS: false }
+          : await prepareBrowserRoutingPolicy()
       if (!vpnSessionActive || vpnConnectSeq !== wgConnectSeq) return false
       const wgPromise = applyWireGuardConfig(confPath, isDev, __dirname, sendLog, [...excludeIPs], {
         skipWdttWait: true,
-        subnetOnly: (vpnBootstrapMode && isHiveBootstrapIp(config.server_ip)) || wgCredPhase,
+        subnetOnly: vpnBootstrapMode || wgCredPhase,
         skipForceStop: alreadyUp,
         reuseRuntime: true,
         dnsOverride: sessionDnsOverride,
-        browserRouting: process.platform === 'win32' && !vpnBootstrapMode,
+        // Временный VPN на Windows тоже через адаптер. Служба WireGuard после выхода
+        // ставится заново и держит экран входа десятки секунд.
+        browserRouting: process.platform === 'win32',
         browserPolicy,
         isCancelled: () => !vpnSessionActive || vpnConnectSeq !== wgConnectSeq,
       })
@@ -1950,8 +2043,12 @@ async function beginWdttSession(config, { switching = false } = {}) {
         wgApplied = true
         wgAttempted = true
         clearWgRetries()
+        // Воркеры уже есть: не держать экран, пока ставятся обходные маршруты.
+        scheduleTunnelReadyPoll(sendLog)
+        ensureVpnReadyEvent(sendLog)
         // Handshake после смены сервера: ConfigSync не должен сразу уходить на public IP Улья.
         wgRouteSettleUntil = Date.now() + 15_000
+        if (vpnBootstrapMode) return true
         await addServerBypassRoutes([...excludeIPs], sendLog)
         if (!vpnSessionActive || vpnConnectSeq !== wgConnectSeq) return false
         await ensureNipIoBypassRoutes(sendLog)
@@ -1970,8 +2067,6 @@ async function beginWdttSession(config, { switching = false } = {}) {
           sendLog(`[Apps] bypass after tunnel: ${e?.message || e}`)
         }
         if (wgCredPhase) maybeScheduleFullTunnelUpgrade()
-        scheduleTunnelReadyPoll(sendLog)
-        ensureVpnReadyEvent(sendLog)
         return true
       }
       failWireGuard(
@@ -1989,7 +2084,11 @@ async function beginWdttSession(config, { switching = false } = {}) {
       failWireGuard(String(error?.message || error))
       return false
     } finally {
-      if (vpnConnectSeq === wgConnectSeq) wgInstallInFlight = false
+      const superseded = vpnConnectSeq !== wgConnectSeq
+      wgInstallInFlight = false
+      if (superseded && vpnSessionActive && !wgApplied && typeof requestApplyWgAfterCaptcha === 'function') {
+        requestApplyWgAfterCaptcha()
+      }
     }
   }
 
@@ -2022,6 +2121,7 @@ async function beginWdttSession(config, { switching = false } = {}) {
   }
   requestApplyWgAfterCaptcha = requestApplyFromFile
 
+  const { shouldRefreshRejectedVkToken } = require('./vk/policy')
   const handleLine = (line) => {
     if (isDebugBuild) workerProgress.observe(line)
     const lineTrim = String(line || '').trim()
@@ -2042,7 +2142,7 @@ async function beginWdttSession(config, { switching = false } = {}) {
       ) {
         void upgradeToFullTunnel(`workers>=${fullTunnelTargetWorkers()}`)
       }
-      if (wgApplied) ensureVpnReadyEvent(sendLog)
+      if (wgApplied && !reuseBootstrapTunnel) ensureVpnReadyEvent(sendLog)
       if (wgApplied && !telegramWarmupMinWorkersDone && activeWorkerCount >= WORKERS_PER_GROUP) {
         maybeWarmupTelegram(sendLog)
       }
@@ -2065,6 +2165,12 @@ async function beginWdttSession(config, { switching = false } = {}) {
     ) {
       onCredGroupResolved(Math.min(credGroupsResolved + 1, expectedCredGroups))
     }
+    if (shouldRefreshRejectedVkToken(lineTrim, vkUserTokenRefreshUsed, activeWorkerCount)) {
+      vkUserTokenRefreshUsed = true
+      void refreshRejectedVkToken(config).catch(() => {
+        sendLog('[VK] сохранённая сессия не обновила доступ, нужен вход')
+      })
+    }
     const credFailMatch = line.match(/\[ГРУППА #(\d+)\] Ошибка кредов/)
     if (credFailMatch) {
       onCredGroupResolved(parseInt(credFailMatch[1], 10))
@@ -2083,7 +2189,7 @@ async function beginWdttSession(config, { switching = false } = {}) {
       ) {
         void upgradeToFullTunnel(`workers>=${fullTunnelTargetWorkers()}`)
       }
-      if (wgApplied) ensureVpnReadyEvent(sendLog)
+      if (wgApplied && !reuseBootstrapTunnel) ensureVpnReadyEvent(sendLog)
       if (wgApplied && !telegramWarmupMinWorkersDone && activeWorkerCount >= WORKERS_PER_GROUP) {
         maybeWarmupTelegram(sendLog)
       }
@@ -2093,6 +2199,20 @@ async function beginWdttSession(config, { switching = false } = {}) {
     if (!switching && line.includes('[КОНФИГ]') && line.includes('Сохранён')) {
       if (wgFailed) {
         wgFailed = false
+        wgAttempted = false
+      }
+      if (reuseBootstrapTunnel && wgApplied) {
+        let sameKeys = false
+        try { sameKeys = tunnelKeysMatch(fs.readFileSync(confPath, 'utf8')) } catch { /* новый файл */ }
+        if (sameKeys) {
+          sendLog('[WG] Ключи те же, службу не переустанавливаем')
+          reuseBootstrapTunnel = false
+          ensureVpnReadyEvent(sendLog)
+          return
+        }
+        reuseBootstrapTunnel = false
+        sendLog('[WG] Новые ключи временного канала, одна переустановка')
+        wgApplied = false
         wgAttempted = false
       }
       requestApplyFromFile()
@@ -2261,20 +2381,40 @@ ipcMain.handle('vpn-connect', async (_, config) => {
 
   if (vpnSessionActive && isTransportHealthy() && wantBootstrap === vpnBootstrapMode && wantOlcrtc === vpnOlcrtcMode) {
     if (sameVpnPeer(lastVpnConnectConfig, config)) {
-      sendLog('[VPN] connect: туннель уже работает')
-      ensureVpnReadyEvent(sendLog)
-      return { success: true, alreadyActive: true }
+      const hashList = (value) => (value?.vk_hashes || []).filter(Boolean).join('|')
+      const sameHashes = hashList(lastVpnConnectConfig) === hashList(config) && hashList(config) !== ''
+      if (!wantBootstrap || sameHashes) {
+        sendLog('[VPN] connect: туннель уже работает')
+        ensureVpnReadyEvent(sendLog)
+        return { success: true, alreadyActive: true }
+      }
+      if (wgApplied) {
+        sendLog('[VPN] bootstrap: новые хеши, туннель оставляем')
+        config.keep_wireguard = true
+      } else {
+        sendLog('[VPN] connect: другой сервер/peer — полный перезапуск')
+        await cleanupVpnAsync()
+        if (seq !== vpnConnectSeq) return { cancelled: true }
+      }
+    } else {
+      sendLog('[VPN] connect: другой сервер/peer — полный перезапуск')
+      await cleanupVpnAsync()
+      if (seq !== vpnConnectSeq) return { cancelled: true }
     }
-    sendLog('[VPN] connect: другой сервер/peer — полный перезапуск')
-    await cleanupVpnAsync()
-    if (seq !== vpnConnectSeq) return { cancelled: true }
   }
 
   // Мёртвый olcrtc / зависшая сессия — иначе UI «включён», меню блокирует смену на VK.
+  // Смена хеша на той же соте не снимает службу: иначе вход ждёт вторую установку.
   if (vpnSessionActive && !isTransportHealthy()) {
-    sendLog('[VPN] connect: мёртвая сессия — полный сброс')
-    await cleanupVpnAsync()
-    if (seq !== vpnConnectSeq) return { cancelled: true }
+    const sameBootstrap = wantBootstrap && vpnBootstrapMode && sameVpnPeer(lastVpnConnectConfig, config)
+    if (sameBootstrap && (wgApplied || wgInstallInFlight)) {
+      sendLog('[VPN] bootstrap: обновление хеша без снятия туннеля')
+      config.keep_wireguard = true
+    } else {
+      sendLog('[VPN] connect: мёртвая сессия — полный сброс')
+      await cleanupVpnAsync()
+      if (seq !== vpnConnectSeq) return { cancelled: true }
+    }
   }
 
   vpnConnectInFlight = true
@@ -2335,7 +2475,7 @@ ipcMain.handle('vpn-connect', async (_, config) => {
     beginWgApply()
     await waitWgStopIdle()
     if (seq !== vpnConnectSeq) return { cancelled: true }
-    if (wdttProcess && !transportSwitching && !isTransportHealthy()) {
+    if (wdttProcess && !transportSwitching && !isTransportHealthy() && !config.keep_wireguard) {
       sendLog('[VPN] Переподключение: остановка предыдущей сессии...')
       await cleanupVpnAsync()
       if (seq !== vpnConnectSeq) return { cancelled: true }
@@ -2356,8 +2496,9 @@ ipcMain.handle('vpn-connect', async (_, config) => {
 
     const result = await beginWdttSession(config, { switching: false })
     if (seq !== vpnConnectSeq) {
-      sendLog('[VPN] connect: сессия отменена после старта — гасим')
-      await fastDisconnectVpn()
+      // Новый connect уже владеет туннелем. Глушить здесь нельзя: иначе вход
+      // снимает wg-turn и 25 обходных маршрутов у только что запущенной сессии.
+      sendLog('[VPN] connect: сессия отменена после старта — туннель оставляем новому connect')
       return { cancelled: true }
     }
     if (!result.error) {
@@ -2533,6 +2674,10 @@ function publicDirectRequest({ method = 'GET', path: reqPath, headers = {}, body
   if (skipHive || Date.now() < hivePublicSlowUntil) bases = publicBasesSkippingHive(bases, hive)
   if (bases.includes(publicApiPreferredBase)) {
     bases = [publicApiPreferredBase, ...bases.filter(base => base !== publicApiPreferredBase)]
+  }
+  // Короткий запрос конфига спрашивает только Улей. Соты — путь временного VPN, не ещё одна пауза.
+  if ((Number(timeout) || 20000) <= 1500 && bases.length > 1) {
+    bases = bases.slice(0, 1)
   }
 
   const runChain = (list, { quietHive = false } = {}) => {
@@ -2782,7 +2927,7 @@ ipcMain.handle('tunnel-api-request', async (_, payload) => {
       // public server might have processed a POST before its response was lost.
       if (!readOnly || !wgApplied || olcrtc2) throw publicError
       try {
-        const res = await tunnelHttpRequest({ ...opts, timeout: tunnelTimeout })
+        const res = await tunnelHttpRequest({ ...opts, timeout: Math.max(tunnelTimeout, 12000) })
         if (res.status >= 200 && res.status < 500) {
           tunnelApiDown = false
           tunnelApiRetryAfter = 0
@@ -2792,6 +2937,16 @@ ipcMain.handle('tunnel-api-request', async (_, payload) => {
       throw publicError
     }
 
+    // Временный канал ещё поднимается. Публичные адреса с этой сети молчат минутами,
+    // поэтому вход не уходит туда, а коротко ждёт адаптер.
+    if (!wgApplied && (vpnBootstrapMode || vpnConnectInFlight)) {
+      for (let i = 0; i < 40 && !wgApplied; i++) await sleep(250)
+      if (!wgApplied) {
+        const err = new Error('временный канал ещё не готов')
+        err.code = 'TUNNEL_DOWN'
+        throw err
+      }
+    }
     // Во время капчи WG часто снят → public HTTPS ловит ECONNABORTED; ConfigSync/Update не долбим.
     if (captchaInProgress && !wgApplied) {
       const err = new Error('API paused during captcha')
@@ -2801,20 +2956,45 @@ ipcMain.handle('tunnel-api-request', async (_, payload) => {
     // A connected socket may have delivered a mutation even if its response was
     // lost. Do not let the read retry/settle loop dispatch that mutation again.
     if (!readOnly) {
-      if (!wgApplied) return await publicDirectRequest(opts)
-      try {
-        const res = await tunnelHttpRequest({ ...opts, timeout: tunnelTimeout })
-        if (olcrtc2 && res.status >= 500) {
-          const err = new Error(`Tunnel API HTTP ${res.status}`)
-          err.code = 'OLCRTC_TUNNEL_ONLY'
+      if (!wgApplied) {
+        const bare = String(path).split('?')[0]
+        if (bare === '/api/vpn/disconnect' || bare === '/api/users/logout') {
+          const err = new Error('tunnel down')
+          err.code = 'TUNNEL_DOWN'
           throw err
         }
-        return res
-      } catch (error) {
-        if (olcrtc2 || error?.requestDispatched !== false) throw error
-        await ensurePublicApiBypass(sendLog)
-        return await publicDirectRequest({ ...opts, skipHive: true })
+        return await publicDirectRequest(opts)
       }
+      // Маршрут 10.66.66.1 появляется чуть позже «tunnel ready» (браузерный туннель
+      // возвращает управление до DNS). EHOSTUNREACH в этом окне — не отказ API.
+      const routeSettling = Date.now() < wgRouteSettleUntil
+      const maxPostAttempts = routeSettling ? 6 : 3
+      let lastErr = null
+      for (let attempt = 1; attempt <= maxPostAttempts; attempt++) {
+        try {
+          const res = await tunnelHttpRequest({ ...opts, timeout: tunnelTimeout })
+          if (olcrtc2 && res.status >= 500) {
+            const err = new Error(`Tunnel API HTTP ${res.status}`)
+            err.code = 'OLCRTC_TUNNEL_ONLY'
+            throw err
+          }
+          if (res.status >= 200 && res.status < 500) return res
+          lastErr = new Error(`Tunnel API HTTP ${res.status}`)
+        } catch (error) {
+          const bare = String(path).split('?')[0]
+          const closing = (bare === '/api/vpn/disconnect' || bare === '/api/users/logout')
+            && /ECONNRESET|ECONNABORTED|EPIPE|socket hang up/i.test(String(error?.message || error))
+          if (closing) {
+            const err = new Error('tunnel down')
+            err.code = 'TUNNEL_DOWN'
+            throw err
+          }
+          if (olcrtc2 || error?.requestDispatched === true) throw error
+          lastErr = error
+        }
+        if (attempt < maxPostAttempts) await sleep(routeSettling ? 500 * attempt : 400 * attempt)
+      }
+      throw lastErr || new Error('Tunnel API fail')
     }
     // Сразу после капчи / WG settle — только tunnel, без шума public fallback.
     if (Date.now() < apiQuietUntil && wgApplied && !tunnelApiDown) {
@@ -2828,9 +3008,27 @@ ipcMain.handle('tunnel-api-request', async (_, payload) => {
     }
 
     const viaPublic = async () => {
-      // Улей :443 в bypass ради WG. С РФ этот обход висит до API timeout.
-      // Пока туннель поднят — только соты, шлюз 10.66.66.1 остаётся основным.
-      await ensurePublicApiBypass(sendLog)
+      // Пока WireGuard поднят, бэкенд доступен только через 10.66.66.1.
+      // Прямой обход с этой сети не отвечает.
+      if (wgApplied) {
+        let lastErr = null
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            const res = await tunnelHttpRequest({ ...opts, timeout: Math.max(tunnelTimeout, 12000) })
+            if (res.status >= 200 && res.status < 500) {
+              tunnelApiDown = false
+              tunnelApiRetryAfter = 0
+              return res
+            }
+            lastErr = new Error(`Tunnel API HTTP ${res.status}`)
+          } catch (error) {
+            lastErr = error
+          }
+          if (attempt < 3) await sleep(400 * attempt)
+        }
+        throw lastErr || new Error('Tunnel API fail')
+      }
+      await ensurePublicApiBypass(sendLog, { force: true })
       return await publicDirectRequest({ ...opts, skipHive: true }).catch(recoverPublicRead)
     }
 
@@ -2885,7 +3083,7 @@ ipcMain.handle('tunnel-api-request', async (_, payload) => {
             return await viaPublic()
           }
           // EACCES/ECONNABORTED — типично при WG reinstall (маршруты/адаптер мигают)
-          const transient = /ECONNREFUSED|ECONNRESET|ECONNABORTED|EACCES|ETIMEDOUT|timeout|Tunnel API/i.test(msg)
+          const transient = /EHOSTUNREACH|ENETUNREACH|ECONNREFUSED|ECONNRESET|ECONNABORTED|EACCES|ETIMEDOUT|timeout|Tunnel API/i.test(msg)
           if (transient && attempt < maxAttempts) {
             if (!olcrtc2 && !fragile) await ensurePublicApiBypass(sendLog)
             await sleep(500 * attempt)
@@ -2938,7 +3136,7 @@ ipcMain.handle('tunnel-api-request', async (_, payload) => {
     }
     return await publicDirectRequest({ ...opts, shouldSwitchToTunnel: () => readOnly && !olcrtc2 && wgApplied }).catch(recoverPublicRead)
   } catch (error) {
-    if (error?.code !== 'CAPTCHA_BUSY') {
+    if (error?.code !== 'CAPTCHA_BUSY' && error?.code !== 'TUNNEL_DOWN') {
       const method = String(opts.method || 'GET').toUpperCase()
       const safePath = String(path).split('?')[0]
       sendLog(`[API] ${method} ${safePath} не выполнен: ${error?.message || error}`)
@@ -3355,6 +3553,7 @@ app.whenReady().then(async () => {
 let vpnQuitFlushDone = false
 app.on('before-quit', (e) => {
   isQuitting = true
+  try { app.releaseSingleInstanceLock() } catch { /* ignore */ }
   if (!vpnQuitFlushDone) {
     e.preventDefault()
     vpnConnectSeq += 1

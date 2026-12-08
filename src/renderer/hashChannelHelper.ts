@@ -3,9 +3,9 @@ import { getEffectiveVkCredStrategy, isLegacyCaptchaStrategy as isLegacyFromStor
 
 export const WORKERS_PER_GROUP = 9
 export const MAX_WORKERS_PER_HASH = 27
-export const MAX_HASHES = 4
+export const MAX_HASHES = 6
 export const LIBCLIENT_MAX_WORKERS = 108
-/** Дефолт как Android: 7×9. Max по-прежнему 108. */
+/** Дефолт как Android и iOS: семь групп по девять. */
 export const DEFAULT_TOTAL_WORKERS = 63
 /**
  * Авто/ручная капча (legacy) — boot 9, цель после рампа 27 (YouTube-полоса).
@@ -13,8 +13,8 @@ export const DEFAULT_TOTAL_WORKERS = 63
  */
 export const LEGACY_CAPTCHA_WORKERS = WORKERS_PER_GROUP
 export const LEGACY_CAPTCHA_TARGET_WORKERS = 27
-/** Bootstrap: только API в WG, 3 воркера (1 группа) — как Android, без нагрузки на login. */
-export const BOOTSTRAP_STREAM_COUNT = 3
+/** Временный VPN: один слот и девять воркеров, и для Teams, и для CALL IN. */
+export const BOOTSTRAP_STREAM_COUNT = 9
 /** PC connect: 2 группы — хватает для 0.0.0.0/0 на десктопе, без 6× VK Auth. */
 export const PC_CONNECT_WORKERS = 18
 /** Верхняя граница n при connect на PC. */
@@ -24,9 +24,9 @@ export const PC_CONNECT_MAX_WORKERS = 27
 export const CHANNELS_KEY = 'silent_hash_channels_per_hash'
 export const TOTAL_WORKERS_KEY = 'silent_hash_total_workers'
 export const LEGACY_MIGRATED_KEY = 'silent_hash_total_workers_legacy_migrated'
-/** One-shot: сброс старого debug-force 108 → дефолт 63. */
+/** One-shot: пустой список серверных хешей зажимал 63 до 27 и записывал это. */
 const WORKERS_DEFAULT_REV_KEY = 'silent_hash_workers_default_rev'
-const WORKERS_DEFAULT_REV = '2'
+const WORKERS_DEFAULT_REV = '5'
 
 export function maxTotalWorkers(activeHashCount: number): number {
   return Math.min(Math.max(activeHashCount, 1), MAX_HASHES) * MAX_WORKERS_PER_HASH
@@ -105,9 +105,9 @@ export function getTotalWorkers(activeHashCount = activeServerHashCount(getSaved
   if (stored != null && stored !== '') {
     const raw = Number(stored) || WORKERS_PER_GROUP
     if (raw > max) {
-      const cappedVal = normalizeTotalWorkers(max, capped)
-      saveTotalWorkers(cappedVal, capped)
-      return cappedVal
+      // Не записывать урезание: экран «Хеши» без серверных слотов звал это с 1 хешем
+      // и навсегда заменял 63 на 27. Подключение Teams считает слоты само.
+      return normalizeTotalWorkers(max, capped)
     }
     return normalizeTotalWorkers(raw, capped)
   }
@@ -167,7 +167,7 @@ function capHashes(hashes: string[] | undefined): string[] {
     .slice(0, MAX_HASHES)
 }
 
-/** Авто/ручная капча → target 27 (boot 9 в main); VKCalls → ползунок / дефолт 63. */
+/** Авто/ручная капча → target 27 (boot 9 в main); Teams и CALL IN → ползунок / дефолт 63. */
 export function isLegacyCaptchaStrategy(strategy = getEffectiveVkCredStrategy()): boolean {
   return isLegacyFromStore(strategy)
 }

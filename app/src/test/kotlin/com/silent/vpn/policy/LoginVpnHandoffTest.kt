@@ -11,96 +11,90 @@ class LoginVpnHandoffTest {
     /** Сервис временного VPN уходит не сразу — как на телефоне, где флаг снимается в onDestroy. */
     private class Service(private val stopsAfterPolls: Int) {
         var polls = 0
-        val running = true
         val stopped get() = polls >= stopsAfterPolls
         fun isDown(): Boolean {
-            if (!running) return true
             polls++
             return stopped
         }
     }
 
+    /**
+     * Обратные вызовы помечены отдельно от внутренних шагов [LoginVpnHandoff]:
+     * порядок внутренних шагов читается из `handoff.performed`, порядок вызовов — из `events`.
+     */
     private class Script(val service: Service, private val offerPassword: Boolean = true) {
         val events = mutableListOf<String>()
         val handoff = LoginVpnHandoff(
-            stopMainWaiter = { events += "stop-main-waiter" },
-            stopTemporary = { events += "stop-temporary" },
-            isServiceDown = { service.isDown().also { if (it) events += "service-down" } },
-            resetState = { events += "reset-state" },
-            openMain = { events += "open-main" },
-            startMain = { events += "start-main" },
-            offerSavedPassword = { if (offerPassword) events += "offer-password" },
+            stopMainWaiter = { events += "cb-stop-waiter" },
+            stopTemporary = { events += "cb-stop-temporary" },
+            isServiceDown = service::isDown,
+            resetState = { events += "cb-reset" },
+            openMain = { events += "cb-open-main" },
+            offerSavedPassword = { if (offerPassword) events += "cb-offer-password" },
+            log = { events += "cb-log:$it" },
         )
+
+        suspend fun run() = handoff.run(cancelPendingConnect = { events += "cb-cancel-connect" })
     }
 
     @Test
-    fun `the main VPN starts only after the temporary service is really gone`() = runTest {
-        // The service reports "running" for two polls, like a service whose flag is cleared in onDestroy.
-        val script = Script(Service(stopsAfterPolls = 2))
-        script.handoff.run(cancelPendingConnect = { script.events += "cancel-connect" })
+    fun `the temporary service is awaited before the main screen opens`() = runTest {
+        val script = Script(Service(stopsAfterPolls = 3))
+        script.run()
         assertEquals(
             listOf(
-                "cancel-connect",
                 "stop-main-waiter",
                 "stop-temporary",
                 "service-down",
                 "reset-state",
                 "open-main",
-                "start-main",
                 "offer-password",
+            ),
+            script.handoff.performed,
+        )
+        assertEquals(
+            listOf(
+                "cb-cancel-connect",
+                "cb-stop-waiter",
+                "cb-stop-temporary",
+                "cb-reset",
+                "cb-open-main",
+                "cb-offer-password",
             ),
             script.events,
         )
-        // The service was still "running" when the temporary VPN was stopped, and the
-        // handoff kept polling instead of starting the main VPN right away.
+        // Сервис ещё «работал», когда временный VPN остановили: переход доспрашивал его, а не шёл дальше.
         assertTrue(script.service.polls >= 2)
     }
 
     @Test
-    fun `a connect that was still waiting for its config is cancelled first`() = runTest {
-        val script = Script(Service(stopsAfterPolls = 0))
-        script.handoff.run(cancelPendingConnect = { script.events += "cancel-connect" })
-        assertEquals("cancel-connect", script.events.first())
-        // The waiter is gone before anything is stopped, so it cannot start the main VPN early.
-        assertTrue(script.events.indexOf("cancel-connect") < script.events.indexOf("stop-temporary"))
+    fun `the handoff never starts the main vpn by itself`() = runTest {
+        // Владелец: после входа (и с CALL IN, и на Teams) тумблер основного VPN остаётся выключенным.
+        val script = Script(Service(stopsAfterPolls = 1))
+        script.run()
+        assertFalse(script.handoff.performed.contains("start-main"))
+        assertFalse(script.events.any { it.contains("connect") && it != "cb-cancel-connect" })
+        assertEquals("open-main", script.handoff.performed[script.handoff.performed.size - 2])
     }
 
     @Test
-    fun `the main VPN is not left waiting forever when the service will not stop`() = runTest {
+    fun `the main vpn is not left waiting forever when the service will not stop`() = runTest {
         val script = Script(Service(stopsAfterPolls = Int.MAX_VALUE))
-        val logs = mutableListOf<String>()
-        val handoff = LoginVpnHandoff(
-            stopMainWaiter = { },
-            stopTemporary = { },
-            isServiceDown = { script.service.isDown() },
-            resetState = { script.events += "reset-state" },
-            openMain = { script.events += "open-main" },
-            startMain = { script.events += "start-main" },
-            offerSavedPassword = { },
-            log = { logs += it },
-        )
-        handoff.run(cancelPendingConnect = { }, serviceStopsWithinMs = 300)
-        // Past the limit the handoff goes on: the main VPN must not stay down because of a stuck flag.
-        assertEquals(listOf("reset-state", "open-main", "start-main"), script.events)
-        assertTrue(logs.single().contains("did not stop"))
-        assertFalse(handoff.performed.contains("service-down"))
+        script.run()
+        val performed = script.handoff.performed
+        assertTrue(performed.contains("service-down-timeout"))
+        assertTrue(performed.indexOf("service-down-timeout") < performed.indexOf("reset-state"))
+        assertTrue(performed.contains("open-main"))
+        assertTrue(script.events.any { it.startsWith("cb-log:") })
     }
 
     @Test
-    fun `the password prompt comes last even when there is no temporary VPN`() = runTest {
-        val script = Script(Service(stopsAfterPolls = 0))
-        script.handoff.run(cancelPendingConnect = { })
-        assertEquals("offer-password", script.events.last())
-        assertEquals("start-main", script.events[script.events.size - 2])
-    }
-
-    @Test
-    fun `the main screen opens before the main VPN starts`() = runTest {
+    fun `the password window is offered last and only when asked`() = runTest {
         val script = Script(Service(stopsAfterPolls = 1), offerPassword = false)
-        script.handoff.run(cancelPendingConnect = { })
-        val events = script.events
-        assertTrue(events.indexOf("reset-state") < events.indexOf("open-main"))
-        assertTrue(events.indexOf("open-main") < events.indexOf("start-main"))
-        assertFalse(events.contains("offer-password"))
+        script.run()
+        val performed = script.handoff.performed
+        assertTrue(performed.indexOf("reset-state") < performed.indexOf("open-main"))
+        assertTrue(performed.indexOf("open-main") < performed.indexOf("offer-password"))
+        assertFalse(script.events.contains("cb-offer-password"))
     }
 }

@@ -1,22 +1,23 @@
 package com.silent.vpn.policy
 
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
-import kotlinx.coroutines.NonCancellable
 
 /**
- * Переход от экрана входа к основному VPN после успешного входа.
+ * Переход от экрана входа к главному экрану после успешного входа.
  *
  * Пока пользователь вводил пароль, работал временный VPN экрана входа, а тумблер
- * на главном экране мог уже ждать конфиг. Если основной VPN запустить, пока
- * временный ещё жив, сервис отклоняет запуск («already connected»), и приложение
- * остаётся на временном: 9 воркеров и один хеш вместо основного набора.
+ * на главном экране мог уже ждать конфиг. Если временный не остановить до любого
+ * нового старта, сервис отклоняет его («already connected»), и приложение
+ * остаётся на временном: 9 воркеров и один хеш.
  *
  * Поэтому порядок строгий: погасить всё, что ждало конфиг; остановить временный
  * VPN и дождаться, пока сервис реально уйдёт; сбросить состояние; открыть главный
- * экран; запустить основной VPN. Окно сохранения пароля показывается последним:
- * на некоторых прошивках оно перезапускает приложение, и к этому моменту
- * основной VPN уже должен быть запущен.
+ * экран. Основной VPN при этом НЕ запускается: его пользователь включает тумблером
+ * сам, а конфиг к этому моменту уже лежит в кэше (получен через временный туннель).
+ * Окно сохранения пароля показывается последним: на некоторых прошивках оно
+ * перезапускает приложение.
  */
 internal class LoginVpnHandoff(
     private val stopMainWaiter: () -> Unit,
@@ -24,7 +25,6 @@ internal class LoginVpnHandoff(
     private val isServiceDown: () -> Boolean,
     private val resetState: () -> Unit,
     private val openMain: () -> Unit,
-    private val startMain: suspend () -> Unit,
     private val offerSavedPassword: suspend () -> Unit,
     private val log: (String) -> Unit = {},
     private val settleDelayMs: Long = 0,
@@ -47,8 +47,6 @@ internal class LoginVpnHandoff(
         performed += "reset-state"
         openMain()
         performed += "open-main"
-        startMain()
-        performed += "start-main"
         offerSavedPassword()
         performed += "offer-password"
     }

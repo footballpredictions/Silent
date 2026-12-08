@@ -3349,9 +3349,10 @@ class MainViewModel @Inject constructor(
                 if (loginSucceeded) {
                     // Временный VPN экрана входа ещё работает, а тумблер на главном
                     // экране мог уже ждать конфиг. Переход делает LoginVpnHandoff:
-                    // сначала всё останавливается и сервис реально уходит, только
-                    // затем запускается основной VPN — иначе сервис отклоняет его
-                    // запуск («already connected») и остаются 9 воркеров временного.
+                    // сначала всё останавливается и сервис реально уходит, затем
+                    // открывается главный экран. Основной VPN автоматически НЕ
+                    // включается (ни с CALL IN, ни на Teams) — только тумблером;
+                    // конфиг к этому моменту уже лежит в кэше.
                     loginVpnHandoff(activity, offerSavePassword, email, password).run(
                         cancelPendingConnect = {
                             connectJob?.cancel()
@@ -3903,8 +3904,9 @@ class MainViewModel @Inject constructor(
     }
 
     /**
-     * Переход от экрана входа к основному VPN: остановить временный, дождаться,
-     * пока сервис реально уйдёт, открыть главный экран и запустить основной VPN.
+     * Переход от экрана входа к главному: остановить временный VPN, дождаться,
+     * пока сервис реально уйдёт, и открыть главный экран. Основной VPN не
+     * запускается: его включает сам пользователь тумблером (конфиг уже в кэше).
      */
     private fun loginVpnHandoff(
         activity: ComponentActivity?,
@@ -3940,16 +3942,9 @@ class MainViewModel @Inject constructor(
             openMain = {
                 goToMain(skipProfileFetch = true)
             },
-            startMain = {
-                // Конфиг только что получен через временный туннель и лежит в кэше:
-                // основной VPN поднимается сразу, без повторного запроса.
-                if (!SilentVpnService.isRunning && !WdttTunnelManager.running.value) {
-                    connect(ctx)
-                }
-            },
             offerSavedPassword = {
                 // Окно сохранения пароля — последним: на некоторых прошивках оно
-                // перезапускает приложение, и основной VPN к этому моменту уже запущен.
+                // перезапускает приложение, а переход к этому моменту уже завершён.
                 if (offerSavePassword) {
                     activity?.let { CredentialHelper.offerSavePassword(it, email, password) }
                 }

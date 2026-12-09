@@ -3,6 +3,8 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const http = require('node:http')
 const { probeTunnelHttp } = require('../src/main/vpn/wireguard')
+const linux = require('../src/main/vpn/wireguardLinux')
+const darwin = require('../src/main/vpn/wireguardDarwin')
 
 function listen(handler) {
   const server = http.createServer(handler)
@@ -38,6 +40,13 @@ test('a silent API is not a ready temporary tunnel', async () => {
 
 test('a closed API port is not a ready temporary tunnel', async () => {
   assert.equal(await probeTunnelHttp(300, { host: '127.0.0.1', port: 1 }), false)
+})
+
+test('linux and mac ask the same health check before login', async () => {
+  assert.equal(linux.probeTunnelHttp, probeTunnelHttp)
+  assert.equal(darwin.probeTunnelHttp, probeTunnelHttp)
+  assert.equal(await linux.probeTunnelHttp(300, { host: '127.0.0.1', port: 1 }), false)
+  assert.equal(await darwin.probeTunnelHttp(300, { host: '127.0.0.1', port: 1 }), false)
 })
 
 test('bootstrap login keeps the 25s the screen asked for', () => {

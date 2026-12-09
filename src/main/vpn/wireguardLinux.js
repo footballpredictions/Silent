@@ -13,6 +13,7 @@ const { exec, execFile, execFileSync, spawn } = require('child_process')
 const { promisify } = require('util')
 const execAsync = promisify(exec)
 const execFileAsync = promisify(execFile)
+const { probeTunnelHttp } = require('./tunnelHttpProbe')
 
 const TUNNEL_NAME = 'wg-turn'
 const TUNNEL_CONF_NAME = 'wg-turn.conf'
@@ -954,6 +955,7 @@ module.exports = {
   WG_MTU_GAME,
   applyWireGuardConfig,
   probeTunnelGateway: () => Promise.resolve(false),
+  probeTunnelHttp,
   addServerBypassRoutes,
   removeHostBypassRoutes,
   capturePhysicalGateway,

@@ -40,6 +40,9 @@ function panel({local = storage(), tab = storage(new Map([['sv-panel-session','1
     api:{status:async()=>({session:true,connected:true}), theme:async()=>({}),
       servers:async()=>({}), dns:async()=>({}), exclusions:async()=>({}),
       profile:async()=>profile, login:async()=>({profile,connected:true}),
+      prepareStart:async()=>({phase:'done',configs:true,line:'конфиги получены'}),
+      prepareStatus:async()=>({phase:'done',configs:true,line:'конфиги получены'}),
+      prepareCancel:async()=>({phase:'done',configs:false,line:'конфиги не получены'}),
       logout:async()=>({ok:true}), renameDevice:async()=>({}), deleteDevice:async()=>({}),
       ...api},
   });

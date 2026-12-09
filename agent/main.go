@@ -33,6 +33,8 @@ type Agent struct {
 	client            *http.Client
 	bases             []string
 	connected         bool
+	connecting        bool
+	connectErr        string
 	cancel            context.CancelFunc
 	stopTunnel        func()
 	domains           []string
@@ -51,6 +53,14 @@ type Agent struct {
 	run               func(context.Context, string, ...string) error
 	restoreSets       func(context.Context, string) error
 	ndmCommand        func(context.Context, string) ([]byte, error)
+	prepareMu         sync.Mutex
+	prepareRunning    bool
+	prepareView       map[string]any
+	prepareStop       context.CancelFunc
+	bootstrapHeld     bool
+	vk                *vkSession
+	logMu             sync.Mutex
+	logLines          []string
 }
 
 func (a *Agent) persist() error {
@@ -62,6 +72,36 @@ func (a *Agent) persist() error {
 	return saveConfig(a.path, c)
 }
 func (a *Agent) isConnected() bool { a.mu.RLock(); defer a.mu.RUnlock(); return a.connected }
+
+// startConnect returns before the tunnel moves the routes. The browser request
+// that waited for connect() was reset and shown as "Failed to fetch".
+func (a *Agent) startConnect() map[string]any {
+	a.mu.Lock()
+	if a.connected {
+		a.connectErr = ""
+		a.mu.Unlock()
+		return map[string]any{"ok": true, "connected": true}
+	}
+	if a.connecting {
+		a.mu.Unlock()
+		return map[string]any{"ok": true, "started": true, "connected": false}
+	}
+	a.connecting = true
+	a.connectErr = ""
+	a.mu.Unlock()
+	go func() {
+		err := a.connect(context.Background())
+		a.mu.Lock()
+		a.connecting = false
+		if err != nil {
+			a.connectErr = err.Error()
+		} else {
+			a.connectErr = ""
+		}
+		a.mu.Unlock()
+	}()
+	return map[string]any{"ok": true, "started": true, "connected": false}
+}
 func (a *Agent) lanURL() string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -70,7 +110,7 @@ func (a *Agent) lanURL() string {
 func (a *Agent) status() any {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return map[string]any{"version": version, "platform": "keenetic", "arch": packageArch, "build_id": packageBuildID, "device_id": a.cfg.DeviceID, "lan_ip": a.cfg.LANIP, "lan_url": panelURL(a.cfg), "router_name": "Keenetic " + a.model, "connected": a.connected, "session": a.cfg.Token != "", "cloak": true, "ru_direct": a.cfg.Direct, "dns_preset": a.cfg.DNSPreset, "dns_custom": a.cfg.DNSCustom, "email": a.cfg.Email}
+	return map[string]any{"version": version, "platform": "keenetic", "arch": packageArch, "build_id": packageBuildID, "device_id": a.cfg.DeviceID, "lan_ip": a.cfg.LANIP, "lan_url": panelURL(a.cfg), "router_name": "Keenetic " + a.model, "connected": a.connected, "connecting": a.connecting, "channel": a.connected || a.bootstrapHeld, "connect_error": a.connectErr, "session": a.cfg.Token != "", "cloak": true, "ru_direct": a.cfg.Direct, "dns_preset": a.cfg.DNSPreset, "dns_custom": a.cfg.DNSCustom, "email": a.cfg.Email}
 }
 func reply(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -110,7 +150,7 @@ func (a *Agent) handler() http.Handler {
 				http.Error(w, "Invalid origin", 403)
 				return
 			}
-			if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			if r.URL.Path != "/cgi-bin/silent-api/vk" && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 				http.Error(w, "JSON required", 415)
 				return
 			}
@@ -132,12 +172,16 @@ func (a *Agent) handler() http.Handler {
 
 func (a *Agent) serveAPI(w http.ResponseWriter, r *http.Request) {
 	op := strings.TrimPrefix(r.URL.Path, "/cgi-bin/silent-api/")
-	methods := map[string]string{"status": "GET", "theme": "GET", "login": "POST", "register": "POST", "forgot": "POST", "profile": "GET", "referral": "GET", "servers": "GET", "server": "POST", "pay": "POST", "pay-preview": "POST", "pay-status": "POST", "promo": "POST", "connect": "POST", "disconnect": "POST", "logout": "POST", "log": "GET", "update-check": "GET", "update-status": "GET", "update-start": "POST"}
+	if op == "vk" {
+		a.serveVK(w, r)
+		return
+	}
+	methods := map[string]string{"status": "GET", "theme": "GET", "login": "POST", "register": "POST", "forgot": "POST", "profile": "GET", "referral": "GET", "servers": "GET", "server": "POST", "pay": "POST", "pay-preview": "POST", "pay-status": "POST", "promo": "POST", "connect": "POST", "disconnect": "POST", "logout": "POST", "log": "GET", "update-check": "GET", "update-status": "GET", "update-start": "POST", "prepare": "POST", "prepare-status": "GET", "prepare-cancel": "POST", "gate": "POST", "vk-wait": "GET"}
 	method, exists := methods[op]
 	if op == "device-rename" || op == "device-delete" {
 		method, exists = "POST", true
 	}
-	if op == "dns" || op == "exclusions" {
+	if op == "dns" || op == "exclusions" || op == "call-in" {
 		exists = true
 		method = r.Method
 		if method != "GET" && method != "POST" {
@@ -169,7 +213,7 @@ func (a *Agent) serveAPI(w http.ResponseWriter, r *http.Request) {
 			defer a.updateMu.RUnlock()
 		}
 	}
-	if updateBusy(a.path) && (op == "login" || op == "connect" || op == "disconnect" || op == "logout" || op == "server" || op == "device-rename" || op == "device-delete" || ((op == "dns" || op == "exclusions") && r.Method == "POST")) {
+	if updateBusy(a.path) && (op == "login" || op == "connect" || op == "disconnect" || op == "logout" || op == "prepare" || op == "prepare-cancel" || op == "server" || op == "device-rename" || op == "device-delete" || ((op == "dns" || op == "exclusions") && r.Method == "POST")) {
 		reply(w, http.StatusConflict, map[string]string{"detail": "Дождитесь завершения обновления"})
 		return
 	}
@@ -210,13 +254,39 @@ func (a *Agent) serveAPI(w http.ResponseWriter, r *http.Request) {
 		v = a.status()
 	case "log":
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte("Лог отключён"))
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(a.panelLogText()))
 		return
 	case "login":
 		v, err = a.login(ctx, body)
+	case "prepare":
+		v = a.prepareStart()
+	case "gate":
+		v = a.startGate()
+	case "vk-wait":
+		v = a.vkWait()
+	case "call-in":
+		if r.Method == "POST" {
+			if on, ok := body["on"].(bool); ok && !on {
+				a.callInOff()
+			} else if token, _ := body["token"].(string); token != "" {
+				if beginErr := a.beginCallIn(token); beginErr != nil {
+					v = map[string]any{"ok": false, "detail": "Адрес страницы VK без постоянного входа"}
+					break
+				}
+			} else {
+				v = map[string]any{"ok": false, "detail": "Нет входа VK"}
+				break
+			}
+		}
+		v = a.callInStatus()
+	case "prepare-status":
+		v = a.prepareStatus()
+	case "prepare-cancel":
+		v = a.prepareCancel()
 	case "connect":
-		err = a.connect(ctx)
-		v = map[string]bool{"ok": true, "connected": a.isConnected()}
+		// The tunnel restart drops the browser socket. Answer first, then connect.
+		v = a.startConnect()
 	case "disconnect":
 		a.interrupt()
 		a.op.Lock()
@@ -224,14 +294,14 @@ func (a *Agent) serveAPI(w http.ResponseWriter, r *http.Request) {
 		a.op.Unlock()
 		v = map[string]bool{"ok": true, "connected": false}
 	case "logout":
-		// Panel sign-out must not tear down a VPN used by the rest of the LAN.
-		a.op.Lock()
+		// The login screen returns immediately. The tunnel and the temporary
+		// channel finish after the response.
 		a.mu.Lock()
 		a.cfg.Token, a.cfg.RefreshToken, a.cfg.Email = "", "", ""
 		a.mu.Unlock()
 		err = a.persist()
-		a.op.Unlock()
-		v = map[string]bool{"ok": true, "connected": a.isConnected()}
+		go a.finishLogout()
+		v = map[string]bool{"ok": true, "connected": false}
 	case "dns", "exclusions":
 		a.op.Lock()
 		if r.Method == "POST" {
@@ -265,19 +335,27 @@ func (a *Agent) serveAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a.mu.RLock()
-		if op == "dns" {
-			v = map[string]any{"preset": a.cfg.DNSPreset, "custom": a.cfg.DNSCustom}
-		} else {
-			v = map[string]bool{"ru_direct": a.cfg.Direct}
-		}
+		preset, custom := a.cfg.DNSPreset, a.cfg.DNSCustom
+		direct := a.cfg.Direct
+		tunnelUp := a.connected || a.connecting || a.bootstrapHeld
 		a.mu.RUnlock()
 		a.op.Unlock()
+		if op == "dns" {
+			v = map[string]any{"preset": preset, "custom": custom}
+		} else {
+			v = exclusionDelivery(direct, tunnelUp, a.policyReady())
+		}
 	default:
 		paths := map[string]string{"theme": "/api/vpn/theme", "register": "/api/auth/register", "forgot": "/api/auth/forgot-password", "profile": "/api/users/me", "referral": "/api/users/me/referral", "promo": "/api/payments/promo/check", "servers": "/api/vpn/servers?fingerprint=" + a.fpQuery() + "&app_version=" + version, "pay": "/api/payments/init", "pay-preview": "/api/payments/preview", "server": "/api/vpn/servers/select"}
 		path := paths[op]
 		var payload any
 		if r.Method == "POST" {
 			payload = body
+		}
+		if op == "promo" {
+			if _, ok := body["plan_type"]; !ok {
+				body["plan_type"] = "monthly"
+			}
 		}
 		if op == "server" {
 			if a.isConnected() {
@@ -323,6 +401,16 @@ func (a *Agent) serveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, 200, v)
+}
+
+func (a *Agent) finishLogout() {
+	a.panelLog("Выход из аккаунта")
+	a.op.Lock()
+	if a.isConnected() {
+		_ = a.disconnect()
+	}
+	a.raiseBootstrap()
+	a.op.Unlock()
 }
 
 func validLabel(s string) bool {

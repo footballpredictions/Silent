@@ -15,7 +15,9 @@
   --sv-btn-fg: #ffffff;
   --sv-toggle-on: #000000;
   --sv-toggle-off: #cccccc;
-  --sv-font: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --sv-launch-track: #E5E7EB;
+  --sv-launch-fill: #111827;
+  --sv-font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --sv-side: 240px;
   --sv-chrome: 0px;
 }
@@ -164,6 +166,14 @@ body.has-chrome { --sv-chrome: 36px; }
   gap: 6px;
   padding: 14px 20px 0;
 }
+.log-btn.call-in { margin-right: auto; }
+.log-btn.call-in.on { color: var(--sv-green, #16a34a); }
+.login-pane > .hint,
+.login-pane > .call-in-line {
+  width: min(360px, calc(100% - 64px));
+  margin: 8px auto 0;
+}
+.ru-delivery { margin-top: 10px; font-weight: 600; }
 
 .login-form {
   flex: 1;
@@ -524,9 +534,30 @@ body.has-chrome { --sv-chrome: 36px; }
   font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
-.log-line {
+.log-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 3px 0;
-  color: #e5e7eb;
+  width: 100%;
+}
+.log-count {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(30, 58, 95, 0.4);
+  color: #60a5fa;
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.log-line {
+  flex: 1;
+  min-width: 0;
+  color: #E5E7EB;
   font: 10px/14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   word-break: break-word;
 }
@@ -915,6 +946,56 @@ body.has-chrome { --sv-chrome: 36px; }
   .page {
     padding: 16px 16px calc(24px + env(safe-area-inset-bottom, 0px));
   }
+}
+
+.launch {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.launch .logo {
+  width: 72px;
+  height: 72px;
+  font-size: 28px;
+}
+
+.launch-name {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: max-content;
+  max-width: calc(100vw - 48px);
+}
+
+.launch-title {
+  margin: 16px 0 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.launch-track {
+  width: 100%;
+  margin-top: 14px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--sv-launch-track, #E5E7EB);
+}
+.launch-fill {
+  height: 100%;
+  width: 12%;
+  background: var(--sv-launch-fill, #111827);
+  animation: sv-bar 1.6s ease-in-out infinite;
+}
+@keyframes sv-bar {
+  0% { width: 8%; }
+  80% { width: 92%; }
+  100% { width: 92%; }
 }
 
 @media (max-height: 500px) {

@@ -35,15 +35,15 @@ func TestConnectedAPIFallsBackAfterTunnelProxyFailure(t *testing.T) {
 				}
 				return w.Result(), nil
 			})
-			if _, err := a.call(context.Background(), "POST", "/api/vpn/device/register", map[string]string{"device_fingerprint": "same"}); err != nil {
-				t.Fatal(err)
-			}
-			want := []string{"backup.example"}
+			_, err := a.call(context.Background(), "POST", "/api/vpn/device/register", map[string]string{"device_fingerprint": "same"})
 			if ready {
-				want = append([]string{"10.66.66.1:8000"}, want...)
+				if err == nil || fmt.Sprint(visited) != "[10.66.66.1:8000]" {
+					t.Fatal(err, visited)
+				}
+				return
 			}
-			if fmt.Sprint(visited) != fmt.Sprint(want) {
-				t.Fatal(visited, want)
+			if err != nil || fmt.Sprint(visited) != "[backup.example]" {
+				t.Fatal(err, visited)
 			}
 		})
 	}

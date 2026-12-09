@@ -28,9 +28,19 @@ func (a *Agent) interrupt() {
 	}
 }
 func (a *Agent) disconnect() error {
-	// Remove redirection/policy first, then stop data path. Own chains only.
+	// Tell the hive while the tunnel route still exists. A dead tunnel must not
+	// walk public cells: they do not answer from this network.
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	a.mu.RLock()
+	was := a.connected
+	fp := a.cfg.Fingerprint
+	a.mu.RUnlock()
+	if was && a.tunnelReady() {
+		note, noteCancel := context.WithTimeout(ctx, 2*time.Second)
+		_, _ = a.callBases(note, []string{tunnelAPI}, "POST", "/api/vpn/disconnect", map[string]string{"device_fingerprint": fp})
+		noteCancel()
+	}
 	netErr := a.network(ctx, "down")
 	a.stopDNS()
 	// Client DNS caches outlive a reconnect/server switch. Keep the addresses
@@ -40,15 +50,11 @@ func (a *Agent) disconnect() error {
 		a.stopTunnel = nil
 	}
 	a.mu.Lock()
-	was := a.connected
 	a.connected = false
 	a.upstream = nil
 	a.cfg.Reconnect = false
 	a.mu.Unlock()
 	persistErr := a.persist()
-	if was {
-		_, _ = a.call(ctx, "POST", "/api/vpn/disconnect", map[string]string{"device_fingerprint": a.cfg.Fingerprint})
-	}
 	return errors.Join(netErr, persistErr)
 }
 
@@ -61,7 +67,7 @@ func (a *Agent) connect(parent context.Context) (err error) {
 	if updateBusy(a.path) {
 		return fmt.Errorf("Дождитесь завершения обновления")
 	}
-	ctx, cancel := context.WithTimeout(parent, 100*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 180*time.Second)
 	a.mu.Lock()
 	a.cancel = cancel
 	a.mu.Unlock()
@@ -81,18 +87,40 @@ func (a *Agent) connect(parent context.Context) (err error) {
 		return err
 	}
 	a.refreshPolicy(ctx)
-	_, err = a.call(ctx, "GET", "/api/users/me", nil)
-	if err != nil {
+	// One short public try. If the hive does not answer, the temporary tunnel
+	// carries register. Do not walk every cell at 8s each.
+	var raw json.RawMessage
+	if cached, ok := a.readCachedConfig(); ok {
+		raw = cached
+		err = nil
+	} else {
+		probe, probeCancel := context.WithTimeout(ctx, 8*time.Second)
+		_, err = a.call(probe, "GET", "/api/users/me", nil)
 		var ae *apiError
 		if errors.As(err, &ae) && ae.Code == 401 {
-			a.refresh(ctx)
+			probeCancel()
+			if err = a.refresh(ctx); err != nil {
+				return err
+			}
+			raw, err = a.call(ctx, "POST", "/api/vpn/device/register", a.deviceBody())
+		} else if err == nil {
+			raw, err = a.call(probe, "POST", "/api/vpn/device/register", a.deviceBody())
+			probeCancel()
 		} else {
-			return err
+			probeCancel()
+			if ae != nil {
+				return err
+			}
 		}
-	}
-	raw, err := a.call(ctx, "POST", "/api/vpn/device/register", a.deviceBody())
-	if err != nil {
-		return err
+		if err != nil {
+			if _, ok := err.(*apiError); ok {
+				return err
+			}
+			raw, err = a.registerViaBootstrap(ctx)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	var cfg struct {
 		Password string   `json:"wdtt_password"`
@@ -107,22 +135,87 @@ func (a *Agent) connect(parent context.Context) (err error) {
 	if err = json.Unmarshal(raw, &cfg); err != nil {
 		return err
 	}
-	if cfg.Password == "" || len(cfg.Hashes) == 0 || net.ParseIP(cfg.IP).To4() == nil || cfg.Port < 1 || cfg.Port > 65535 || cfg.ID == "" {
+	if cfg.Password == "" || net.ParseIP(cfg.IP).To4() == nil || cfg.Port < 1 || cfg.Port > 65535 || cfg.ID == "" {
 		return errors.New("Сервер вернул неполные настройки транспорта")
 	}
-	if cfg.Streams < 1 || cfg.Streams > 16 {
-		cfg.Streams = 9
-	}
+	var stopBootstrap func()
 	a.mu.Lock()
 	a.cfg.DeviceID = cfg.ID
+	if a.bootstrapHeld {
+		stopBootstrap = a.stopTunnel
+		a.stopTunnel = nil
+		a.bootstrapHeld = false
+	}
 	a.mu.Unlock()
+	if stopBootstrap != nil {
+		stopBootstrap()
+	}
+	token, calls := a.storedAccount()
+	hashes, mode, extra := accountPlan(token, calls, true)
+	a.panelLog(fmt.Sprintf("основной канал workers=%d hashes=%d", mainWorkers, strings.Count(hashes, ",")+1))
+	wc, done, err := a.startTransport(ctx, net.JoinHostPort(cfg.IP, fmt.Sprint(cfg.Port)), hashes, cfg.Password, cfg.ID, mainWorkers, cfg.MTU, mode, extra)
+	if err != nil {
+		return err
+	}
+	if err = a.bringWG(ctx, wc, done); err != nil {
+		return err
+	}
+	a.panelLog("Туннель ответил")
+	a.mu.RLock()
+	preset, custom := a.cfg.DNSPreset, a.cfg.DNSCustom
+	a.mu.RUnlock()
+	dnsText := wc.DNS
+	if dnsText == "" {
+		dnsText = cfg.DNS
+	}
+	if dnsText == "" {
+		dnsText = "1.1.1.1,1.0.0.1"
+	}
+	if preset == "custom" {
+		dnsText = custom
+	}
+	upstream, err := dnsAddresses(dnsText)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.upstream = upstream
+	a.wgAddress = strings.Split(wc.Address, "/")[0]
+	a.mu.Unlock()
+	if err = a.startDNS(); err != nil {
+		return err
+	}
+	if _, err = a.callBases(ctx, []string{tunnelAPI}, "POST", "/api/vpn/connect", map[string]string{"device_fingerprint": a.cfg.Fingerprint, "device_type": "pc"}); err != nil {
+		return err
+	}
+	if err = a.network(ctx, "up"); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	a.mu.Lock()
+	a.connected = true
+	a.cfg.Reconnect = true
+	a.mu.Unlock()
+	if err = a.persist(); err != nil {
+		return err
+	}
+	a.panelLog("Подключено")
+	return nil
+}
+
+func (a *Agent) startTransport(ctx context.Context, peer, hashes, password, deviceID string, workers, recommendedMTU int, mode string, extraEnv []string) (wgConfig, <-chan error, error) {
 	turnPath := filepath.Join(filepath.Dir(a.path), "wg-turn.conf")
 	_ = os.Remove(turnPath)
-	proc := exec.Command(filepath.Join(a.root, "spass"), "-peer", net.JoinHostPort(cfg.IP, fmt.Sprint(cfg.Port)), "-vk", strings.Join(cfg.Hashes, ","), "-password", cfg.Password, "-device-id", cfg.ID, "-listen", "127.0.0.1:9000", "-n", fmt.Sprint(cfg.Streams))
+	proc := exec.Command(filepath.Join(a.root, "spass"), spassArgsMode(peer, hashes, password, deviceID, workers, mode)...)
 	proc.Dir = filepath.Dir(a.path)
 	proc.Env = append(os.Environ(), "GOMAXPROCS=2")
-	if err = proc.Start(); err != nil {
-		return err
+	if len(extraEnv) > 0 {
+		proc.Env = append(proc.Env, extraEnv...)
+	}
+	if err := proc.Start(); err != nil {
+		return wgConfig{}, nil, err
 	}
 	done := make(chan error, 1)
 	go func() { done <- proc.Wait() }()
@@ -139,18 +232,25 @@ func (a *Agent) connect(parent context.Context) (err error) {
 		if text, e := os.ReadFile(turnPath); e == nil {
 			wc, e = parseWG(string(text))
 			if e == nil {
-				break
+				wc.MTU = profileMTU(recommendedMTU, wc.MTU)
+				return wc, done, nil
 			}
 		}
 		select {
 		case e := <-done:
-			return fmt.Errorf("Транспорт завершился до готовности: %v", e)
+			a.stopTunnel()
+			a.stopTunnel = nil
+			return wgConfig{}, nil, fmt.Errorf("Транспорт завершился до готовности: %v", e)
 		case <-ctx.Done():
-			return ctx.Err()
+			a.stopTunnel()
+			a.stopTunnel = nil
+			return wgConfig{}, nil, ctx.Err()
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
-	wc.MTU = profileMTU(cfg.MTU, wc.MTU)
+}
+
+func (a *Agent) bringWG(ctx context.Context, wc wgConfig, done <-chan error) error {
 	native, err := tun.CreateTUN(iface, wc.MTU)
 	if err != nil {
 		return fmt.Errorf("TUN: %w", err)
@@ -186,47 +286,32 @@ func (a *Agent) connect(parent context.Context) (err error) {
 	if err = a.network(ctx, "ready"); err != nil {
 		return fmt.Errorf("Шлюз туннеля недоступен: %w", err)
 	}
-	a.mu.RLock()
-	preset, custom := a.cfg.DNSPreset, a.cfg.DNSCustom
-	a.mu.RUnlock()
-	dnsText := wc.DNS
-	if dnsText == "" {
-		dnsText = cfg.DNS
-	}
-	if dnsText == "" {
-		dnsText = "1.1.1.1,1.0.0.1"
-	}
-	if preset == "custom" {
-		dnsText = custom
-	}
-	upstream, err := dnsAddresses(dnsText)
-	if err != nil {
-		return err
-	}
-	a.mu.Lock()
-	a.upstream = upstream
-	a.wgAddress = strings.Split(wc.Address, "/")[0]
-	a.mu.Unlock()
-	if err = a.startDNS(); err != nil {
-		return err
-	}
-	if _, err = a.call(ctx, "POST", "/api/vpn/connect", map[string]string{"device_fingerprint": a.cfg.Fingerprint, "device_type": "pc"}); err != nil {
-		return err
-	}
-	if err = a.network(ctx, "up"); err != nil {
-		return err
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	a.mu.Lock()
-	a.connected = true
-	a.cfg.Reconnect = true
-	a.mu.Unlock()
-	if err = a.persist(); err != nil {
-		return err
-	}
 	return nil
+}
+
+func (a *Agent) registerViaBootstrap(ctx context.Context) (raw json.RawMessage, err error) {
+	a.mu.RLock()
+	fp := a.cfg.Fingerprint
+	a.mu.RUnlock()
+	token, calls := a.storedAccount()
+	hashes, mode, extra := accountPlan(token, calls, false)
+	wc, done, err := a.startTransport(ctx, bootstrapPeer, hashes, bootstrapPassword, "boot:"+fp, bootstrapWorkers, 1280, mode, extra)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if a.stopTunnel != nil {
+			a.stopTunnel()
+			a.stopTunnel = nil
+		}
+		down, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_ = a.network(down, "down")
+		cancel()
+	}()
+	if err = a.bringWG(ctx, wc, done); err != nil {
+		return nil, err
+	}
+	return a.callBases(ctx, []string{tunnelAPI}, "POST", "/api/vpn/device/register", a.deviceBody())
 }
 
 func (a *Agent) watch(ctx context.Context) {
@@ -291,4 +376,67 @@ func (a *Agent) tunnelReady() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	return a.network(ctx, "api-ready") == nil
+}
+
+// raiseBootstrap starts the API-only channel and leaves it up for the login screen.
+// The caller already holds a.op.
+func (a *Agent) raiseBootstrap() {
+	a.mu.RLock()
+	if a.connected || a.bootstrapHeld {
+		a.mu.RUnlock()
+		a.panelLog("временный канал уже включён")
+		return
+	}
+	fp := a.cfg.Fingerprint
+	a.mu.RUnlock()
+	a.panelLog("включается временный канал")
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	token, calls := a.storedAccount()
+	hashes, mode, extra := accountPlan(token, calls, false)
+	wc, done, err := a.startTransport(ctx, bootstrapPeer, hashes, bootstrapPassword, "boot:"+fp, bootstrapWorkers, 1280, mode, extra)
+	if err != nil {
+		a.panelLog("временный канал не включился")
+		return
+	}
+	if err = a.bringWG(ctx, wc, done); err != nil {
+		a.panelLog("временный канал не включился")
+		return
+	}
+	a.mu.Lock()
+	a.bootstrapHeld = true
+	a.mu.Unlock()
+	a.panelLog("временный канал включён n=9")
+}
+
+// raiseAccountChannel restarts the temporary channel after CALL IN changes the token.
+func (a *Agent) raiseAccountChannel() {
+	a.mu.RLock()
+	busy := a.connected || a.connecting
+	a.mu.RUnlock()
+	if busy {
+		return
+	}
+	a.op.Lock()
+	defer a.op.Unlock()
+	a.mu.RLock()
+	busy = a.connected || a.connecting
+	stop := a.stopTunnel
+	a.mu.RUnlock()
+	if busy {
+		return
+	}
+	if stop != nil {
+		a.mu.Lock()
+		if a.stopTunnel != nil {
+			a.stopTunnel()
+			a.stopTunnel = nil
+		}
+		a.bootstrapHeld = false
+		a.mu.Unlock()
+	}
+	down, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	_ = a.network(down, "down")
+	cancel()
+	a.raiseBootstrap()
 }

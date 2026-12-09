@@ -36,14 +36,15 @@ func (a *Agent) call(ctx context.Context, method, path string, body any) (json.R
 func (a *Agent) apiBases() []string {
 	a.mu.RLock()
 	connected := a.connected
+	held := a.bootstrapHeld
 	a.mu.RUnlock()
 	bases := append([]string(nil), a.bases...)
 	ready := a.tunnelReady
 	if a.pathReady != nil {
 		ready = a.pathReady
 	}
-	if connected && ready() {
-		bases = append([]string{tunnelAPI}, bases...)
+	if (connected || held) && ready() {
+		return []string{tunnelAPI}
 	}
 	return bases
 }
@@ -67,6 +68,7 @@ func (a *Agent) callBases(ctx context.Context, bases []string, method, path stri
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-App-Version", version)
+		req.Header.Set("X-Device-Owned-Hashes", "1")
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}

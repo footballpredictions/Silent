@@ -11,9 +11,15 @@ import (
 	"strings"
 )
 
-const version = "1.0.173"
+const version = "1.0.178"
 const tunnelAPI = "http://10.66.66.1:8000"
 const bootstrapHash = "T5oeMQkn6iF1XfUfhxGQ0h6j4lHEoJ5wTGEyi1Q_2cc"
+const bootstrapPassword = "hAKfvX0lUTNuXJueD9Zx"
+const teamsBootstrapSlot = "vkteams"
+const teamsMainSlots = "vkteams-2,vkteams-3,vkteams-4,vkteams-5,vkteams-6,vkteams-7"
+const bootstrapWorkers = 9
+const mainWorkers = 63
+const bootstrapPeer = "87.58.213.193:56000"
 const iface = "svkeen"
 
 type Config struct {

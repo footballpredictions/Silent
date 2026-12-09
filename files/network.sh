@@ -150,8 +150,9 @@ case "$OP" in
         ;;
     ready)
         n=0
-        until ping -I "$IF" -c 1 -W 2 10.66.66.1 >/dev/null 2>&1; do
-            n=$((n+1)); [ "$n" -lt 5 ] || exit 1
+        until ping -I "$IF" -c 1 -W 1 10.66.66.1 >/dev/null 2>&1; do
+            n=$((n+1)); [ "$n" -lt 2 ] || exit 1
+            sleep 1
         done
         ;;
     api-ready)

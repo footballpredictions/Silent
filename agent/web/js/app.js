@@ -1,12 +1,12 @@
-import { api, openPaymentUrl } from "./api.js?v=1.0.172-r1";
+import { api, openPaymentUrl } from "./api.js?v=1.0.178-auto";
 import { displayVpnServers, normalizeSlot, selectedTitle } from "./servers.js";
 import { promotionalPriceLabel } from "./promo-pricing.js";
-import { applyPalette, palette } from "./theme.js";
+import { applyPalette, palette } from "./theme.js?v=1.0.178-auto";
 import { dockKind, formatExpireDate, hasVpnAccess, isUnlimitedLike, planLabel } from "./subscription.js";
 import { mountToggleSnake, SNAKE_MIN_VISIBLE_MS, toggleMarkup } from "./toggle.js";
 
 let stopSnake = () => {};
-const LOG_ENABLED = false;
+const LOG_ENABLED = true;
 const rememberedLogin = readRememberedLogin();
 
 const state = {
@@ -25,6 +25,15 @@ const state = {
   regDone: false,
   error: "",
   loading: false,
+  splash: false,
+  splashDone: false,
+  splashLine: "",
+  gateLine: "",
+  channelReady: false,
+  callInOn: false,
+  callInWait: false,
+  callInLine: "",
+  ruDelivery: "waiting",
   session: null,
   profile: null,
   profileError: "",
@@ -102,7 +111,7 @@ async function pollUpdate() {
   if (!updateBusy() || updateRequest || document.hidden || !api.updateStatus) return;
   updateRequest = true;
   try { state.update = await api.updateStatus(); }
-  catch { /* Agent restarts during installation; keep polling. */ }
+  catch { /* uhttpd briefly restarts during installation; keep polling */ }
   finally { updateRequest = false; render(); }
 }
 
@@ -273,9 +282,84 @@ function sessionRouterName(d) {
   return "";
 }
 
+let splashFrame = 0;
+
+function splashView(p) {
+  return `<div class="launch">${logoHtml(p, 72)}<div class="launch-name"><p class="launch-title" id="launchTitle">${esc(p.appTitle)}</p><div class="launch-track" id="launchTrack"><div class="launch-fill" id="launchFill"></div></div></div></div>`;
+}
+
+function stopSplashMotion() {
+  if (splashFrame) cancelAnimationFrame(splashFrame);
+  splashFrame = 0;
+}
+
+function ensureSplashMotion() {
+  if (splashFrame) return;
+  const title = document.getElementById("launchTitle");
+  const track = document.getElementById("launchTrack");
+  const fill = document.getElementById("launchFill");
+  if (!title || !track || !fill || !fill.style) return;
+  fill.style.animation = "none";
+  let value = 0.02;
+  let last = performance.now();
+  const tick = (now) => {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    const target = state.splashDone ? 1 : 0.92;
+    const rate = state.splashDone ? 3.2 : 0.55;
+    value += (target - value) * (1 - Math.exp(-rate * dt));
+    fill.style.width = `${value * 100}%`;
+    if (!state.splashDone || value < 0.997) splashFrame = requestAnimationFrame(tick);
+    else splashFrame = 0;
+  };
+  splashFrame = requestAnimationFrame(tick);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Config download. The launch bar is only for the first open, never after the login form. */
+async function waitForConfigs() {
+  const deadline = Date.now() + 90_000;
+  try {
+    await api.prepareStart();
+    for (;;) {
+      const status = await api.prepareStatus();
+      if (!status || status.phase === "done" || status.phase === "error") return;
+      if (Date.now() >= deadline) {
+        try { await api.prepareCancel(); } catch { /* the router tears the temporary channel down */ }
+        return;
+      }
+      await sleep(400);
+    }
+  } catch {
+    try { await api.prepareCancel(); } catch { /* already idle */ }
+  }
+}
+
+/** Logo and a title-width bar while the temporary VPN downloads configs. The menu stays hidden. */
+async function runLaunchSplash() {
+  state.splash = true;
+  state.splashDone = false;
+  stopSplashMotion();
+  render();
+  await waitForConfigs();
+  state.splashDone = true;
+  const fill = document.getElementById("launchFill");
+  if (fill && fill.id === "launchFill") await sleep(450);
+  state.splash = false;
+  stopSplashMotion();
+}
+
 function render() {
   const p = ui();
   applyPalette(p);
+  if (state.splash) {
+    if (!$app.querySelector(".launch")) $app.innerHTML = splashView(p);
+    ensureSplashMotion();
+    return;
+  }
   if (state.preview) {
     $chrome.hidden = false;
     $studioUrl.textContent = state.lanUrl;
@@ -325,12 +409,18 @@ function loginView(p) {
   } else {
     const submit = state.tab === "login" ? "login" : "register";
     const label = state.tab === "login" ? "Войти" : "Зарегистрироваться";
+    const channel = state.preview
+      ? { color: p.hint, text: "Preview · вход на живой Улей. Почта и пароль как в приложении (админ или обычный)." }
+      : state.channelReady
+        ? {
+            color: p.green,
+            text: state.connected
+              ? "Канал готов. VPN на роутере включён."
+              : "Канал готов. Войдите или зарегистрируйтесь.",
+          }
+        : { color: p.hint, text: "Канал ещё включается" };
     body = `
-      <p class="status-line" style="color:${state.connected ? p.green : p.hint}">${state.preview
-        ? "Preview · вход на живой Улей. Почта и пароль как в приложении (админ или обычный)."
-        : state.connected
-          ? "VPN на роутере включён. Войдите, чтобы управлять подключением."
-          : "Канал готов. Войдите или зарегистрируйтесь."}</p>
+      <p class="status-line" style="color:${channel.color}">${esc(channel.text)}</p>
       <div class="tabs">
         <button class="tab ${state.tab === "login" ? "on" : ""}" data-act="tab-login">Войти</button>
         <button class="tab ${state.tab === "register" ? "on" : ""}" data-act="tab-reg">Регистрация</button>
@@ -370,9 +460,11 @@ function loginView(p) {
       </aside>
       <section class="login-pane">
         <div class="login-tools">
+          <button type="button" class="log-btn call-in ${state.callInOn ? "on" : ""}" data-act="call-in">CALL IN</button>
           <button class="mode-btn" data-act="mode" title="Тема">${state.mode === "dark" ? icon("sun") : icon("moon")}</button>
-          ${LOG_ENABLED ? '<button type="button" class="log-btn" data-act="log-open" title="Лог">Лог</button>' : ""}
+          <button type="button" class="log-btn" data-act="log-open" title="Лог">Лог</button>
         </div>
+        ${state.callInWait ? `<p class="hint call-in-line">${esc(state.callInLine || "Вход VK")}</p>` : ""}
         <div class="login-form">${body}${state.restoreAvailable ? `<button class="linkish" data-act="restore" ${state.loading ? "disabled" : ""}>Повторить загрузку аккаунта</button>` : ""}</div>
       </section>
     </div>
@@ -553,19 +645,35 @@ function detailText(detail) {
 }
 
 function logLineClass(line) {
-  if (/fail|error|rejected|нет |не удалось/i.test(line)) return "bad";
-  if (/connect ok|nat: ok|ping ok|firewall reload ok/i.test(line)) return "ok";
-  if (/handshake|cloak|ping|fwd |srcnat|routeget/i.test(line)) return "info";
+  if (/не включ|не получ|не уда|не откры|ошиб/i.test(line)) return "bad";
+  if (/Подключено|получен|включён|напрямую|DNS|Конфиг/i.test(line)) return "ok";
+  if (/Включается|Отключение|снят/i.test(line)) return "info";
   return "";
+}
+
+function logEntries(raw) {
+  const rows = [];
+  const seen = new Map();
+  for (const line of String(raw || "").split("\n")) {
+    const text = line.replace(/^\d\d:\d\d:\d\d\s+/, "").trim();
+    if (!text || text === "Лог пуст") continue;
+    const row = seen.get(text);
+    if (row) row.count += 1;
+    else {
+      const next = { text, count: 1 };
+      seen.set(text, next);
+      rows.push(next);
+    }
+  }
+  return rows;
 }
 
 function logOverlay() {
   if (!LOG_ENABLED || !state.logOpen) return "";
-  const raw = String(state.logText || "");
-  const lines = raw.split("\n").filter((line) => line.trim().length);
-  const body = lines.length
-    ? lines.map((line) => `<div class="log-line ${logLineClass(line)}">${esc(line)}</div>`).join("")
-    : `<p class="log-empty">Лог пуст. Подключите VPN.</p>`;
+  const rows = logEntries(state.logText);
+  const body = rows.length
+    ? rows.map((row) => `<div class="log-row"><span class="log-count">${row.count}</span><span class="log-line ${logLineClass(row.text)}">${esc(row.text)}</span></div>`).join("")
+    : `<p class="log-empty">Лог пуст</p>`;
   return `<div class="log-mask" data-act="log-close">
     <div class="log-card" data-act="log-card">
       <div class="log-head">
@@ -704,16 +812,27 @@ function dnsPage() {
     ${state.dnsMsg ? `<p class="hint" style="margin-top:10px">${esc(state.dnsMsg)}</p>` : ""}`;
 }
 
+function ruDeliveryText() {
+  if (state.ruDelivery === "received") return "Список получен";
+  if (state.ruDelivery === "loading") return "Получаем список через VPN…";
+  if (state.ruDelivery === "failed") return "Не удалось обновить список. Используется сохранённый; повторим автоматически.";
+  return "Список будет получен после подключения VPN";
+}
+
 function exclusionsPage() {
+  const received = state.ruDelivery === "received";
+  const color = received ? (ui().dark ? ui().green : "#15803D") : ui().hint;
   return `<h2>Исключения</h2>
     <div class="switch-row">
       <div>
         <div style="font-size:14px;font-weight:500">Российские сервисы мимо VPN</div>
+        <div class="hint">Для всех приложений. Остальной трафик — через VPN.</div>
       </div>
       <button class="mini-toggle ${state.ruDirect ? "on" : ""}" data-act="ru-direct" aria-pressed="${state.ruDirect}">
         <span class="mini-thumb"></span>
       </button>
     </div>
+    ${state.ruDirect ? `<p class="hint ru-delivery" style="color:${color}">${esc(ruDeliveryText())}</p>` : ""}
     `;
 }
 
@@ -794,7 +913,9 @@ async function handle(act, el) {
       if (state.page === "bonuses") void loadReferral();
       if (state.page === "servers") void loadServers();
       if (state.page === "devices") await refreshProfile();
+      if (state.page === "exceptions") await refreshExclusions();
       render();
+      if (state.page === "exceptions") watchExclusions();
       return;
     }
     if (act === "page-back") { if (state.showSubscriptionShop) state.showSubscriptionShop = false; else { state.page = null; state.menu = true; } render(); return; }
@@ -804,7 +925,13 @@ async function handle(act, el) {
     if (act === "restore") { await boot(); return; }
     if (act === "register") { await register(); return; }
     if (act === "forgot") { await forgot(); return; }
-    if (LOG_ENABLED && act === "log-open") { state.logOpen = true; render(); void refreshLog(); return; }
+    if (act === "call-in") {
+      state.logOpen = false;
+      if (state.callInOn) await stopCallIn();
+      else await beginCallIn();
+      return;
+    }
+    if (act === "log-open") { state.logOpen = true; render(); void refreshLog(); return; }
     if (act === "log-close") { state.logOpen = false; render(); return; }
     if (act === "log-card") return;
     if (act === "log-copy") { await copyLog(); return; }
@@ -861,7 +988,10 @@ async function login() {
     state.connected = !!res.connected;
     if (res.theme) state.theme = res.theme;
     if (res.live != null) state.live = !!res.live;
-    await hydrateAfterAuth();
+    state.loading = false;
+    render();
+    void waitForConfigs();
+    void hydrateAfterAuth();
   } catch (e) {
     if (version !== sessionVersion) return;
     state.error = e.message || "Неверный email или пароль";
@@ -976,6 +1106,67 @@ async function deleteDevice(id, isSelf) {
   }
 }
 
+let callInWatch = 0;
+let callInPopup = null;
+
+async function pollCallIn(watch) {
+  if (watch !== callInWatch) return;
+  try { if (typeof api.vkWait === "function") await api.vkWait(); } catch { /* the login window is still open */ }
+  if (watch !== callInWatch) return;
+  let res = null;
+  try { res = await api.callInStatus(); } catch { res = null; }
+  if (watch !== callInWatch) return;
+  if (res && res.on) {
+    state.callInOn = true;
+    state.callInWait = !res.ready;
+    state.callInLine = res.detail || "Вход VK";
+    if (res.ready) {
+      state.channelReady = true;
+      try { callInPopup && callInPopup.close(); } catch { /* the window can already be gone */ }
+      render();
+      return;
+    }
+    render();
+  } else if (callInPopup && callInPopup.closed) {
+    state.callInOn = false;
+    state.callInWait = false;
+    state.callInLine = "";
+    render();
+    return;
+  }
+  const timer = setTimeout(() => { void pollCallIn(watch); }, 1000);
+  if (timer && typeof timer.unref === "function") timer.unref();
+}
+
+async function beginCallIn() {
+  state.callInOn = true;
+  state.callInWait = true;
+  state.callInLine = "Вход VK";
+  state.callInUrl = "/cgi-bin/silent-api/vk";
+  state.error = "";
+  state.logOpen = false;
+  render();
+  const watch = ++callInWatch;
+  try { callInPopup = window.open(state.callInUrl, "sv-call-in", "popup,width=480,height=760"); }
+  catch { callInPopup = null; }
+  await pollCallIn(watch);
+}
+
+async function stopCallIn() {
+  ++callInWatch;
+  state.callInOn = false;
+  state.callInWait = false;
+  state.callInLine = "";
+  state.logOpen = false;
+  state.error = "";
+  render();
+  try { await api.callInOff(); }
+  catch (e) {
+    state.error = e.message || "CALL IN не выключился";
+    render();
+  }
+}
+
 async function logout() {
   ++sessionVersion;
   clearPanelSession();
@@ -1005,11 +1196,43 @@ async function logout() {
   state.profileError = "";
   state.restoreAvailable = false;
   state.connected = stillConnected;
+  state.channelReady = stillConnected;
   state.menu = false;
   state.page = null;
   state.live = false;
   state.loading = false;
   render();
+  if (!state.channelReady) watchChannel(sessionVersion);
+}
+
+function fetchDropped(error) {
+  const text = String(error?.message || error || "");
+  return text === "Failed to fetch" || text === "Load failed" || text === "NetworkError when attempting to fetch resource.";
+}
+
+/** Tunnel setup restarts DNS and the firewall, which resets this request. */
+async function readTunnel(wantConnected) {
+  const deadline = Date.now() + 45000;
+  let last = null;
+  let idle = 0;
+  while (Date.now() < deadline) {
+    try {
+      const status = await api.status();
+      last = status;
+      if (status && status.connecting) {
+        idle = 0;
+        await sleep(700);
+        continue;
+      }
+      if (!!status?.connected === !!wantConnected) return status;
+      idle += 1;
+      if (idle >= 2) return status;
+    } catch (error) {
+      if (!fetchDropped(error)) throw error;
+    }
+    await sleep(700);
+  }
+  return last;
 }
 
 async function toggleVpn() {
@@ -1024,8 +1247,22 @@ async function toggleVpn() {
     state.disconnecting = true;
     render();
     try {
-      await api.disconnect();
-      state.connected = false;
+      let dropped = false;
+      try { await api.disconnect(); }
+      catch (error) {
+        if (!fetchDropped(error)) throw error;
+        dropped = true;
+      }
+      if (dropped) {
+        const status = await readTunnel(false);
+        state.connected = !!(status && status.connected);
+        state.error = state.connected ? "Не удалось полностью снять туннель" : "";
+      } else {
+        state.connected = false;
+        state.error = "";
+      }
+    } catch (e) {
+      state.error = e.message || "Не удалось снять туннель";
     } finally {
       state.disconnecting = false;
       render();
@@ -1033,18 +1270,21 @@ async function toggleVpn() {
     return;
   }
   state.connecting = true;
+  state.error = "";
   render();
   const started = Date.now();
   try {
-    await api.connect();
-    const wait = Math.max(0, SNAKE_MIN_VISIBLE_MS - (Date.now() - started));
-    await new Promise((r) => setTimeout(r, wait));
-    state.connected = true;
-    state.error = "";
+    try { await api.connect(); }
+    catch (error) { if (!fetchDropped(error)) throw error; }
+    const status = await readTunnel(true);
+    const snakeMs = typeof SNAKE_MIN_VISIBLE_MS === "number" ? SNAKE_MIN_VISIBLE_MS : 0;
+    const wait = Math.max(0, snakeMs - (Date.now() - started));
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    state.connected = !!(status && status.connected);
+    state.error = state.connected ? "" : (status?.connect_error || "Не удалось поднять туннель");
   } catch (e) {
-    state.error = e.message || "Не удалось поднять туннель";
+    state.error = fetchDropped(e) ? "Не удалось поднять туннель" : (e.message || "Не удалось поднять туннель");
     state.connected = false;
-    state.logOpen = LOG_ENABLED;
   } finally {
     state.connecting = false;
     render();
@@ -1154,6 +1394,7 @@ async function hydrateAfterAuth() {
   try {
     const ex = await api.exclusions();
     state.ruDirect = !!ex.ru_direct;
+    if (ex.delivery) state.ruDelivery = ex.delivery;
   } catch { /* keep */ }
 }
 
@@ -1174,11 +1415,34 @@ async function saveDns() {
   render();
 }
 
+async function refreshExclusions() {
+  try {
+    const ex = await api.exclusions();
+    state.ruDirect = !!ex.ru_direct;
+    state.ruDelivery = ex.delivery || "waiting";
+  } catch { /* the switch stays as it was */ }
+}
+
+function watchExclusions() {
+  if (state.page !== "exceptions" || !state.ruDirect || state.ruDelivery === "received") return;
+  const timer = setTimeout(async () => {
+    if (state.page !== "exceptions") return;
+    await refreshExclusions();
+    if (state.page === "exceptions") render();
+    watchExclusions();
+  }, 2000);
+  if (timer && typeof timer.unref === "function") timer.unref();
+}
+
 async function toggleRuDirect() {
   state.ruDirect = !state.ruDirect;
+  if (!state.ruDirect) state.ruDelivery = "waiting";
   render();
   try {
-    await api.setRuDirect(state.ruDirect);
+    const res = await api.setRuDirect(state.ruDirect);
+    if (res && res.delivery) state.ruDelivery = res.delivery;
+    render();
+    watchExclusions();
   } catch {
     state.ruDirect = !state.ruDirect;
     render();
@@ -1284,26 +1548,76 @@ async function pickServer(key) {
   render();
 }
 
+function noteChannel(status, gate) {
+  if ((gate && gate.ready) || (status && (status.channel || status.connected))) state.channelReady = true;
+  if (status && typeof status.connected === "boolean") state.connected = !!status.connected;
+}
+
+function watchChannel(version) {
+  if (state.channelReady || state.session || version !== sessionVersion) return;
+  const timer = setTimeout(async () => {
+    if (version !== sessionVersion || state.channelReady || state.session) return;
+    try { noteChannel(await api.status(), null); } catch { /* the next look retries */ }
+    if (version !== sessionVersion) return;
+    if (state.channelReady) render();
+    else watchChannel(version);
+  }, 2000);
+  if (timer && typeof timer.unref === "function") timer.unref();
+}
+
 async function boot() {
   const version = ++sessionVersion;
   state.loading = true;
   state.error = "";
+  state.splash = true;
+  state.splashDone = false;
+  state.splashLine = "Включается временный канал";
+  render();
   const host = location.hostname;
   state.preview = host === "127.0.0.1" || host === "localhost";
-  try {
-    const status = await api.status();
+  // The bar is the open animation. A stuck gate must not keep it on the screen.
+  let gate = null;
+  let gateDone = false;
+  let status = null;
+  let statusDone = false;
+  (async () => {
+    try { gate = api.gate ? await api.gate() : { ready: false }; }
+    catch (err) { gate = { ready: false, line: err.message || "временный канал не включился" }; }
+    gateDone = true;
     if (version !== sessionVersion) return;
+    state.gateLine = gate?.line || (gate?.ready ? "временный канал включён" : "временный канал не включился");
+    noteChannel(null, gate);
+    if (!state.splash) render();
+  })();
+  (async () => {
+    try { status = await api.status(); } catch { status = {}; }
+    statusDone = true;
+  })();
+  await sleep(0);
+  // The bar is only the open. Config and a stuck request finish behind the menu.
+  for (let i = 0; i < 25 && !(statusDone && gateDone); i++) await sleep(100);
+  if (version !== sessionVersion) return;
+  if (!status) status = {};
+  try {
     if (status.theme) state.theme = status.theme;
     applyExtras(status);
     // Tunnel may stay up after panel logout; never auto-enter from shared router tokens alone.
-    state.connected = !!status.connected;
+    noteChannel(status, null);
     if (status.session && canRestoreSession()) {
       state.restoreAvailable = true;
       state.session = status.session;
-      if (!await loadProfile(version, status)) return;
-      state.restoreAvailable = false;
       state.password = "";
+      // The open animation is the only moment this session can fetch through the
+      // temporary channel. Opening the menu first made the requests miss it.
+      if (!gateDone) {
+        for (let i = 0; i < 80 && !gateDone; i++) await sleep(100);
+      }
+      if (version !== sessionVersion) return;
+      noteChannel(status, gate);
+      if (!await loadProfile(version, status)) return;
       await hydrateAfterAuth();
+      await waitForConfigs();
+      state.restoreAvailable = false;
     } else {
       state.session = null;
       state.profile = null;
@@ -1317,11 +1631,15 @@ async function boot() {
     try { state.theme = await api.theme(); } catch { state.theme = {}; }
   }
   if (version !== sessionVersion) return;
+  state.splashDone = true;
+  state.splash = false;
+  stopSplashMotion();
   state.loading = false;
   if (!state.theme) {
     try { state.theme = await api.theme(); } catch { state.theme = {}; }
   }
   render();
+  watchChannel(version);
 }
 
 // Refresh only while the list is visible; never accumulate parallel CGI requests.

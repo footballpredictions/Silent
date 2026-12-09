@@ -272,3 +272,24 @@ func TestPanelDNSIsLocalDuringVPNTunnel(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectAnswersBeforeTheTunnelMoves(t *testing.T) {
+	a := testAgent(t)
+	r := httptest.NewRequest(http.MethodPost, "http://192.168.1.1.silent.vpn/cgi-bin/silent-api/connect", strings.NewReader(`{}`))
+	r.RemoteAddr = "192.168.1.1:123"
+	r.Header.Set("X-Real-IP", "192.168.1.42")
+	r.Header.Set("Origin", "http://192.168.1.1.silent.vpn")
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	a.handler().ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"started":true`) {
+		t.Fatalf("body %s", w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "requires Linux") {
+		t.Fatal("connect waited for the tunnel error")
+	}
+}

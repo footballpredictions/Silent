@@ -14,9 +14,10 @@ function fixture() {
     localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v) },
     setInterval: fn => { state.tick = fn; return 1 }, clearInterval() {},
     window: { electronAPI: {
-      vpnConnect: async config => { state.starts++; state.config = config; return {} },
+      vpnConnect: async config => { state.starts++; state.config = config; state.peers = [...(state.peers || []), config.server_ip]; return {} },
       vpnDisconnect: async () => { state.stops++ },
       consumeFloodEscalate: async () => ({ escalate: false }),
+      tunnelApiProbe: async () => ({ ok: state.probeQueue ? state.probeQueue.shift() !== false : true }),
     } },
   }
   const deps = {
@@ -54,6 +55,15 @@ function fixture() {
   deps['./bootstrapVpnConfig'] = load('bootstrapVpnConfig')
   return { state, api: load('bootstrapVpn') }
 }
+
+test('a silent first cell is left for the next one before the login', async () => {
+  const { state, api } = fixture()
+  state.probeQueue = [false, true]
+  assert.equal(await api.ensureBootstrapVpn(), true)
+  assert.deepEqual(state.peers, ['87.58.213.193', '78.17.74.27'])
+  assert.equal(state.routed, true)
+  await api.disconnectBootstrapVpn()
+})
 
 test('recovery builds its temporary VK config locally and routes API through the ready tunnel', async () => {
   const { state, api } = fixture()

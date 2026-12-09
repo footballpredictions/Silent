@@ -49,10 +49,45 @@ function isHiveBootstrapIp(ip, hiveIp = HIVE_IP) {
   return !got || got === String(hiveIp || '').trim()
 }
 
+function bootstrapPeers({
+  hiveIp = HIVE_IP,
+  hivePort = DEFAULT_WDTT_PORT,
+  cellIps = [],
+  cellPort = DEFAULT_WDTT_PORT,
+} = {}) {
+  const hive = String(hiveIp || '').trim()
+  const peers = []
+  const seen = new Set()
+  for (const raw of cellIps || []) {
+    const ip = String(raw || '').trim()
+    if (!ip || ip === hive || seen.has(ip)) continue
+    seen.add(ip)
+    peers.push({ ip, port: cellPort, isHive: false })
+  }
+  if (hive) peers.push({ ip: hive, port: hivePort, isHive: true })
+  return peers
+}
+
+function chooseBootstrapPeer(peers, requestedIp) {
+  const want = String(requestedIp || '').trim()
+  const list = peers || []
+  return list.find((peer) => peer.ip === want) || list[0] || null
+}
+
+function nextBootstrapPeer(peers, currentIp) {
+  const list = peers || []
+  const index = list.findIndex((peer) => peer.ip === String(currentIp || '').trim())
+  if (index < 0 || index + 1 >= list.length) return null
+  return list[index + 1]
+}
+
 module.exports = {
   HIVE_IP,
   DEFAULT_WDTT_PORT,
   cellIpsFromUrls,
   pickBootstrapOverlay,
   isHiveBootstrapIp,
+  bootstrapPeers,
+  chooseBootstrapPeer,
+  nextBootstrapPeer,
 }

@@ -50,7 +50,8 @@ const {
 } = require('./vpn/otaGithubDiscovery')
 const {
   cellIpsFromUrls,
-  pickBootstrapOverlay,
+  bootstrapPeers,
+  chooseBootstrapPeer,
   HIVE_IP: BOOTSTRAP_HIVE_IP,
 } = require('./vpn/bootstrapOverlay')
 const { HIVE_PUBLIC_IP, collectTunnelBypassIps } = require('./vpn/bypassTargets')
@@ -753,11 +754,8 @@ function cleanupVpn() {
   const hostsClear = Promise.resolve().then(() => syncAdminNipHosts(false, sendLog)).catch(() => false)
   vpnCleanupPromise = Promise.allSettled([tunnelStop, hostsClear, ...routeStops, ...bypassStops]).then(results => {
     const failed = results.find(result => result.status === 'rejected')
-    if (failed) throw failed.reason
+    if (failed) sendLog(`[VPN] Остановка: ${failed.reason?.message || failed.reason}`, 'E')
   }).finally(() => { vpnCleanupPromise = null })
-  void vpnCleanupPromise.catch(error => {
-    sendLog(`[VPN] Остановка: ${error?.message || error}`, 'E')
-  })
   clearBypassRefresh()
   wgApplied = false
   wgInstallInFlight = false
@@ -1632,7 +1630,7 @@ async function beginWdttSession(config, { switching = false } = {}) {
   const connectSeq = vpnConnectSeq
   vpnBootstrapMode = !!config.is_bootstrap
   if (vpnBootstrapMode) {
-    const overlay = pickBootstrapOverlay({
+    const peers = bootstrapPeers({
       hiveIp: BOOTSTRAP_HIVE_IP,
       cellIps: cellIpsFromUrls([
         ...(standbyApiBases || []),
@@ -1640,6 +1638,7 @@ async function beginWdttSession(config, { switching = false } = {}) {
         'http://78.17.74.27:9100',
       ]),
     })
+    const overlay = chooseBootstrapPeer(peers, config.server_ip)
     config.server_ip = overlay.ip
     config.server_port = overlay.port
     sendLog(`[VPN] bootstrap overlay ${overlay.ip}:${overlay.port}${overlay.isHive ? ' (hive)' : ' (cell)'}`)
@@ -2911,6 +2910,15 @@ function isOlcrtc2ApiPath(path) {
   return /\/olcrtc2-(config|heartbeat|room-failure)/.test(String(path || ''))
 }
 
+ipcMain.handle('tunnel-api-probe', async () => {
+  try {
+    const { probeTunnelHttp } = require('./vpn/wireguard')
+    return { ok: await probeTunnelHttp(6000) }
+  } catch {
+    return { ok: false }
+  }
+})
+
 ipcMain.handle('tunnel-api-request', async (_, payload) => {
   // Как Android: при поднятом WG API через 10.66.66.1; иначе / fallback — public HTTPS.
   // Важно: HTTP 4xx — не «сбой туннеля», а ответ API (вернуть в renderer).
@@ -2920,7 +2928,7 @@ ipcMain.handle('tunnel-api-request', async (_, payload) => {
   const olcrtc2 = isOlcrtc2ApiPath(path)
   const tunnelTimeout = olcrtc2
     ? Math.max(opts.timeout || 90_000, 90_000)
-    : Math.min(opts.timeout || 8000, 8000)
+    : Math.min(opts.timeout || 8000, vpnBootstrapMode ? 25_000 : 8000)
   const readOnly = /^(GET|HEAD)$/i.test(opts.method || 'GET')
   try {
     const recoverPublicRead = async (publicError) => {

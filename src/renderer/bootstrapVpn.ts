@@ -8,7 +8,7 @@ import {
   vkCredStrategyLabel,
 } from './vkCredStore'
 import { SessionTrace } from './sessionTrace'
-import { buildLocalBootstrapConfig } from './bootstrapVpnConfig'
+import { buildLocalBootstrapConfig, listBootstrapPeers } from './bootstrapVpnConfig'
 import { applyBootstrapWorkerCount } from './hashChannelHelper'
 import { getDnsOverrideServers } from './dnsPreset'
 import { authStrings as s } from './authStrings'
@@ -198,78 +198,99 @@ export async function ensureBootstrapVpn(): Promise<boolean> {
     return false
   }
 
-  resetVkCredSessionEscalate()
-  await electron.consumeFloodEscalate?.().catch(() => null)
-
-  // vkcalls → (flood/timeout) → auto captcha → manual
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const peers = listBootstrapPeers()
+  for (let peerIndex = 0; peerIndex < peers.length; peerIndex++) {
     if (runId !== bootstrapEnsureGeneration) return false
+    const peer = peers[peerIndex]
+    resetVkCredSessionEscalate()
+    await electron.consumeFloodEscalate?.().catch(() => null)
 
-    const bootCfg = attachVkCredLaunchParams(applyBootstrapWorkerCount(config, boot))
-    const dnsServers = getDnsOverrideServers()
-    const bootWithDns = dnsServers
-      ? { ...bootCfg, dns_override: dnsServers, wg_dns: dnsServers }
-      : bootCfg
-    const modeLabel = bootWithDns.vkAuthMode === 'vk-account' ? 'VK CALL' : 'VK Teams'
-    pushLog(
-      'Bootstrap',
-      `vpnConnect n=${bootWithDns.stream_count} hashes=${bootWithDns.vk_hashes?.length ?? 0} vk=${bootWithDns.vkAuthMode}`,
-    )
-    notifyStatus(
-      attempt === 0
-        ? 'Подключение канала…'
-        : `Запасной режим: ${modeLabel}…`,
-    )
+    // vkcalls → (flood/timeout) → auto captcha → manual. Молчащий API — следующая сота, не капча.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (runId !== bootstrapEnsureGeneration) return false
 
-    const res = await electron.vpnConnect(bootWithDns).catch((error: Error) => ({
-      error: error?.message || 'Не удалось запустить временный VPN',
-    }))
-    if (runId !== bootstrapEnsureGeneration || res?.cancelled) return false
-    if (res?.error) {
-      pushLog('Bootstrap', `vpnConnect error: ${res.error}`, 'E')
-      await consumeFloodEscalateFlag()
-      if (escalateVkCredSession()) {
-        pushLog('Bootstrap', `escalate → ${vkCredStrategyLabel(getEffectiveVkCredStrategy())}`)
-        await electron.vpnDisconnect?.({ fast: true })
-        continue
-      }
-      void electron.vpnConnectionDiagnostics?.().catch(() => null)
-      notifyStatus(res.error)
-      return false
-    }
-
-    bootstrapActive = true
-    bootstrapExpired = false
-
-    const ok = await waitVpnReady(90_000, bootWithDns.stream_count ?? 9, true, bootWithDns.vkAuthMode)
-    if (runId !== bootstrapEnsureGeneration || !bootstrapActive) {
-      return false
-    }
-    if (ok === true) {
-      pushLog('Bootstrap', 'VPN ready')
-      lastBootstrapWgAddress = bootWithDns.assigned_ip || null
-      enableTunnelApi()
-      setBootstrapApiRouting(true)
-      cancelBootstrapSessionTimeout()
-      startBootstrapSessionTimeout(true)
-      SessionTrace.mark('Bootstrap.tunnelReady')
-      return true
-    }
-
-    pushLog('Bootstrap', 'VPN timeout', 'E')
-    bootstrapActive = false
-    setBootstrapApiRouting(false)
-    clearTunnelApiBase()
-    await electron.vpnDisconnect?.({ fast: true })
-
-    if (escalateVkCredSession()) {
+      const bootCfg = attachVkCredLaunchParams(applyBootstrapWorkerCount(config, boot))
+      const dnsServers = getDnsOverrideServers()
+      const bootWithDns = dnsServers
+        ? { ...bootCfg, dns_override: dnsServers, wg_dns: dnsServers, server_ip: peer.ip, server_port: peer.port }
+        : { ...bootCfg, server_ip: peer.ip, server_port: peer.port }
+      const modeLabel = bootWithDns.vkAuthMode === 'vk-account' ? 'VK CALL' : 'VK Teams'
       pushLog(
         'Bootstrap',
-        `${ok === 'flood' ? 'flood' : 'timeout'} escalate → ${vkCredStrategyLabel(getEffectiveVkCredStrategy())}`,
+        `vpnConnect n=${bootWithDns.stream_count} hashes=${bootWithDns.vk_hashes?.length ?? 0} vk=${bootWithDns.vkAuthMode} peer=${peer.ip}`,
       )
-      continue
+      notifyStatus(
+        attempt === 0
+          ? 'Подключение канала…'
+          : `Запасной режим: ${modeLabel}…`,
+      )
+
+      const res = await electron.vpnConnect(bootWithDns).catch((error: Error) => ({
+        error: error?.message || 'Не удалось запустить временный VPN',
+      }))
+      if (runId !== bootstrapEnsureGeneration || res?.cancelled) return false
+      if (res?.error) {
+        pushLog('Bootstrap', `vpnConnect error: ${res.error}`, 'E')
+        await consumeFloodEscalateFlag()
+        if (escalateVkCredSession()) {
+          pushLog('Bootstrap', `escalate → ${vkCredStrategyLabel(getEffectiveVkCredStrategy())}`)
+          await electron.vpnDisconnect?.({ fast: true })
+          continue
+        }
+        void electron.vpnConnectionDiagnostics?.().catch(() => null)
+        notifyStatus(res.error)
+        return false
+      }
+
+      bootstrapActive = true
+      bootstrapExpired = false
+
+      const ok = await waitVpnReady(90_000, bootWithDns.stream_count ?? 9, true, bootWithDns.vkAuthMode)
+      if (runId !== bootstrapEnsureGeneration || !bootstrapActive) {
+        return false
+      }
+      if (ok === true) {
+        enableTunnelApi()
+        setBootstrapApiRouting(true)
+        const lastPeer = peerIndex === peers.length - 1
+        let apiOk = true
+        if (!lastPeer && electron.tunnelApiProbe) {
+          const probe = await electron.tunnelApiProbe().catch(() => ({ ok: false }))
+          apiOk = !!probe?.ok
+        }
+        if (runId !== bootstrapEnsureGeneration || !bootstrapActive) return false
+        if (apiOk) {
+          pushLog('Bootstrap', 'VPN ready')
+          lastBootstrapWgAddress = bootWithDns.assigned_ip || null
+          cancelBootstrapSessionTimeout()
+          startBootstrapSessionTimeout(true)
+          SessionTrace.mark('Bootstrap.tunnelReady')
+          return true
+        }
+        pushLog('Bootstrap', `API через ${peer.ip} молчит, следующая сота`, 'W')
+        bootstrapActive = false
+        setBootstrapApiRouting(false)
+        clearTunnelApiBase()
+        await electron.vpnDisconnect?.({ fast: true })
+        await waitUntilTunnelDown()
+        break
+      }
+
+      pushLog('Bootstrap', 'VPN timeout', 'E')
+      bootstrapActive = false
+      setBootstrapApiRouting(false)
+      clearTunnelApiBase()
+      await electron.vpnDisconnect?.({ fast: true })
+
+      if (escalateVkCredSession()) {
+        pushLog(
+          'Bootstrap',
+          `${ok === 'flood' ? 'flood' : 'timeout'} escalate → ${vkCredStrategyLabel(getEffectiveVkCredStrategy())}`,
+        )
+        continue
+      }
+      break
     }
-    break
   }
 
   void electron.vpnConnectionDiagnostics?.().catch(() => null)

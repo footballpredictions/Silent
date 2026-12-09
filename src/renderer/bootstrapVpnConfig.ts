@@ -40,6 +40,16 @@ export function pickBootstrapOverlay(cellIps: string[], hiveIp = SERVER_HOST, hi
   return { ip: hiveIp, port: hivePort, isHive: true as const }
 }
 
+export function listBootstrapPeers(): { ip: string; port: number; isHive: boolean }[] {
+  const urls = [...standbyApiBasesFromTheme(getCachedTheme()), ...BAKED_CELLS]
+  const peers: { ip: string; port: number; isHive: boolean }[] = []
+  for (const ip of cellIpsFromUrls(urls)) {
+    if (ip && ip !== SERVER_HOST) peers.push({ ip, port: SERVER_PORT, isHive: false })
+  }
+  peers.push({ ip: SERVER_HOST, port: SERVER_PORT, isHive: true })
+  return peers
+}
+
 export function buildLocalBootstrapConfig(vkHash: string, preLoginFingerprint: string): VpnConfigPayload {
   const fp = preLoginFingerprint.trim()
   const urls = [...standbyApiBasesFromTheme(getCachedTheme()), ...BAKED_CELLS]

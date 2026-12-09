@@ -6,6 +6,7 @@ const path = require('path')
 const fs = require('fs')
 const os = require('os')
 const net = require('net')
+const http = require('http')
 const { exec, execSync, execFile, spawn } = require('child_process')
 const { promisify } = require('util')
 const execAsync = promisify(exec)
@@ -954,6 +955,35 @@ function sleep(ms) {
 }
 
 /** TCP до шлюза API в туннеле. syncconf после соты часто оставляет 10.66.66.1 мёртвым. */
+/** Один GET /api/health. Молчание — сота не проксирует вход, без повторов и без публичного обхода. */
+function probeTunnelHttp(timeoutMs = 6000, target = {}) {
+  const host = target.host || '10.66.66.1'
+  const port = target.port || 8000
+  return new Promise((resolve) => {
+    let done = false
+    const finish = (ok) => {
+      if (done) return
+      done = true
+      resolve(ok)
+    }
+    const req = http.get({
+      host,
+      port,
+      path: '/api/health',
+      timeout: timeoutMs,
+    }, (res) => {
+      res.resume()
+      const status = res.statusCode || 0
+      finish(status >= 200 && status < 500)
+    })
+    req.on('timeout', () => {
+      req.destroy()
+      finish(false)
+    })
+    req.on('error', () => finish(false))
+  })
+}
+
 function probeTunnelGateway(timeoutMs = 2500) {
   return new Promise((resolve) => {
     const sock = net.connect({ host: '10.66.66.1', port: 8000 })
@@ -1810,6 +1840,7 @@ module.exports = {
   WG_MTU_GAME,
   applyWireGuardConfig,
   probeTunnelGateway,
+  probeTunnelHttp,
   addServerBypassRoutes,
   turnIpsFromLog,
   noteTurnEndpointFromLog,

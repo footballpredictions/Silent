@@ -4,6 +4,9 @@ const {
   cellIpsFromUrls,
   pickBootstrapOverlay,
   isHiveBootstrapIp,
+  bootstrapPeers,
+  chooseBootstrapPeer,
+  nextBootstrapPeer,
 } = require('../src/main/vpn/bootstrapOverlay')
 
 describe('pickBootstrapOverlay', () => {
@@ -39,6 +42,31 @@ describe('cellIpsFromUrls', () => {
       'http://192.177.26.38:9100',
     ])
     assert.deepEqual(ips, ['87.58.213.193', '78.17.74.27'])
+  })
+})
+
+describe('bootstrapPeers', () => {
+  const peers = bootstrapPeers({
+    hiveIp: '89.125.188.100',
+    hivePort: 56000,
+    cellIps: ['87.58.213.193', '78.17.74.27'],
+  })
+
+  it('tries the cells in order and the hive last', () => {
+    assert.deepEqual(peers.map((p) => p.ip), ['87.58.213.193', '78.17.74.27', '89.125.188.100'])
+    assert.equal(peers[2].isHive, true)
+  })
+
+  it('keeps a requested later cell instead of forcing the first', () => {
+    assert.equal(chooseBootstrapPeer(peers, '78.17.74.27').ip, '78.17.74.27')
+    assert.equal(chooseBootstrapPeer(peers, '').ip, '87.58.213.193')
+    assert.equal(chooseBootstrapPeer(peers, '1.2.3.4').ip, '87.58.213.193')
+  })
+
+  it('moves on when the current cell does not answer the API', () => {
+    assert.equal(nextBootstrapPeer(peers, '87.58.213.193').ip, '78.17.74.27')
+    assert.equal(nextBootstrapPeer(peers, '78.17.74.27').ip, '89.125.188.100')
+    assert.equal(nextBootstrapPeer(peers, '89.125.188.100'), null)
   })
 })
 

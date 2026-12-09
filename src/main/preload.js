@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     platform: process.platform === 'linux' ? 'linux' : process.platform === 'darwin' ? 'mac' : 'pc',
   }),
   tunnelApiRequest: (payload) => ipcRenderer.invoke('tunnel-api-request', payload),
+  tunnelApiProbe: () => ipcRenderer.invoke('tunnel-api-probe'),
   setStandbyApiBases: (urls) => ipcRenderer.invoke('set-standby-api-bases', urls),
   olcrtc2ApiViaSocks: (payload) => ipcRenderer.invoke('olcrtc2-api-via-socks', payload),
   downloadUpdate: (url, filename) => ipcRenderer.invoke('app-update-download', { url, filename }),

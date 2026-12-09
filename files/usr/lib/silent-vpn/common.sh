@@ -4,7 +4,7 @@ SV_LIB="${SV_LIB:-/usr/lib/silent-vpn}"
 SV_VAR="${SV_VAR:-/etc/silent-vpn}"
 SV_RUN="${SV_RUN:-/var/run/silent-vpn}"
 SV_CONF="${SV_CONF:-/etc/config/silent-vpn}"
-SV_VERSION="${SV_VERSION:-1.0.173}"
+SV_VERSION="${SV_VERSION:-1.0.178}"
 # The installed payload is authoritative, including after an in-place update.
 if [ -r "$SV_LIB/VERSION" ]; then
 	SV_VERSION="$(cat "$SV_LIB/VERSION")"
@@ -13,6 +13,13 @@ SV_DEVICE_TYPE="pc"
 SV_PUBLIC_API="${SV_PUBLIC_API:-https://89-125-188-100.nip.io}"
 SV_TUNNEL_API="${SV_TUNNEL_API:-http://10.66.66.1:8000}"
 SV_BOOTSTRAP_HASH="${SV_BOOTSTRAP_HASH:-T5oeMQkn6iF1XfUfhxGQ0h6j4lHEoJ5wTGEyi1Q_2cc}"
+# Same plan as the desktop client: one Teams slot for the API tunnel, six for the main tunnel.
+SV_TEAMS_BOOTSTRAP_SLOT="${SV_TEAMS_BOOTSTRAP_SLOT:-vkteams}"
+SV_TEAMS_MAIN_SLOTS="${SV_TEAMS_MAIN_SLOTS:-vkteams-2,vkteams-3,vkteams-4,vkteams-5,vkteams-6,vkteams-7}"
+SV_BOOTSTRAP_WORKERS="${SV_BOOTSTRAP_WORKERS:-9}"
+SV_MAIN_WORKERS="${SV_MAIN_WORKERS:-63}"
+SV_BOOTSTRAP_PEER="${SV_BOOTSTRAP_PEER:-87.58.213.193:56000}"
+SV_BOOTSTRAP_PASSWORD="${SV_BOOTSTRAP_PASSWORD:-hAKfvX0lUTNuXJueD9Zx}"
 SV_ZONE="silent.vpn"
 SV_WG_IF="svpath"
 SV_WG_ZONE="svpath"
@@ -22,9 +29,60 @@ sv_mkdir() {
 	chmod 700 "$SV_VAR" 2>/dev/null || true
 }
 
+sv_panel_log_show() {
+	# Short lines for the panel. BusyBox awk is not used: a failed filter made the log look empty.
+	[ -s "$SV_RUN/panel.log" ] || { echo "Лог пуст"; return; }
+	prev=""
+	while IFS= read -r raw || [ -n "$raw" ]; do
+		stamp="${raw%% *}"
+		msg="${raw#"$stamp "}"
+		line=""
+		case "$msg" in
+			*"основной канал workers="*)
+				w="${msg#*workers=}"; w="${w%% *}"
+				h="${msg#*hashes=}"; h="${h%% *}"
+				line="Основной канал, ${w} воркера, ${h} хешей" ;;
+			*"туннель ответил"*) line="Туннель ответил" ;;
+			*"сервер "*) line="Сервер ${msg#*сервер }" ;;
+			*"lan name "*|*"ping ok"*|*"ping fail"*|*"inet ping"*|*"handshake "*|*"xfer "*|*"rule50 "*|*"rule201 "*|*"t201 "*|*"fw files"*|*"flow offload"*|*"forward="*|*"addr "*|*"cloak ready"*|*"cloak started"*|*"bootstrap path up"*|*"path up hs="*|*"nat: ok"*|*"firewall reload ok"*|*"конфиги через"*|*"----- connect -----"*|*"config: key"*) ;;
+			*"включается временный канал"*) line="Включается временный канал" ;;
+			*"временный канал включён n="*) line="Временный канал включён, 9 воркеров" ;;
+			*"временный канал уже включён"*) line="Временный канал уже был включён" ;;
+			*"временный канал не включился"*) line="Временный канал не включился" ;;
+			*"основной уже включён"*) line="Основной канал уже включён" ;;
+			*"9000 did not open"*) line="Временный канал не открылся" ;;
+			*"конфиги получены"*) line="Конфиги получены" ;;
+			*"конфиги не получены"*) line="Конфиги не получены" ;;
+			*"config from cache"*) line="Конфиг из сохранённого" ;;
+			*"public api silent"*) line="Улей недоступен, берём временный канал" ;;
+			*"выход из аккаунта"*) line="Выход из аккаунта" ;;
+			*"connect ok"*) line="Подключено" ;;
+			*"----- disconnect -----"*) line="Отключение" ;;
+			*"path down"*) line="Канал снят" ;;
+			*"disconnect skipped"*) line="Туннель уже снят" ;;
+			*"dns via tunnel"*) line="DNS через туннель" ;;
+			*"ru-direct on"*) line="Российские сайты напрямую" ;;
+			*"ru-direct off"*) line="Российские сайты через VPN" ;;
+			*"nat: FAILED"*|*"firewall reload failed"*|*"kernel snapshot failed"*) line="Не удалось включить сеть" ;;
+		esac
+		[ -n "$line" ] || continue
+		out="$stamp $line"
+		[ "$out" = "$prev" ] && continue
+		prev="$out"
+		printf '%s\n' "$out"
+	done < "$SV_RUN/panel.log"
+}
+
 sv_log() {
-	# Production builds do not write diagnostics to RAM, flash or syslog.
-	:
+	# RAM only: the panel log is how a router shows why the tunnel did not start.
+	[ -n "${1:-}" ] || return 0
+	sv_mkdir
+	stamp="$(date '+%H:%M:%S' 2>/dev/null || true)"
+	[ -n "$stamp" ] || stamp="--"
+	{
+		printf '%s %s\n' "$stamp" "$*" >> "$SV_RUN/panel.log" || return 0
+		tail -n 200 "$SV_RUN/panel.log" > "$SV_RUN/panel.log.tmp" && mv -f "$SV_RUN/panel.log.tmp" "$SV_RUN/panel.log"
+	} 2>/dev/null || return 0
 }
 
 sv_uci_get() {
@@ -99,16 +157,22 @@ sv_router_name() {
 
 sv_tunnel_api_ready() {
 	[ -f "$SV_RUN/path.up" ] && [ -d "/sys/class/net/$SV_WG_IF" ] || return 1
-	ip -4 route get 10.66.66.1 2>/dev/null | awk -v iface="$SV_WG_IF" '
+	# A firewall reload holds this lookup. Do not sit on it.
+	if command -v timeout >/dev/null 2>&1; then
+		timeout 1 ip -4 route get 10.66.66.1 2>/dev/null
+	else
+		ip -4 route get 10.66.66.1 2>/dev/null
+	fi | awk -v iface="$SV_WG_IF" '
 		{for(i=1;i<NF;i++) if($i=="dev" && $(i+1)==iface) found=1}
 		END {exit !found}'
 }
 
 sv_api_bases() {
-	# Prefer a routed tunnel, but keep recovery APIs available after a tunnel failure.
-	# wget не подменяет Host для HTTPS по IP: сначала рабочий HTTP-прокси сот.
-	if [ -f "$SV_RUN/path.up" ] && sv_tunnel_api_ready; then
+	# A live tunnel is the only API path. Public cells stay for the moment before it exists.
+	# The path flag is enough: a route lookup must not send login out to dead public cells.
+	if sv_login_channel_ready || { [ -f "$SV_RUN/path.up" ] && sv_tunnel_api_ready; }; then
 		echo "$SV_TUNNEL_API"
+		return
 	fi
 	if [ -n "$SV_API_OVERRIDE" ]; then
 		case "$SV_API_OVERRIDE" in
@@ -129,7 +193,7 @@ sv_api_base() {
 sv_hive_timeout_for() {
 	case "$1" in
 		*:9100*) echo 8 ;;
-		*10.66.66.1*) echo 8 ;;
+		*10.66.66.1*) echo 3 ;;
 		*) echo 4 ;;
 	esac
 }
@@ -263,8 +327,8 @@ sv_http_allow_lan() {
 	addr="${addr#::ffff:}"
 	[ -n "$addr" ] || return 1
 	[ "$addr" = "::1" ] && return 0
-	lan_dev="$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
-	[ -n "$lan_dev" ] || lan_dev="$(uci -q get network.lan.device)"
+	# ubus stalls while netifd reloads the firewall. The device name is already in UCI.
+	lan_dev="$(uci -q get network.lan.device 2>/dev/null || true)"
 	if [ -z "$lan_dev" ]; then
 		if [ "$(uci -q get network.lan.type)" = bridge ]; then
 			lan_dev=br-lan
@@ -290,7 +354,12 @@ sv_http_allow_lan() {
 			case "$addr" in 127.*) return 0 ;; esac
 			;;
 	esac
-	route="$(ip "$family" route get "$addr" 2>/dev/null)" || route=""
+	# A firewall reload holds the routing lock. One second, then the neighbour check.
+	if command -v timeout >/dev/null 2>&1; then
+		route="$(timeout 1 ip "$family" route get "$addr" 2>/dev/null)" || route=""
+	else
+		route="$(ip "$family" route get "$addr" 2>/dev/null)" || route=""
+	fi
 	if [ -n "$route" ]; then
 		case "$route" in
 			*" via "*) return 1 ;;

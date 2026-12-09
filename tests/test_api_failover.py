@@ -31,7 +31,7 @@ class ApiFailoverTests(unittest.TestCase):
 
 @unittest.skipUnless(SHELL, "POSIX shell required for API transport scenarios")
 class ApiTransportTests(unittest.TestCase):
-    def request(self, successful_base, tunnel_up=False, *, failed_with_body=False, method="GET", tunnel_ready=True):
+    def request(self, successful_base, tunnel_up=False, *, failed_with_body=False, method="GET", tunnel_ready=True, expect_success=True):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
             if tunnel_up:
@@ -85,41 +85,47 @@ cat "$response"
                 [SHELL, "-c", script], env=environment, text=True,
                 capture_output=True, timeout=10, check=True,
             )
-            self.assertEqual(result.stdout, '{"ok":true}')
-            self.assertEqual((run / "http.code").read_text().strip(), "200")
-            return (run / "attempts").read_text().splitlines()
+            code = (run / "http.code").read_text().strip()
+            if expect_success:
+                self.assertEqual(result.stdout, '{"ok":true}')
+                self.assertEqual(code, "200")
+            return (run / "attempts").read_text().splitlines(), code
 
     def test_reachable_cell_does_not_wait_for_public_hive(self):
-        self.assertEqual(self.request("http://87.58.213.193:9100"), [
+        attempts, _ = self.request("http://87.58.213.193:9100")
+        self.assertEqual(attempts, [
             "http://87.58.213.193:9100/api/users/me 8",
         ])
 
     def test_failed_first_cell_uses_second_before_public_hive(self):
-        self.assertEqual(self.request("http://78.17.74.27:9100"), [
+        attempts, _ = self.request("http://78.17.74.27:9100")
+        self.assertEqual(attempts, [
             "http://87.58.213.193:9100/api/users/me 8",
             "http://78.17.74.27:9100/api/users/me 8",
         ])
 
     def test_active_vpn_uses_only_its_tunnel_gateway(self):
-        self.assertEqual(self.request("http://10.66.66.1:8000", tunnel_up=True), [
+        attempts, _ = self.request("http://10.66.66.1:8000", tunnel_up=True)
+        self.assertEqual(attempts, [
             "http://10.66.66.1:8000/api/users/me 8",
         ])
 
-    def test_stale_tunnel_marker_still_allows_login_api_via_cell(self):
-        self.assertEqual(self.request("http://87.58.213.193:9100", tunnel_up=True), [
-            "http://10.66.66.1:8000/api/users/me 8",
-            "http://87.58.213.193:9100/api/users/me 8",
-        ])
+    def test_live_tunnel_does_not_walk_public_when_gateway_is_silent(self):
+        attempts, code = self.request("http://87.58.213.193:9100", tunnel_up=True, expect_success=False)
+        self.assertEqual(attempts, ["http://10.66.66.1:8000/api/users/me 8"])
+        self.assertEqual(code, "000")
 
     def test_missing_tunnel_interface_skips_dead_gateway(self):
-        self.assertEqual(self.request("http://87.58.213.193:9100", tunnel_up=True, tunnel_ready=False), [
+        attempts, _ = self.request("http://87.58.213.193:9100", tunnel_up=True, tunnel_ready=False)
+        self.assertEqual(attempts, [
             "http://87.58.213.193:9100/api/users/me 8",
         ])
 
     def test_transient_error_body_does_not_stop_get_or_post_failover(self):
         for method in ("GET", "POST"):
             with self.subTest(method=method):
-                self.assertEqual(self.request("http://78.17.74.27:9100", failed_with_body=True, method=method), [
+                attempts, _ = self.request("http://78.17.74.27:9100", failed_with_body=True, method=method)
+                self.assertEqual(attempts, [
                     "http://87.58.213.193:9100/api/users/me 8",
                     "http://78.17.74.27:9100/api/users/me 8",
                 ])

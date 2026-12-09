@@ -119,7 +119,7 @@ def package_info(path: Path, arch: str, version: str) -> dict:
         unpacked = sum(((m.size + 4095) // 4096) * 4096 for m in archive if m.isfile())
         build_id = json.load(archive.extractfile("silent-vpn/PACKAGE.json"))["build_id"]
     with path.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = hashlib.sha256(stream.read()).hexdigest()
     return {"arch": arch, "version": version, "filename": path.name,
             "size": path.stat().st_size, "unpacked_size": unpacked,
             "sha256": digest, "build_id": build_id}

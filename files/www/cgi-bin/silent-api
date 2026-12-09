@@ -37,7 +37,7 @@ BODY="$(read_body)"
 if [ -d "$SV_RUN/update.lock" ] && [ -f "$SV_LIB/update.sh" ]; then
 	. "$SV_LIB/update.sh"
 	case "$OP:$REQUEST_METHOD" in
-		connect:*|disconnect:*|logout:*|server:POST|exclusions:POST|dns:POST)
+		connect:*|disconnect:*|logout:*|prepare:POST|prepare-cancel:POST|server:POST|exclusions:POST|dns:POST)
 			if sv_update_busy; then
 				json_out 409 '{"detail":"Дождитесь завершения обновления"}'
 				exit 0
@@ -118,7 +118,7 @@ case "$OP" in
 		json_out 200 "$(cat "$f")"
 		;;
 	logout)
-		# Keep VPN up; only drop Hive tokens. Browser clears its own panel unlock.
+		# Account tunnel comes down. The login screen gets the temporary channel.
 		sv_panel_logout
 		if sv_session_connected; then
 			json_out 200 '{"ok":true,"connected":true}'
@@ -126,20 +126,103 @@ case "$OP" in
 			json_out 200 '{"ok":true,"connected":false}'
 		fi
 		;;
-	connect)
-		require_session
-		if sv_connect_full; then
-			json_out 200 '{"ok":true,"connected":true}'
+	prepare)
+		if [ "$REQUEST_METHOD" != POST ]; then
+			json_out 405 '{"detail":"Method not allowed"}'
 		else
-			json_out 502 '{"detail":"Не удалось поднять туннель"}'
+			json_out 200 "$(silent-vpn-ctl prepare-start)"
 		fi
 		;;
-	log|log-clear)
+	gate)
+		if [ "$REQUEST_METHOD" != POST ]; then
+			json_out 405 '{"detail":"Method not allowed"}'
+		else
+			json_out 200 "$(silent-vpn-ctl gate)"
+		fi
+		;;
+	call-in)
+		if [ "$REQUEST_METHOD" = POST ]; then
+			token="$(printf '%s' "$BODY" | jsonfilter -e '@.token' 2>/dev/null || true)"
+			flag="$(printf '%s' "$BODY" | jsonfilter -e '@.on' 2>/dev/null || true)"
+			if [ "$flag" = "false" ]; then
+				sv_call_in_off
+			elif [ -n "$token" ]; then
+				if ! sv_call_in_begin "$token"; then
+					json_out 200 '{"ok":false,"detail":"Адрес страницы VK без постоянного входа"}'
+					exit 0
+				fi
+			else
+				json_out 200 '{"ok":false,"detail":"Нет входа VK"}'
+				exit 0
+			fi
+		fi
+		json_out 200 "$(sv_call_in_status)"
+		;;
+	vk)
+		sv_mkdir
+		if [ "$REQUEST_METHOD" = POST ]; then
+			printf '%s' "$BODY" > "$SV_RUN/vk.post"
+		else
+			: > "$SV_RUN/vk.post"
+		fi
+		raw=""
+		case "${QUERY_STRING:-}" in
+			u=*|*\&u=*)
+				raw="${QUERY_STRING#*u=}"
+				raw="${raw%%&*}"
+				;;
+		esac
+		if [ -n "$raw" ]; then
+			sv_vk_open "$(sv_urldecode "$raw")" 0 "$REQUEST_METHOD"
+		elif printf '%s' "${QUERY_STRING:-}" | grep -q 'app_id=7793118'; then
+			sv_vk_open "https://id.vk.com/auth?${QUERY_STRING}" 0 "$REQUEST_METHOD"
+		else
+			sv_vk_open "$SV_VK_AUTHORIZE" 1 "$REQUEST_METHOD"
+		fi
+		;;
+	vk-wait)
+		json_out 200 "$(sv_vk_wait)"
+		;;
+	prepare-status)
+		json_out 200 "$(silent-vpn-ctl prepare-status)"
+		;;
+	prepare-cancel)
+		if [ "$REQUEST_METHOD" != POST ]; then
+			json_out 405 '{"detail":"Method not allowed"}'
+		else
+			json_out 200 "$(silent-vpn-ctl prepare-cancel)"
+		fi
+		;;
+	connect)
+		require_session
+		# Answer before firewall and dnsmasq restart. Those drop this HTTP
+		# connection and the browser shows "Failed to fetch".
+		if [ -f "$SV_RUN/connecting" ]; then
+			json_out 200 '{"ok":true,"started":true,"connected":false}'
+		else
+			touch "$SV_RUN/connecting"
+			(
+				trap '' HUP INT TERM
+				sv_connect_full
+			) </dev/null >/dev/null 2>&1 &
+			disown 2>/dev/null || true
+			json_out 200 '{"ok":true,"started":true,"connected":false}'
+		fi
+		;;
+	log)
 		echo "Status: 200"
 		echo "Content-Type: text/plain; charset=utf-8"
 		echo "Cache-Control: no-store"
 		echo
-		echo "Лог отключён"
+		sv_panel_log_show
+		;;
+	log-clear)
+		: > "$SV_RUN/panel.log"
+		echo "Status: 200"
+		echo "Content-Type: text/plain; charset=utf-8"
+		echo "Cache-Control: no-store"
+		echo
+		echo "Лог очищен"
 		;;
 	disconnect)
 		require_session
@@ -215,8 +298,20 @@ case "$OP" in
 				exit 0
 			fi
 		fi
-		json_out 200 "$(printf '{"ru_direct":%s}' \
-			"$([ "$(uci -q get silent-vpn.main.ru_direct 2>/dev/null)" = 1 ] && echo true || echo false)")"
+		if [ "$(uci -q get silent-vpn.main.ru_direct 2>/dev/null)" = 1 ]; then
+			ru=true
+			if [ -s "$SV_RUN/policy.applied" ]; then
+				delivery=received
+			elif [ -f "$SV_RUN/connected" ] || [ -f "$SV_RUN/path.up" ]; then
+				delivery=loading
+			else
+				delivery=waiting
+			fi
+		else
+			ru=false
+			delivery=waiting
+		fi
+		json_out 200 "$(printf '{"ru_direct":%s,"delivery":"%s"}' "$ru" "$delivery")"
 		;;
 	servers)
 		require_session

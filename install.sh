@@ -126,6 +126,7 @@ install_deps() {
 	fi
 	sv_pkg_update
 	sv_pkg_add $DEPS
+	sv_pkg_add curl || echo "curl не установлен. CALL IN попросит поставить панель ещё раз."
 	install_dns_nftset
 }
 

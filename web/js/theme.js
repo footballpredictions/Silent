@@ -93,6 +93,10 @@ export function palette(theme, mode) {
     primary: pick("dark_primary_color", lightPrimary, invert(lightPrimary, "#FFFFFF")),
     fontFamily: `${font}, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`,
     appTitle: resolveAppName(t.app_name).toUpperCase(),
+    barTrack: pick("dark_update_bar_background_color", hex(t.update_bar_background_color, "#E5E7EB"), "#2A2A32"),
+    barFill: pick("dark_update_bar_progress_color", hex(t.update_bar_progress_color, "#1D4ED8"), "#60A5FA"),
+    launchTrack: dark ? "#27272A" : "#E5E7EB",
+    launchFill: dark ? "#E5E7EB" : "#111827",
     logoUrl: resolveAssetUrl(t.logo_url),
     homeBgUrl: resolveAssetUrl(t.home_bg_image_url),
     dark,
@@ -116,6 +120,10 @@ export function applyPalette(ui) {
     "--sv-btn-fg": ui.btnFg,
     "--sv-toggle-on": ui.toggleOn,
     "--sv-toggle-off": ui.toggleOff,
+    "--sv-bar-track": ui.barTrack,
+    "--sv-bar-fill": ui.barFill,
+    "--sv-launch-track": ui.launchTrack,
+    "--sv-launch-fill": ui.launchFill,
     "--sv-font": ui.fontFamily,
   };
   Object.entries(map).forEach(([k, v]) => root.style.setProperty(k, v));

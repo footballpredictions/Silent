@@ -338,8 +338,12 @@ sv_ru_apply_inner() {
 	sv_ru_ensure_route || return 1
 	sv_ru_write_dns || return 1
 	sv_ru_restore_sets || return 1
-	sv_ru_seed_vpn_ips
-	sv_ru_snapshot_sets
+	# Address lookups for already-cached sites finish after the toggle turns green.
+	(
+		trap '' HUP
+		sv_ru_seed_vpn_ips
+		sv_ru_snapshot_sets
+	) >/dev/null 2>&1 &
 	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || return 1
 	if [ -s "$SV_VAR/routing-policy.json" ]; then
 		jsonfilter -i "$SV_VAR/routing-policy.json" -e '@.revision' > "$SV_RUN/policy.applied"

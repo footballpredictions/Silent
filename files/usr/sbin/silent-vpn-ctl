@@ -20,6 +20,8 @@ case "$cmd" in
 		printf '"lan_url":"%s",' "$(sv_lan_url)"
 		printf '"router_name":"%s",' "$(sv_router_name)"
 		printf '"connected":%s,' "$(sv_session_connected && echo true || echo false)"
+		printf '"connecting":%s,' "$([ -f "$SV_RUN/connecting" ] && echo true || echo false)"
+		printf '"channel":%s,' "$(sv_login_channel_ready && echo true || echo false)"
 		printf '"device_id":"%s",' "$(cat "$SV_VAR/device_id" 2>/dev/null | tr -cd 'a-fA-F0-9-')"
 		printf '"session":%s,' "$(sv_session_active && echo true || echo false)"
 		printf '"cloak":%s,' "$(sv_cloak_available && echo true || echo false)"
@@ -51,6 +53,18 @@ case "$cmd" in
 		;;
 	me)
 		sv_hive_me
+		;;
+	gate)
+		sv_gate_up
+		;;
+	prepare-start)
+		sv_prepare_start
+		;;
+	prepare-status)
+		sv_prepare_status
+		;;
+	prepare-cancel)
+		sv_prepare_cancel
 		;;
 	connect)
 		sv_connect_full

@@ -119,17 +119,24 @@ sv_fetch() {
 			case "$SHA256" in *[!0-9a-f]*) ;; *) release=1 ;; esac
 		fi ;;
 	esac
+	# github.io answers from this network when the hive and github.com do not.
+	if [ "$release" = 1 ]; then
+		filename="${url##*/}"
+		if sv_fetch_once "https://silentvpn3.github.io/openwrt/$filename" "$out" && sv_package_matches "$out"; then
+			return 0
+		fi
+	fi
 	if sv_fetch_once "$url" "$out"; then
 		if [ "$release" = 0 ] || sv_package_matches "$out"; then return 0; fi
 	fi
 	if [ "$release" = 1 ]; then
 		filename="${url##*/}"
 		for mirror in \
-			"https://89-125-188-100.nip.io:2083/update/openwrt/$filename" \
 			"http://87.58.213.193:9100/api/updates/download/openwrt?arch=$slot" \
 			"http://78.17.74.27:9100/api/updates/download/openwrt?arch=$slot" \
 			"http://192.177.26.38:9100/api/updates/download/openwrt?arch=$slot" \
 			"http://89.37.192.241:9100/api/updates/download/openwrt?arch=$slot" \
+			"https://89-125-188-100.nip.io:2083/update/openwrt/$filename" \
 			"https://89-125-188-100.nip.io/update/openwrt/$filename"; do
 			if sv_fetch_once "$mirror" "$out" && sv_package_matches "$out"; then return 0; fi
 		done

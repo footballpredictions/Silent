@@ -55,6 +55,7 @@ sv_hive_wget() {
 			wget -O "$out" --timeout="$timeout" \
 				--header="Content-Type: application/json" \
 				--header="X-App-Version: $SV_VERSION" \
+				--header="X-Device-Owned-Hashes: 1" \
 				--header="Authorization: Bearer $token" \
 				--post-file="$body" \
 				"$url" >"$errf" 2>&1
@@ -62,6 +63,7 @@ sv_hive_wget() {
 			wget -O "$out" --timeout="$timeout" \
 				--header="Content-Type: application/json" \
 				--header="X-App-Version: $SV_VERSION" \
+				--header="X-Device-Owned-Hashes: 1" \
 				--post-file="$body" \
 				"$url" >"$errf" 2>&1
 		fi
@@ -69,12 +71,14 @@ sv_hive_wget() {
 	elif [ -n "$token" ]; then
 		wget -O "$out" --timeout="$timeout" \
 			--header="X-App-Version: $SV_VERSION" \
+			--header="X-Device-Owned-Hashes: 1" \
 			--header="Authorization: Bearer $token" \
 			"$url" >"$errf" 2>&1
 		st=$?
 	else
 		wget -O "$out" --timeout="$timeout" \
 			--header="X-App-Version: $SV_VERSION" \
+			--header="X-Device-Owned-Hashes: 1" \
 			"$url" >"$errf" 2>&1
 		st=$?
 	fi
@@ -119,12 +123,14 @@ sv_hive_method() {
 			wget -O "$out" --timeout="$to" --method="$method" \
 				--header="Content-Type: application/json" \
 				--header="X-App-Version: $SV_VERSION" \
+				--header="X-Device-Owned-Hashes: 1" \
 				--header="Authorization: Bearer $token" \
 				--body-file="$tmp" \
 				"${base}${path}" >"$errf" 2>&1
 		else
 			wget -O "$out" --timeout="$to" --method="$method" \
 				--header="X-App-Version: $SV_VERSION" \
+				--header="X-Device-Owned-Hashes: 1" \
 				--header="Authorization: Bearer $token" \
 				"${base}${path}" >"$errf" 2>&1
 		fi

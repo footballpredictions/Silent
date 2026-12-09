@@ -53,8 +53,13 @@ printf '%s  package.tgz\n' "$SHA256" | sha256sum -c -
     def test_github_timeout_uses_verified_existing_api_mirror(self):
         result, attempts=self.run_download()
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertTrue(any('/api/updates/download/openwrt?' in url or '/update/openwrt/' in url
-                            for url in attempts))
+        pages = [i for i, url in enumerate(attempts) if url.startswith('https://silentvpn3.github.io/openwrt/')]
+        hive = [i for i, url in enumerate(attempts) if '89-125-188-100' in url]
+        self.assertTrue(pages, attempts)
+        self.assertTrue(not hive or pages[0] < hive[0])
+        self.assertTrue(any('silentvpn3.github.io/openwrt/' in url
+                            or '/api/updates/download/openwrt?' in url
+                            or '/update/openwrt/' in url for url in attempts))
 
     def test_corrupt_mirror_cannot_be_installed(self):
         result, _=self.run_download(corrupt=True)

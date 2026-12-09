@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 const base = process.argv[1];
 const modules = {};
-for (const file of ['servers', 'subscription']) {
+for (const file of ['servers', 'subscription', 'theme']) {
   modules[file] = await import('data:text/javascript;base64,' +
     Buffer.from(fs.readFileSync(`${base}/web/js/${file}.js`)).toString('base64'));
 }
@@ -30,21 +30,28 @@ function panel({local = storage(), tab = storage(new Map([['sv-panel-session','1
   const app = node(), timers = [], listeners = {};
   const document = {hidden:false, visibilityState:'visible', body:node(),
     getElementById:()=>app, addEventListener:(name, fn)=>{listeners[name]=fn;}};
+  const win = {addEventListener:(name, fn)=>{listeners[name]=fn;},
+    prompt:(msg, initial)=>(initial && String(initial).trim()) || 'Renamed', confirm:()=>true,
+    lastOpen:'', popup:null};
+  win.open = (url) => { win.lastOpen = String(url || ''); win.popup = {closed:false, close(){ win.popup.closed = true; }, location:{href:''}}; return win.popup; };
   const context = vm.createContext({console, document, localStorage:local,
     sessionStorage:tab, location:{hostname:'router.test'},
-    window:{addEventListener:(name, fn)=>{listeners[name]=fn;},
-      prompt:(msg, initial)=>(initial && String(initial).trim()) || 'Renamed', confirm:()=>true},
+    window:win, open:win.open,
     setTimeout, clearTimeout, setInterval:fn=>{timers.push(fn);return timers.length;},
     clearInterval(){}, ...modules.servers, ...modules.subscription,
-    palette:()=>({}), applyPalette(){}, mountToggleSnake(){}, toggleMarkup:()=>'',
+    palette:modules.theme.palette, applyPalette(){}, mountToggleSnake(){}, toggleMarkup:()=>'',
     api:{status:async()=>({session:true,connected:true}), theme:async()=>({}),
       servers:async()=>({}), dns:async()=>({}), exclusions:async()=>({}),
       profile:async()=>profile, login:async()=>({profile,connected:true}),
+      gate:async()=>({ready:true,line:'временный канал включён'}),
+      prepareStart:async()=>({phase:'done',configs:true,line:'конфиги получены'}),
+      prepareStatus:async()=>({phase:'done',configs:true,line:'конфиги получены'}),
+      prepareCancel:async()=>({phase:'done',configs:false,line:'конфиги не получены'}),
       logout:async()=>({ok:true}), renameDevice:async()=>({}), deleteDevice:async()=>({}),
       ...api},
   });
-  vm.runInContext(source + '\nglobalThis.panel={state,boot,login,logout,handle,toggleVpn};', context);
-  return {...context.panel, app, timers, listeners, api:context.api, document};
+  vm.runInContext(source + '\nwindow.open = open;\nglobalThis.panel={state,boot,login,logout,handle,toggleVpn};', context);
+  return {...context.panel, app, timers, listeners, api:context.api, document, win};
 }
 '''
 
@@ -136,6 +143,196 @@ assert.equal(p.state.connected, true);
 const p = panel({tab:storage()}); await p.boot();
 assert.equal(p.state.session, null);
 assert.ok(p.app.innerHTML.includes('data-act="login"'));
+''')
+
+    def test_login_does_not_show_the_boot_animation(self):
+        self.run_panel(r'''
+let sawSplash = false;
+const p = panel({tab: storage(), api: {
+  status: async () => ({session: false, connected: false}),
+  prepareStart: async () => { if (p.state.splash) sawSplash = true; return {phase:'running'}; },
+  prepareStatus: async () => { if (p.state.splash) sawSplash = true; return {phase:'done', configs:true}; },
+}});
+await p.boot();
+assert.equal(p.state.splash, false);
+p.state.email = 'fixture@example.test';
+p.state.password = 'fixture-password';
+await p.login();
+assert.equal(sawSplash, false);
+assert.equal(p.state.splash, false);
+assert.equal(p.state.profile.email, profile.email);
+assert.ok(!p.app.innerHTML.includes('launch-track'));
+''')
+
+    def test_toggle_treats_a_dropped_connect_as_up_when_the_tunnel_answers(self):
+        self.run_panel(r'''
+let polls = 0;
+const p = panel({api: {
+  status: async () => ({session: true, connected: false, connecting: false, channel: true}),
+  connect: async () => { throw new Error('Failed to fetch'); },
+}});
+await p.boot();
+p.state.profile = {...profile, subscription: {is_active: true}};
+p.state.connected = false;
+p.api.status = async () => {
+  polls += 1;
+  if (polls < 2) throw new Error('Failed to fetch');
+  return {session: true, connected: true, connecting: false};
+};
+await p.handle('toggle');
+assert.equal(p.state.connected, true);
+assert.equal(p.state.error, '');
+assert.ok(!String(p.state.error).includes('Failed to fetch'));
+''')
+
+    def test_restored_session_stays_on_the_animation_until_account_data_arrives(self):
+        self.run_panel(r'''
+let releaseProfile;
+let saw = {profile:false, servers:false, prepare:false};
+const p = panel({api: {
+  status: async () => ({session: true, connected: false, channel: true}),
+  gate: async () => ({ready: true, line: 'временный канал включён'}),
+  profile: () => new Promise((done) => { releaseProfile = () => { saw.profile = p.state.splash; done(profile); }; }),
+  servers: async () => { saw.servers = p.state.splash; return {servers:[{slot:'server1', title:'One'}], selected_server:'server1'}; },
+  prepareStart: async () => { saw.prepare = p.state.splash; return {phase:'running'}; },
+  prepareStatus: async () => ({phase:'done', configs:true, line:'конфиги получены'}),
+}});
+const pending = p.boot();
+await new Promise((done) => setTimeout(done, 300));
+assert.equal(p.state.splash, true);
+assert.ok(p.app.innerHTML.includes('launch-track'));
+assert.equal(p.state.profile, null);
+releaseProfile();
+await pending;
+assert.equal(saw.profile, true);
+assert.equal(saw.servers, true);
+assert.equal(saw.prepare, true);
+assert.equal(p.state.splash, false);
+assert.equal(p.state.profile.email, profile.email);
+assert.equal(p.state.servers.selected_server, 'server1');
+''')
+
+    def test_login_opens_the_menu_without_waiting_for_configs(self):
+        self.run_panel(r'''
+let release;
+const p = panel({tab: storage(), api: {
+  status: async () => ({session: false, connected: false, channel: true}),
+  login: async () => ({ok: true, profile, connected: false}),
+  prepareStatus: () => new Promise((done) => { release = done; }),
+}});
+await p.boot();
+p.state.email = 'fixture@example.test';
+p.state.password = 'fixture-password';
+let opened = false;
+const pending = p.login().then(() => { opened = true; });
+await new Promise((done) => setTimeout(done, 200));
+assert.equal(opened, true);
+assert.equal(p.state.loading, false);
+assert.equal(p.state.profile.email, profile.email);
+assert.ok(!p.app.innerHTML.includes('launch-track'));
+release({phase: 'done', configs: true});
+await pending;
+''')
+
+    def test_launch_bar_does_not_wait_for_a_stuck_channel(self):
+        self.run_panel(r'''
+const p = panel({tab: storage(), api: {
+  status: async () => ({session: false, connected: false, channel: false}),
+  gate: () => new Promise(() => {}),
+}});
+await p.boot();
+assert.equal(p.state.splash, false);
+assert.ok(p.app.innerHTML.includes('Канал ещё включается'));
+assert.ok(p.app.innerHTML.includes('data-act="login"'));
+''')
+
+    def test_login_turns_green_when_the_channel_is_already_up(self):
+        self.run_panel(r'''
+const p = panel({tab: storage(), api: {
+  status: async () => ({session: false, connected: false, channel: true}),
+  gate: async () => ({ready: false, line: 'временный канал не включился'}),
+}});
+await p.boot();
+assert.equal(p.state.channelReady, true);
+assert.ok(p.app.innerHTML.includes('Канал готов'));
+assert.ok(p.app.innerHTML.includes('color:#16A34A'));
+assert.ok(!p.app.innerHTML.includes('Канал ещё включается'));
+''')
+
+    def test_ready_channel_stays_green_and_a_missing_one_stays_gray(self):
+        self.run_panel(r'''
+const ready = panel({tab: storage(), api: {
+  status: async () => ({session: false, connected: false}),
+  gate: async () => ({ready: true, line: 'временный канал включён'}),
+}});
+await ready.boot();
+assert.equal(ready.state.channelReady, true);
+assert.ok(ready.app.innerHTML.includes('Канал готов'));
+assert.ok(ready.app.innerHTML.includes('color:#16A34A'));
+assert.ok(!ready.app.innerHTML.includes('VPN на роутере включён'));
+const down = panel({tab: storage(), api: {
+  status: async () => ({session: false, connected: false}),
+  gate: async () => ({ready: false, line: 'временный канал не включился'}),
+}});
+await down.boot();
+assert.equal(down.state.channelReady, false);
+assert.ok(down.app.innerHTML.includes('Канал ещё включается'));
+assert.ok(down.app.innerHTML.includes('color:#6B7280'));
+assert.ok(!down.app.innerHTML.includes('Канал готов'));
+const main = panel({tab: storage(), api: {
+  status: async () => ({session: false, connected: true}),
+  gate: async () => ({ready: false, line: 'временный канал не включился'}),
+}});
+await main.boot();
+assert.equal(main.state.channelReady, true);
+assert.ok(main.app.innerHTML.includes('Канал готов'));
+assert.ok(main.app.innerHTML.includes('color:#16A34A'));
+''')
+
+    def test_call_in_opens_vk_authorization(self):
+        self.run_panel(r'''
+const p = panel({tab: storage(), api: {
+  callInStatus: async () => ({ok:true, on:true, ready:true, calls:1, detail:'CALL IN, звонков 1'}),
+}});
+await p.boot();
+await p.handle('call-in');
+assert.equal(p.state.callInUrl, '/cgi-bin/silent-api/vk');
+assert.equal(p.win.lastOpen, '/cgi-bin/silent-api/vk');
+assert.equal(p.state.logOpen, false);
+assert.equal(p.state.callInOn, true);
+assert.equal(p.state.callInWait, false);
+assert.ok(p.app.innerHTML.includes('call-in on'));
+assert.ok(!p.app.innerHTML.includes('data-act="call-in-use"'));
+assert.ok(!p.app.innerHTML.includes('вставьте'));
+assert.ok(!p.app.innerHTML.includes('access_token'));
+''')
+
+    def test_exceptions_turn_green_when_the_list_is_received(self):
+        self.run_panel(r'''
+const p = panel({api:{exclusions: async () => ({ru_direct:true, delivery:'received'})}});
+await p.boot();
+await p.handle('page', {dataset:{page:'exceptions'}});
+assert.ok(p.app.innerHTML.includes('Список получен'));
+assert.ok(p.app.innerHTML.includes('#15803D'));
+assert.ok(!p.app.innerHTML.includes('Список будет получен'));
+''')
+
+    def test_logout_shows_login_without_waiting_for_the_channel(self):
+        self.run_panel(r'''
+let releaseGate;
+const p = panel({api:{
+  logout: async () => ({ok:true, connected:false}),
+  status: async () => ({session:false, connected:false, channel:false}),
+  gate: () => new Promise((done) => { releaseGate = done; }),
+}});
+await p.boot();
+const pending = p.logout();
+await new Promise((done) => setTimeout(done, 50));
+assert.equal(p.state.session, null);
+assert.equal(p.state.loading, false);
+assert.ok(p.app.innerHTML.includes('data-act="login"'));
+releaseGate({ready:true});
+await pending;
 ''')
 
     def test_logout_keeps_vpn_connected_flag_from_api(self):

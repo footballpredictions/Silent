@@ -20,36 +20,40 @@ sv_cloak_stop() {
 	killall wdtt-client >/dev/null 2>&1 || true
 }
 
-sv_cloak_start() {
-	local cfg="$1" pass hashes n sip sport did
-	sv_cloak_available || return 0
-	pass="$(jsonfilter -i "$cfg" -e '@.wdtt_password')"
-	hashes="$(jsonfilter -i "$cfg" -e '@.vk_hashes[*]' | tr '\n' ',' | sed 's/,$//')"
-	n="$(jsonfilter -i "$cfg" -e '@.stream_count')"
-	sip="$(jsonfilter -i "$cfg" -e '@.server_ip')"
-	sport="$(jsonfilter -i "$cfg" -e '@.server_port')"
-	did="$(jsonfilter -i "$cfg" -e '@.device_id')"
-	[ -n "$n" ] || n=9
+sv_cloak_account_hashes() {
+	awk 'NF && !seen[$0]++ { print }' "$SV_VAR/vk-calls" 2>/dev/null | awk 'NF { if (n++) printf ","; printf "%s", $0; if (n == 6) exit }'
+}
+
+sv_cloak_launch() {
+	local peer="$1" hashes="$2" pass="$3" did="$4" n="$5"
+	local mode="${6:-teams}"
+	sv_cloak_available || return 1
 	sv_cloak_stop
-	if [ -z "$pass" ] || [ -z "$hashes" ] || [ -z "$sip" ] || [ -z "$sport" ]; then
-		sv_log "cloak: no peer, vk or password in config, skip"
+	if [ -z "$pass" ] || [ -z "$hashes" ] || [ -z "$peer" ] || [ -z "$n" ]; then
+		sv_log "cloak: no peer, vk or password, skip"
 		return 1
 	fi
 	# spass exits when its parent exits. This shell stays alive so the bypass does too.
-	# Flags are the real ones: -peer -vk -listen. -hash is unknown and the process dies at once.
 	# cwd is fixed so GETCONF lands in /etc/silent-vpn/wg-turn.conf.
+	# Teams starts at the full worker count. There is no ramp.
+	# Account mode needs the user token in the environment, never on the command log.
 	mkdir -p /etc/silent-vpn
 	rm -f /etc/silent-vpn/wg-turn.conf
 	(
 		trap '' HUP
 		cd /etc/silent-vpn || exit 1
+		if [ "$mode" = "vk-account" ] && [ -s "$SV_VAR/vk-token" ]; then
+			WDTT_VK_ACCESS_TOKEN="$(cat "$SV_VAR/vk-token")"
+			export WDTT_VK_ACCESS_TOKEN
+		fi
 		"$SV_CLOAK_BIN" \
-			-peer "${sip}:${sport}" \
+			-peer "$peer" \
 			-vk "$hashes" \
 			-password "$pass" \
 			-device-id "$did" \
 			-listen 127.0.0.1:9000 \
 			-n "$n" \
+			-vk-auth-mode "$mode" \
 			>/dev/null 2>&1 &
 		# BusyBox ash execs a final foreground command. Without an explicit
 		# child + wait, spass inherits CGI as its parent and exits on the next
@@ -59,7 +63,36 @@ sv_cloak_start() {
 		wait "$transport_pid"
 	) &
 	echo $! > "$SV_CLOAK_PID"
-	sv_log "cloak started pid=$(cat "$SV_CLOAK_PID") peer=${sip}:${sport} streams=$n"
+	sv_log "cloak started pid=$(cat "$SV_CLOAK_PID") peer=$peer streams=$n mode=$mode"
+}
+
+sv_cloak_start() {
+	local cfg="$1" pass sip sport did hashes mode
+	sv_cloak_available || return 0
+	pass="$(jsonfilter -i "$cfg" -e '@.wdtt_password')"
+	sip="$(jsonfilter -i "$cfg" -e '@.server_ip')"
+	sport="$(jsonfilter -i "$cfg" -e '@.server_port')"
+	did="$(jsonfilter -i "$cfg" -e '@.device_id')"
+	if [ -z "$pass" ] || [ -z "$sip" ] || [ -z "$sport" ]; then
+		sv_log "cloak: no peer or password in config, skip"
+		return 1
+	fi
+	hashes="$SV_TEAMS_MAIN_SLOTS"
+	mode="teams"
+	if [ -s "$SV_VAR/vk-token" ] && [ -s "$SV_VAR/vk-calls" ]; then
+		hashes="$(sv_cloak_account_hashes)"
+		mode="vk-account"
+	fi
+	sv_cloak_launch "${sip}:${sport}" "$hashes" "$pass" "$did" "$SV_MAIN_WORKERS" "$mode"
+}
+
+sv_cloak_start_bootstrap() {
+	local hashes="$SV_TEAMS_BOOTSTRAP_SLOT" mode="teams"
+	if [ -s "$SV_VAR/vk-token" ] && [ -s "$SV_VAR/vk-calls" ]; then
+		hashes="$(awk 'NF { print; exit }' "$SV_VAR/vk-calls")"
+		mode="vk-account"
+	fi
+	sv_cloak_launch "$SV_BOOTSTRAP_PEER" "$hashes" "$SV_BOOTSTRAP_PASSWORD" "boot:$(sv_fingerprint)" "$SV_BOOTSTRAP_WORKERS" "$mode"
 }
 
 sv_cloak_wait() {

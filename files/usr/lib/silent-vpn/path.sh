@@ -196,16 +196,16 @@ sv_path_wait_gateway() {
 	local attempt=1 pong
 	# A WG handshake can precede stable DTLS data workers. One lost packet
 	# must not tear down a working session; keep the readiness gate bounded.
-	while [ "$attempt" -le 5 ]; do
-		if pong="$(ping -I "$SV_WG_IF" -c 1 -W 3 10.66.66.1 2>&1)"; then
+	while [ "$attempt" -le 2 ]; do
+		if pong="$(ping -I "$SV_WG_IF" -c 1 -W 1 10.66.66.1 2>&1)"; then
 			sv_log "ping ok attempt=$attempt: $(printf '%s' "$pong" | tr '\n' ' ')"
 			return 0
 		fi
 		sv_log "gateway not ready attempt=$attempt: $(printf '%s' "$pong" | tr '\n' ' ')"
-		[ "$attempt" -lt 5 ] && sleep 1
+		[ "$attempt" -lt 2 ] && sleep 1
 		attempt=$((attempt + 1))
 	done
-	sv_log "gateway unavailable after 5 attempts"
+	sv_log "gateway unavailable after 2 attempts"
 	return 1
 }
 
@@ -217,9 +217,12 @@ sv_path_apply_turn() {
 		ln -sf /usr/libexec/ip-full /usr/bin/ip
 	fi
 	umask 077
-	awk '
+	boot=0
+	[ -f "$SV_RUN/bootstrap" ] && boot=1
+	awk -v boot="$boot" '
 		/^[ \t]*(Address|DNS|MTU)[ \t]*=/ { next }
 		/^[ \t]*Endpoint[ \t]*=/ { print "Endpoint = 127.0.0.1:9000"; next }
+		/^[ \t]*AllowedIPs[ \t]*=/ { if (boot == 1) { print "AllowedIPs = 10.66.66.0/24"; next } }
 		{ print }
 	' "$src" > /tmp/sv-wg.conf
 	chmod 600 /tmp/sv-wg.conf
@@ -262,7 +265,15 @@ sv_path_apply_turn() {
 		sv_log "no handshake"
 		return 1
 	fi
+	sv_log "туннель ответил"
 	sv_path_wait_gateway || return 1
+	# Temporary tunnel carries only the hive API. LAN stays on the normal route.
+	if [ -f "$SV_RUN/bootstrap" ]; then
+		ip route replace 10.66.66.1/32 dev "$SV_WG_IF" || return 1
+		touch "$SV_RUN/path.up"
+		sv_log "bootstrap path up (api only)"
+		return 0
+	fi
 	sv_path_fw_pass || return 1
 	sv_path_kernel_fix || return 1
 	sv_path_drop_blackhole
@@ -422,12 +433,27 @@ sv_status_dump() {
 	echo "fwd: $(nft list chain inet fw4 forward 2>/dev/null | grep svpath | tr '\n' '; ')"
 }
 
+sv_path_fw_insert() {
+	local dev="$1" err
+	err="$(nft insert rule inet fw4 srcnat oifname "$SV_WG_IF" masquerade comment \"silent-vpn\" 2>&1)" || sv_log "nft srcnat: ${err:-fail}"
+	err="$(nft insert rule inet fw4 forward iifname "$dev" oifname "$SV_WG_IF" counter accept comment \"silent-vpn\" 2>&1)" || sv_log "nft forward out: ${err:-fail}"
+	err="$(nft insert rule inet fw4 forward iifname "$SV_WG_IF" oifname "$dev" counter accept comment \"silent-vpn\" 2>&1)" || sv_log "nft forward back: ${err:-fail}"
+	# insert prepends: put reject last so it precedes the outbound accept.
+	err="$(nft insert rule inet fw4 forward iifname "$dev" oifname "$SV_WG_IF" udp dport 443 reject comment \"silent-vpn-quic\" 2>&1)" || sv_log "nft quic: ${err:-fail}"
+}
+
 sv_path_fw_pass() {
-	local err dev
+	local dev
 	dev="$(uci -q get network.lan.device 2>/dev/null || true)"
 	[ -n "$dev" ] || dev="br-lan"
 	sv_path_offload_off
 	sv_path_fw_write || sv_log "fw files not written"
+	# Live rules first. A full fw4 reload drops the panel request and adds seconds.
+	sv_path_fw_insert "$dev"
+	if sv_path_fw_seen; then
+		sv_log "nat: ok"
+		return 0
+	fi
 	if sv_path_fw_reload; then
 		sv_log "firewall reload ok"
 	else
@@ -437,15 +463,6 @@ sv_path_fw_pass() {
 	fi
 	if sv_path_fw_seen; then
 		sv_log "nat: ok"
-		return 0
-	fi
-	err="$(nft insert rule inet fw4 srcnat oifname "$SV_WG_IF" masquerade comment \"silent-vpn\" 2>&1)" || sv_log "nft srcnat: ${err:-fail}"
-	err="$(nft insert rule inet fw4 forward iifname "$dev" oifname "$SV_WG_IF" counter accept comment \"silent-vpn\" 2>&1)" || sv_log "nft forward out: ${err:-fail}"
-	err="$(nft insert rule inet fw4 forward iifname "$SV_WG_IF" oifname "$dev" counter accept comment \"silent-vpn\" 2>&1)" || sv_log "nft forward back: ${err:-fail}"
-	# insert prepends: put reject last so it precedes the outbound accept.
-	err="$(nft insert rule inet fw4 forward iifname "$dev" oifname "$SV_WG_IF" udp dport 443 reject comment \"silent-vpn-quic\" 2>&1)" || sv_log "nft quic: ${err:-fail}"
-	if sv_path_fw_seen; then
-		sv_log "nat: ok via insert"
 		return 0
 	fi
 	sv_log "nat: FAILED"
@@ -524,7 +541,10 @@ sv_path_dns_apply() {
 		uci add_list "dhcp.@dnsmasq[0].server=$server" || return 1
 	done
 	uci commit dhcp || return 1
-	sv_path_dns_restart || return 1
+	# ru-direct restarts dnsmasq itself. A second restart is most of the toggle wait.
+	if [ "$(uci -q get silent-vpn.main.ru_direct 2>/dev/null)" != 1 ]; then
+		sv_path_dns_restart || return 1
+	fi
 	sv_log "dns via tunnel: $dns"
 }
 

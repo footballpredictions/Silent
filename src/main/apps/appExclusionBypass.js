@@ -413,7 +413,11 @@ async function stopAppExclusionBypass(send) {
   const unixTunnel = process.platform === 'linux' ? require('../vpn/wireguardLinux')
     : process.platform === 'darwin' ? require('../vpn/wireguardDarwin') : null
   if (!unixTunnel || await unixTunnel.isTunnelUpAsync()) {
-    await require('../vpn/browserRouter').updatePolicy({ excluded: [] })
+    try {
+      await require('../vpn/browserRouter').updatePolicy({ excluded: [] })
+    } catch (error) {
+      ;(send || sendLog)?.(`[Apps] политика при остановке: ${error?.message || error}`, 'W')
+    }
   }
   packsApplied = false
   const ips = [...new Set([...learnedTargets, ...packTargets])]

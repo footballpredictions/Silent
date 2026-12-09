@@ -48,6 +48,38 @@ for (const platform of ['Linux', 'Darwin']) {
   })
 }
 
+test('Linux and Mac policy update survives a missing router socket', () => {
+  const script = `
+import io, json, sys
+from contextlib import redirect_stdout
+namespace = {'__name__': 'fixture'}
+exec(compile(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1], 'exec'), namespace)
+class MissingSocket:
+    def __enter__(self): return self
+    def __exit__(self, *args): return False
+    def settimeout(self, _timeout): pass
+    def connect(self, _path):
+        raise FileNotFoundError(2, 'No such file or directory')
+    def sendall(self, _payload): pass
+    def makefile(self, *args, **kwargs):
+        raise AssertionError('socket was not connected')
+namespace['socket'].AF_UNIX = 1
+namespace['socket'].SOCK_STREAM = 1
+namespace['socket'].socket = lambda *args, **kwargs: MissingSocket()
+if 'current_iface' in namespace:
+    namespace['current_iface'] = lambda: 'utun9'
+out = io.StringIO()
+with redirect_stdout(out):
+    namespace['cmd_russian_policy']([json.dumps({'russian': {'enabled': False}, 'excluded': [], 'dns': []})])
+parsed = json.loads(out.getvalue())
+assert parsed['ok'] is True and parsed['skipped'] == 'policy socket down', parsed
+`
+  const python = process.platform === 'win32' ? 'python' : 'python3'
+  for (const helper of ['linux', 'mac']) {
+    execFileSync(python, ['-c', script, path.join(__dirname, `../resources/${helper}/silent-wg-helper`)])
+  }
+})
+
 test('Mac helper selects utun interface even when policy socket is listed first', () => {
   const script = `
 import sys, types

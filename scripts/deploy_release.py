@@ -54,6 +54,7 @@ def main() -> None:
     parser.add_argument("version")
     parser.add_argument("--platform", choices=("pc", "linux", "mac"), default="pc")
     parser.add_argument("--arch", choices=("x64", "arm64"))
+    parser.add_argument("--replace", action="store_true", help="replace the existing file of this same version")
     args = parser.parse_args()
     if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
         parser.error("expected a numeric release version")
@@ -83,15 +84,18 @@ def main() -> None:
         directory = posixpath.join(expected_root, args.platform)
         run_ssh(client, "mkdir -p -- " + shlex.quote(directory))
         destination = posixpath.join(directory, filename)
+        manifest_path = posixpath.join(directory, "manifest.json")
+        previous = read_manifest(sftp, manifest_path)
         try:
             sftp.stat(destination)
             exists = True
         except FileNotFoundError:
             exists = False
         checksum_cmd = lambda file: "sha256sum -- " + shlex.quote(file)
-        if exists:
-            if run_ssh(client, checksum_cmd(destination)).split()[0] != digest:
-                raise RuntimeError("refusing to overwrite a different existing release asset")
+        if exists and run_ssh(client, checksum_cmd(destination)).split()[0] == digest:
+            pass
+        elif exists and not args.replace:
+            raise RuntimeError("refusing to overwrite a different existing release asset")
         else:
             part = destination + "." + uuid.uuid4().hex + ".part"
             temporary.append(part)
@@ -99,11 +103,11 @@ def main() -> None:
             if run_ssh(client, checksum_cmd(part)).split()[0] != digest:
                 raise RuntimeError("uploaded asset checksum mismatch")
             sftp.posix_rename(part, destination)
-        manifest_path = posixpath.join(directory, "manifest.json")
+            temporary.remove(part)
         entry = {"version": args.version, "filename": filename, "size": size, "sha256": digest,
                  "github_download_url": f"https://github.com/silentvpn3/silentvpn3.github.io/releases/download/v{args.version}/{filename}",
                  "uploaded_at": datetime.now(timezone.utc).isoformat()}
-        manifest = merge_manifest(read_manifest(sftp, manifest_path), entry, args.platform, args.arch)
+        manifest = merge_manifest(previous, entry, args.platform, args.arch)
         part = posixpath.join(directory, ".manifest-" + uuid.uuid4().hex + ".tmp")
         temporary.append(part)
         with sftp.open(part, "wb") as output:
@@ -111,6 +115,12 @@ def main() -> None:
         sftp.posix_rename(part, manifest_path)
         if read_manifest(sftp, manifest_path) != manifest:
             raise RuntimeError("published manifest verification failed")
+        previous_name = previous.get("filename") if isinstance(previous, dict) else None
+        if args.replace and isinstance(previous_name, str) and previous_name != filename and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._()-]{0,180}", previous_name):
+            try:
+                sftp.remove(posixpath.join(directory, previous_name))
+            except FileNotFoundError:
+                pass
         print(json.dumps({"platform": args.platform, "arch": args.arch, **entry}, ensure_ascii=False))
     finally:
         if sftp:

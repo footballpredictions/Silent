@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.silent.vpn.policy.SlangLog
 import com.silent.vpn.ui.tv.TvTextButton
 import com.silent.vpn.util.rememberIsTv
 import com.silent.vpn.vpn.LogEntry
@@ -111,7 +112,7 @@ fun DebugLogDialog(
                         }
                     }
                     TvTextButton(onClick = {
-                        val text = currentLogs.joinToString("\n") { "${it.message} (x${it.count})" }
+                        val text = currentLogs.joinToString("\n") { "${shownLog(it.message)} (x${it.count})" }
                         copyToClipboard(context, text.ifBlank { "(пусто)" })
                         Toast.makeText(context, "Лог скопирован", Toast.LENGTH_SHORT).show()
                     }) {
@@ -196,7 +197,7 @@ private fun TunnelLogLine(entry: LogEntry) {
         }
         Spacer(modifier = Modifier.width(10.dp))
         Text(
-            text = entry.message,
+            text = shownLog(entry.message),
             color = color,
             fontSize = 10.sp,
             lineHeight = 14.sp,
@@ -206,6 +207,8 @@ private fun TunnelLogLine(entry: LogEntry) {
         )
     }
 }
+
+private fun shownLog(message: String): String = SlangLog.mask(message)
 
 private fun copyToClipboard(context: Context, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager

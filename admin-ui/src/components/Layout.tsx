@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { NavLink } from 'react-router-dom'
-import { LayoutDashboard, Users, Hash, Gift, Palette, LogOut, Calendar, Menu, X, Download, Hexagon, Network, Settings, Wallet } from 'lucide-react'
+import { LayoutDashboard, Users, Gift, Palette, LogOut, Calendar, Menu, X, Download, Hexagon, Network, Settings, Wallet } from 'lucide-react'
 import SilentLogo from './SilentLogo'
 import AdminDevicesMenu from './AdminDevicesMenu'
 
@@ -9,7 +9,6 @@ const nav = [
   { to: '/users', icon: Users, label: 'Пользователи' },
   { to: '/subscriptions', icon: Calendar, label: 'Подписки' },
   { to: '/payment-wallets', icon: Wallet, label: 'Кошельки ЮMoney' },
-  { to: '/bypass', icon: Hash, label: 'Варианты обхода' },
   { to: '/hive', icon: Hexagon, label: 'Улей' },
   { to: '/proxy', icon: Network, label: 'Прокси' },
   { to: '/bonuses', icon: Gift, label: 'Бонусы' },

@@ -117,24 +117,24 @@ class WalletSelectionTests(unittest.TestCase):
             wallets = self.svc.get_wallets()
         self.assertEqual(wallets[0]["secret"], "shared")
 
-    def test_pick_wallet_raises_when_none_configured(self):
+    def test_next_wallet_raises_when_none_configured(self):
         with _wallets_env({}):
             with self.assertRaises(RuntimeError):
-                self.svc._pick_wallet()
+                self.svc._next_wallet(None)
 
-    def test_pick_wallet_only_returns_configured(self):
-        with _wallets_env({"YUMONEY_WALLET_3": "wallet-3", "YUMONEY_SECRET_3": "s3"}):
-            for _ in range(20):
-                w = self.svc._pick_wallet()
-                self.assertEqual(w["wallet"], "wallet-3")
+    def test_next_wallet_skips_slots_without_notification_secrets(self):
+        with _wallets_env({"YUMONEY_WALLET_1": "pending", "YUMONEY_WALLET_3": "wallet-3",
+                           "YUMONEY_SECRET_3": "s3"}):
+            self.assertEqual(self.svc._next_wallet(None), "wallet-3")
+            self.assertEqual(self.svc._next_wallet("wallet-3"), "wallet-3")
+            self.assertEqual(self.svc._next_wallet("removed"), "wallet-3")
 
-    def test_pick_wallet_distributes_randomly_across_all(self):
+    def test_next_wallet_cycles_by_slot_number(self):
         pairs = {f"YUMONEY_WALLET_{i}": f"w{i}" for i in range(1, 4)}
         pairs.update({f"YUMONEY_SECRET_{i}": f"s{i}" for i in range(1, 4)})
         with _wallets_env(pairs):
-            seen = {self.svc._pick_wallet()["wallet"] for _ in range(300)}
-        # With 300 draws over 3 wallets, astronomically unlikely to miss any.
-        self.assertEqual(seen, {"w1", "w2", "w3"})
+            selected = [self.svc._next_wallet(previous) for previous in (None, "w1", "w2", "w3")]
+        self.assertEqual(selected, ["w1", "w2", "w3", "w1"])
 
     def test_secret_for_wallet_matches_correct_slot(self):
         with _wallets_env({
@@ -289,25 +289,28 @@ class CreatePaymentIntentTests(unittest.IsolatedAsyncioTestCase):
         if not self.svc:
             self.skipTest("fastapi/sqlalchemy stack not installed locally")
 
-    async def test_unknown_plan_raises_value_error(self):
+    def checkout_db(self, scalar=None):
         db = AsyncMock()
+        db.add = MagicMock()
+        db.execute.return_value = _result(scalar=scalar)
+        db.get.return_value = None
+        return db
+
+    async def test_unknown_plan_raises_value_error(self):
+        db = self.checkout_db()
         user = SimpleNamespace(id="user-1", pending_promo_code=None)
         with self.assertRaises(ValueError):
             await self.svc.create_payment_intent(db, user, "not_a_real_plan")
 
     async def test_no_wallets_configured_raises_runtime_error(self):
-        db = AsyncMock()
-        db.execute = AsyncMock(return_value=_result(scalar=None))
+        db = self.checkout_db()
         user = SimpleNamespace(id="user-1", pending_promo_code=None)
         with _wallets_env({}):
             with self.assertRaises(RuntimeError):
                 await self.svc.create_payment_intent(db, user, "monthly")
 
     async def test_label_is_high_entropy_and_prefixed(self):
-        db = AsyncMock()
-        db.add = MagicMock()
-        db.execute = AsyncMock(return_value=_result(scalar=None))
-        db.commit = AsyncMock()
+        db = self.checkout_db()
         user = SimpleNamespace(id="user-1", pending_promo_code=None)
         with _wallets_env({"YUMONEY_WALLET_1": "w1", "YUMONEY_SECRET_1": "s1"}):
             result = await self.svc.create_payment_intent(db, user, "monthly")
@@ -315,18 +318,15 @@ class CreatePaymentIntentTests(unittest.IsolatedAsyncioTestCase):
         # secrets.token_hex(16) -> 32 hex chars
         self.assertEqual(len(result["label"]), len("silent_") + 32)
         self.assertEqual(result["wallet"], "w1")
-        db.add.assert_called_once()
+        self.assertEqual(db.add.call_count, 2)
         db.commit.assert_awaited()
 
     async def test_promo_discount_applied_but_use_count_not_incremented_yet(self):
-        db = AsyncMock()
-        db.add = MagicMock()
-        db.commit = AsyncMock()
         promo = SimpleNamespace(
             code="SAVE50", discount_percent=50, extra_days=0,
             use_count=0, max_uses=10, expires_at=None, is_active=True,
         )
-        db.execute = AsyncMock(return_value=_result(scalar=promo))
+        db = self.checkout_db(scalar=promo)
         user = SimpleNamespace(id="user-1", pending_promo_code=None)
         with _wallets_env({"YUMONEY_WALLET_1": "w1", "YUMONEY_SECRET_1": "s1"}), \
              patch.object(self.svc, "PLAN_PRICES", {"monthly": (200.0, 30)}):
@@ -336,14 +336,11 @@ class CreatePaymentIntentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(promo.use_count, 0)
 
     async def test_expired_promo_not_applied(self):
-        db = AsyncMock()
-        db.add = MagicMock()
-        db.commit = AsyncMock()
         promo = SimpleNamespace(
             code="OLD", discount_percent=50, extra_days=0,
             use_count=0, max_uses=10, expires_at=datetime.utcnow() - timedelta(days=1), is_active=True,
         )
-        db.execute = AsyncMock(return_value=_result(scalar=promo))
+        db = self.checkout_db(scalar=promo)
         user = SimpleNamespace(id="user-1", pending_promo_code=None)
         with _wallets_env({"YUMONEY_WALLET_1": "w1", "YUMONEY_SECRET_1": "s1"}), \
              patch.object(self.svc, "PLAN_PRICES", {"monthly": (200.0, 30)}):
@@ -359,6 +356,9 @@ class ProcessNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.wallets_ctx = _wallets_env({"YUMONEY_WALLET_1": "w1", "YUMONEY_SECRET_1": "wallet-secret"})
         self.wallets_ctx.__enter__()
         self.addCleanup(self.wallets_ctx.__exit__, None, None, None)
+        managed = patch.object(self.svc, "read_wallet_settings", new_callable=AsyncMock, return_value=(None, {}))
+        managed.start()
+        self.addCleanup(managed.stop)
 
     def _payment(self, **kw):
         base = dict(

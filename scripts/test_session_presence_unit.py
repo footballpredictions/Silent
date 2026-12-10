@@ -74,6 +74,14 @@ async def main():
     with patch.object(presence, "presence_snapshot", AsyncMock(side_effect=RuntimeError)):
         assert await presence.session_online_flags(devices) == {"pc": False, "phone": True, "offline": False}
     print("PASS exact identities, account isolation, legacy keys and failure fallback")
+    from datetime import datetime
+    phone = NS(id="phone", user_id="owner", is_connected=False, preferred_server="server5",
+               last_connected=datetime(2026, 12, 9, 13, 35))
+    older = NS(id="tablet", user_id="owner", is_connected=False, preferred_server="server1",
+               last_connected=datetime(2026, 12, 8, 8, 25))
+    assert presence.latest_server_numbers([older, phone]) == {"owner": 5}
+    assert presence.online_counts_by_user([phone, older], {"phone": True, "tablet": False}) == {"owner": 1}
+    print("PASS the newest session keeps server 5 and a live handshake counts as online")
     # Exercise the actual node mapper against the node's GETCONF database format.
     tree = ast.parse((ROOT / "cell-agent/standby_runtime.py").read_text(encoding="utf-8-sig"))
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "live_device_refs")

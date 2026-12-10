@@ -4,6 +4,7 @@ import LoginPage from './pages/LoginPage'
 import DashboardPage from './pages/DashboardPage'
 import UsersPage from './pages/UsersPage'
 import SubscriptionsPage from './pages/SubscriptionsPage'
+import PaymentWalletsPage from './pages/PaymentWalletsPage'
 import BypassPage from './pages/BypassPage'
 import BonusesPage from './pages/BonusesPage'
 import ThemePage from './pages/ThemePage'
@@ -80,6 +81,7 @@ function App() {
                 <Route path="/dashboard" element={<DashboardPage token={token} onUnauthorized={handleLogout} />} />
                 <Route path="/users" element={<UsersPage token={token} />} />
                 <Route path="/subscriptions" element={<SubscriptionsPage token={token} />} />
+                <Route path="/payment-wallets" element={<PaymentWalletsPage token={token} />} />
                 <Route path="/bypass" element={<BypassPage token={token} />} />
                 <Route path="/vk" element={<Navigate to="/bypass" replace />} />
                 <Route path="/promo" element={<BonusesPage token={token} />} />

@@ -10,6 +10,7 @@ import signal
 import sqlite3
 import threading
 import time
+from collections.abc import Sequence
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,6 +20,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 LOG = logging.getLogger("payment-relay")
 NOTIFY_PATH = "/api/payments/yumoney/notify"
+MANAGED_KEYS_PATH = "/api/payments/yumoney/relay-keys"
 MAX_BODY = 32768
 MAX_PENDING = 100000
 
@@ -46,7 +48,7 @@ def valid_signature(data: dict[str, str], secret: str) -> bool:
     return False
 
 
-def verified_fields(body: bytes, secrets: list[str]) -> dict[str, str]:
+def verified_fields(body: bytes, secrets: Sequence[str]) -> dict[str, str]:
     if not body or len(body) > MAX_BODY:
         raise Rejected(413, "body too large or empty")
     try:
@@ -76,6 +78,18 @@ class Inbox:
                 created REAL NOT NULL, next_attempt REAL NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
                 delivered REAL, last_status INTEGER)""")
             db.execute("CREATE INDEX IF NOT EXISTS due ON inbox(state, next_attempt)")
+            db.execute("CREATE TABLE IF NOT EXISTS managed_keys (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
+            cached = db.execute("SELECT payload FROM managed_keys WHERE id=1").fetchone()
+        self.managed_keys = tuple(json.loads(cached["payload"])) if cached else ()
+
+    def set_managed_keys(self, keys: list[str]) -> None:
+        updated = tuple(dict.fromkeys(keys))
+        if updated == self.managed_keys:
+            return
+        with self.connect() as db:
+            db.execute("INSERT INTO managed_keys(id,payload) VALUES (1,?) ON CONFLICT(id) "
+                       "DO UPDATE SET payload=excluded.payload", (json.dumps(updated),))
+        self.managed_keys = updated
 
     @contextmanager
     def connect(self):
@@ -89,7 +103,7 @@ class Inbox:
             db.close()
 
     def accept(self, body: bytes) -> str:
-        data = verified_fields(body, self.secrets)
+        data = verified_fields(body, (*self.secrets, *self.managed_keys))
         # Canonical payload identifies semantically identical retries, even with different form order.
         digest = hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
         now = self.clock()
@@ -160,6 +174,22 @@ class Upstream:
             except (URLError, OSError, ValueError, AttributeError):
                 status = 0
         return status
+
+    def managed_keys(self, token: str) -> list[str]:
+        for url in self.urls:
+            source = urlsplit(url)._replace(path=MANAGED_KEYS_PATH, query="", fragment="").geturl()
+            request = Request(source, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+            try:
+                with self.opener.open(request, timeout=5) as response:
+                    payload = json.loads(response.read(131072))
+                keys = payload["secrets"]
+                if isinstance(keys, list) and len(keys) <= 20 and all(
+                    isinstance(key, str) and 0 < len(key) <= 512 for key in keys
+                ):
+                    return keys
+            except (URLError, OSError, ValueError, TypeError, KeyError):
+                continue
+        raise RuntimeError("managed keys unavailable")
 
 
 def make_server(inbox: Inbox, address=("127.0.0.1", 9180)):
@@ -247,6 +277,21 @@ def main():
     signal.signal(signal.SIGINT, stop)
     delivery = threading.Thread(target=worker, daemon=True)
     delivery.start()
+    sync_token = config.get("managed_keys_token", "")
+    if sync_token:
+        def sync_keys():
+            failed = False
+            while not stopped.is_set():
+                try:
+                    inbox.set_managed_keys(upstream.managed_keys(sync_token))
+                    failed = False
+                except (RuntimeError, sqlite3.Error):
+                    if not failed:
+                        LOG.warning("managed key sync unavailable; cached keys retained")
+                    failed = True
+                stopped.wait(15)
+
+        threading.Thread(target=sync_keys, daemon=True).start()
     LOG.info("receiver ready on 127.0.0.1:9180")
     try:
         server.serve_forever(poll_interval=0.5)

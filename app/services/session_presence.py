@@ -19,6 +19,38 @@ _cached: dict = {}
 _lock = asyncio.Lock()
 
 
+def online_counts_by_user(devices, flags: dict) -> dict:
+    """Сколько живых сессий у пользователя: флаг БД или свежий handshake."""
+    counts: dict = {}
+    for device in devices:
+        if not flags.get(str(getattr(device, "id", "")), False):
+            continue
+        uid = getattr(device, "user_id", None)
+        counts[uid] = counts.get(uid, 0) + 1
+    return counts
+
+
+def latest_server_numbers(devices) -> dict:
+    """Номер выбранного сервера по самой свежей сессии, не по старой."""
+    import re
+    from datetime import datetime
+
+    slot = re.compile(r"^server(\d+)$")
+    best: dict = {}
+    for device in devices:
+        uid = getattr(device, "user_id", None)
+        if uid is None:
+            continue
+        stamp = getattr(device, "last_connected", None) or getattr(device, "created_at", None) or datetime.min
+        raw = (getattr(device, "preferred_server", None) or "").strip().lower()
+        match = slot.match(raw)
+        number = int(match.group(1)) if match else None
+        current = best.get(uid)
+        if current is None or stamp >= current[0]:
+            best[uid] = (stamp, number)
+    return {uid: number for uid, (_, number) in best.items()}
+
+
 def online_flags(devices, snapshot: dict) -> dict[str, bool]:
     refs = set(snapshot.get("refs") or [])
     pubs = set(snapshot.get("pubs") or [])

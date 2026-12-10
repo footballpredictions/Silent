@@ -13,6 +13,7 @@ from app.services.subscription_kinds import (
     TRIAL_PLAN,
     TEST_PLAN,
     REFERRAL_PLAN,
+    PAID_STACK_SKIP_PLANS,
     FIVE_DEVICE_PLAN_IDS,
     admin_grant_expires_at,
     is_active_trial_row,
@@ -44,7 +45,27 @@ async def max_devices_for_user(db: AsyncSession, user: User) -> int:
         return override
     in_test = await user_in_test_mode(user, db)
     sub = await get_display_subscription(db, user, in_test_mode=in_test)
-    return effective_device_limit(user, sub.plan_type if sub else None)
+    related = ()
+    if sub is not None and sub.plan_type == REFERRAL_PLAN:
+        related = (await db.execute(
+            select(Subscription)
+            .where(Subscription.user_id == user.id,
+                   Subscription.status == "active",
+                   Subscription.plan_type.notin_(PAID_STACK_SKIP_PLANS))
+            .order_by(Subscription.expires_at.desc())
+        )).scalars().all()
+    return effective_device_limit(user, device_plan_for_subscription(sub, related))
+
+
+def device_plan_for_subscription(display_sub, subscriptions=()) -> str | None:
+    """A referral bonus extends access without overriding a live tariff's slots."""
+    if display_sub is None:
+        return None
+    if display_sub.plan_type == REFERRAL_PLAN:
+        for sub in subscriptions:
+            if sub.is_active and sub.plan_type not in PAID_STACK_SKIP_PLANS:
+                return sub.plan_type
+    return display_sub.plan_type
 
 
 def effective_device_limit(user: User, plan_type: str | None) -> int:

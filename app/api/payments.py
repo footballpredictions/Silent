@@ -1,7 +1,8 @@
 import logging
+from hmac import compare_digest
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from pydantic import BaseModel
@@ -17,6 +18,7 @@ from app.services.payment_service import (
     preview_payment,
 )
 from app.services.shop_catalog import build_shop_plans
+from app.services.payment_wallets import read_wallet_settings, relay_notification_keys
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -88,6 +90,19 @@ async def yumoney_notify(request: Request, db: AsyncSession = Depends(get_db)):
     # Always 200 for anything with a valid signature — prevents YuMoney retry storms
     # for cases we've already understood (duplicate, ignored, amount mismatch, etc).
     return {"status": "ok", "reason": result["reason"]}
+
+
+@router.get("/yumoney/relay-keys", include_in_schema=False)
+async def yumoney_relay_keys(request: Request, db: AsyncSession = Depends(get_db)):
+    """Dedicated read-only service credential for the notification receiver."""
+    token = settings.YUMONEY_RELAY_SYNC_TOKEN
+    supplied = request.headers.get("Authorization", "")
+    if not token or not compare_digest(supplied.encode(), f"Bearer {token}".encode()):
+        raise HTTPException(status_code=404, detail="Not found")
+    _, managed = await read_wallet_settings(db)
+    return JSONResponse(
+        {"secrets": relay_notification_keys(managed)}, headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/success-page", response_class=HTMLResponse)

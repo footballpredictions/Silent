@@ -10,7 +10,6 @@ Multi-wallet: up to 10 wallets configured purely via env vars
 (YUMONEY_WALLET_1..10 / YUMONEY_SECRET_1..10). Adding wallet #11 support
 would still only require extending the range below — no other code changes.
 """
-import random
 import secrets
 import hashlib
 import hmac
@@ -23,8 +22,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.config import settings
-from app.models import Payment, User, Subscription, PromoCode
+from app.models import AppSetting, Payment, User, Subscription, PromoCode
 from app.services.email_service import send_subscription_activated_email
+from app.services.payment_wallets import (
+    active_wallets, confirm_wallet_test, environment_wallets, read_wallet_settings,
+)
 from app.services.yumoney_datetime import yumoney_datetime_from_notification
 
 logger = logging.getLogger(__name__)
@@ -39,7 +41,6 @@ PLAN_PRICES = {
     "quarterly_5": (settings.PRICE_QUARTERLY_5, 90),
 }
 
-MAX_WALLETS = 10
 YUMONEY_QUICKPAY_URL = "https://yoomoney.ru/quickpay/confirm.xml"
 
 # Без O/0/I/1 — удобно диктовать в поддержку
@@ -65,29 +66,26 @@ def normalize_support_code(raw: str) -> str:
 
 def get_wallets() -> list[dict]:
     """All configured wallets (env-driven, up to MAX_WALLETS). Empty slots skipped."""
-    wallets = []
-    for i in range(1, MAX_WALLETS + 1):
-        wallet = (getattr(settings, f"YUMONEY_WALLET_{i}", "") or "").strip()
-        if not wallet:
-            continue
-        secret = (getattr(settings, f"YUMONEY_SECRET_{i}", "") or "").strip() or settings.YUMONEY_SECRET
-        wallets.append({"wallet": wallet, "secret": secret})
-    return wallets
+    return list(environment_wallets().values())
 
 
-def _pick_wallet() -> dict:
-    """Randomly select one configured wallet — spreads funds across all of them."""
-    wallets = get_wallets()
-    if not wallets:
-        raise RuntimeError(
-            "No YuMoney wallets configured — set YUMONEY_WALLET_1 (and _SECRET_1) at minimum"
-        )
-    return random.choice(wallets)
+def _next_wallet(previous_wallet: str | None, configured: list[dict] | None = None) -> str:
+    """Cycle through configured slots that can verify payment notifications."""
+    wallets = {w["wallet"]: bool(w["secret"]) and w.get("enabled", True)
+               for w in (get_wallets() if configured is None else configured)}
+    order = list(wallets)
+    if previous_wallet in order:
+        next_index = order.index(previous_wallet) + 1
+        order = order[next_index:] + order[:next_index]
+    for wallet in order:
+        if wallets[wallet]:
+            return wallet
+    raise RuntimeError("No YuMoney wallets enabled with a notification secret")
 
 
-def secret_for_wallet(wallet: str) -> str:
+def secret_for_wallet(wallet: str, configured: list[dict] | None = None) -> str:
     """Notification secret for a specific wallet address; falls back to shared secret."""
-    for w in get_wallets():
+    for w in get_wallets() if configured is None else configured:
         if w["wallet"] == wallet:
             return w["secret"]
     return settings.YUMONEY_SECRET
@@ -206,7 +204,17 @@ async def create_payment_intent(
                 "amount": float(existing.amount), "renewal": renewal,
             }
     label = f"silent_{secrets.token_hex(16)}"
-    wallet = _pick_wallet()["wallet"]
+    # Serialize checkouts for this user, including their first cursor insert.
+    # Keep the cursor and the wallet assigned to the payment in one commit.
+    await db.execute(select(User.id).where(User.id == user.id).with_for_update())
+    rotation_key = f"payment_wallet_cursor:{user.id}"
+    cursor = await db.get(AppSetting, rotation_key)
+    _, managed = await read_wallet_settings(db)
+    wallet = _next_wallet(cursor.value if cursor else None, active_wallets(managed))
+    if cursor:
+        cursor.value = wallet
+    else:
+        db.add(AppSetting(key=rotation_key, value=wallet))
 
     payment = Payment(
         user_id=user.id,
@@ -285,9 +293,9 @@ def _verify_yumoney_signature(data: dict, secret: str) -> bool:
     return _verify_yumoney_sign(data, secret) or _verify_yumoney_sha1(data, secret)
 
 
-def _signature_valid_for_any_wallet(data: dict) -> bool:
+def _signature_valid_for_any_wallet(data: dict, configured: list[dict]) -> bool:
     """Used only when the label doesn't match a known payment (e.g. cabinet test notification)."""
-    for w in get_wallets():
+    for w in configured:
         if _verify_yumoney_signature(data, w["secret"]):
             return True
     return bool(settings.YUMONEY_SECRET) and _verify_yumoney_signature(data, settings.YUMONEY_SECRET)
@@ -335,6 +343,18 @@ async def process_payment_notification(db: AsyncSession, data: dict) -> dict:
     label = (data.get("label") or "").strip()
     operation_id = (data.get("operation_id") or "").strip()
 
+    _, managed = await read_wallet_settings(db)
+    configured = active_wallets(managed)
+    if (data.get("test_notification") or "").lower() == "true":
+        # Only HMAC signs the test flag. A test can confirm a wallet but never pays an intent.
+        if any(entry.get("pending_secret") for entry in managed.values()) and await confirm_wallet_test(
+            db, lambda secret: _verify_yumoney_sign(data, secret)
+        ):
+            return {"ok": True, "reason": "wallet_confirmed"}
+        if _signature_valid_for_any_wallet(data, configured):
+            return {"ok": True, "reason": "unknown_label"}
+        return {"ok": False, "reason": "invalid_signature"}
+
     payment = None
     if label.startswith("silent_"):
         result = await db.execute(
@@ -343,13 +363,13 @@ async def process_payment_notification(db: AsyncSession, data: dict) -> dict:
         payment = result.scalar_one_or_none()
 
     if not payment:
-        if not _signature_valid_for_any_wallet(data):
+        if not _signature_valid_for_any_wallet(data, configured):
             logger.warning("payment notify: invalid signature, unknown/foreign label=%r", label)
             return {"ok": False, "reason": "invalid_signature"}
         logger.info("payment notify: signature ok but no matching payment for label=%r — ignoring", label)
         return {"ok": True, "reason": "unknown_label"}
 
-    secret = secret_for_wallet(payment.wallet)
+    secret = secret_for_wallet(payment.wallet, configured)
     if not _verify_yumoney_signature(data, secret):
         logger.warning(
             "payment notify: invalid signature for label=%s wallet=%s", label, payment.wallet
@@ -530,14 +550,16 @@ async def get_payment_status(db: AsyncSession, user: User, label: str) -> dict:
 
     details = {}
     if payment.status == "completed" and getattr(payment, "subscription_applied", False):
+        from app.services.subscription_service import device_plan_for_subscription, effective_device_limit
         result = await db.execute(select(Subscription).where(
             Subscription.user_id == user.id, Subscription.status == "active",
         ).order_by(Subscription.expires_at.desc()))
-        current = result.scalars().first()
+        subscriptions = result.scalars().all()
+        current = subscriptions[0] if subscriptions else None
         if current:
-            from app.services.subscription_kinds import devices_for_plan
+            device_plan = device_plan_for_subscription(current, subscriptions)
             details = {"expires_at": current.expires_at.isoformat() + "Z",
-                       "max_devices": devices_for_plan(current.plan_type)}
+                       "max_devices": effective_device_limit(user, device_plan)}
     return {
         "label": payment.yumoney_label,
         "status": payment.status,

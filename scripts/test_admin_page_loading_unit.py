@@ -173,6 +173,13 @@ async def test_compact_dashboard_keeps_grouped_hashes_and_legacy_contract() -> N
     api.dashboard_system_for_node = fake_system
     wg_peer_gc.queen_live_pubs_3m = lambda: set()
     hive_service.cached_dashboard_live_pubs = lambda: set()
+    from app.services import session_presence
+    original_presence = session_presence.presence_snapshot
+
+    async def no_presence():
+        return {"refs": [], "pubs": []}
+
+    session_presence.presence_snapshot = no_presence
     try:
         compact = await api.get_stats(light=False, fast=False, compact=True,
                                       node_id="queen", _=True, db=Db())
@@ -187,6 +194,7 @@ async def test_compact_dashboard_keeps_grouped_hashes_and_legacy_contract() -> N
         api.list_dashboard_resource_nodes = original_nodes
         api.dashboard_system_for_node = original_system
         wg_peer_gc.queen_live_pubs_3m = original_live
+        session_presence.presence_snapshot = original_presence
         hive_service.cached_dashboard_live_pubs = original_cached
 
 

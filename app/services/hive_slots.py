@@ -232,22 +232,23 @@ def merge_live_wg_pubs(*groups) -> set[str]:
 
 
 def device_shown_online(device, live_pubs: set[str] | None = None) -> bool:
-    """Строка дашборда «онлайн» как шапка: БД или живой WG-ключ устройства.
+    """Строка дашборда «онлайн»: флаг БД, id сессии или живой WG-ключ.
 
-    ``is_connected`` пишет keepalive. На соте standby глотал /internal/online —
-    в БД 9, в шапке 67 (handshake). Сверяем и identity-ключ, и GETCONF extra
-    (``wg_live_public_key``), без leftover-счётчика без привязки к устройству.
+    Хеш теперь создаёт приложение, ключ в строке устройства может не совпасть
+    с peer. Сота отдаёт id сессии из GETCONF рядом с handshake — его достаточно.
     """
     if bool(getattr(device, "is_connected", False)):
         return True
-    pubs = live_pubs or set()
-    if not pubs:
+    live = live_pubs or set()
+    if not live:
         return False
     for raw in (
+        getattr(device, "id", None),
+        getattr(device, "device_fingerprint", None),
         getattr(device, "wg_public_key", None),
         getattr(device, "wg_live_public_key", None),
     ):
-        p = (raw or "").strip()
-        if p and p in pubs:
+        p = str(raw).strip() if raw is not None else ""
+        if p and p in live:
             return True
     return False

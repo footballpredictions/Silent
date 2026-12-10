@@ -18,6 +18,7 @@ interface UserRow {
   device_limit_override?: number | null
   is_online?: boolean
   online_devices?: number
+  selected_server?: number | null
   acquisition?: 'referral' | 'promo' | 'organic' | string
   pending_promo_code?: string | null
   referral_code?: string | null
@@ -44,6 +45,11 @@ const TYPE_NAMES: Record<string, string> = {
   ios: 'iOS',
   pc: 'ПК',
   openwrt: 'OpenWrt',
+}
+
+function serverLabel(raw: string | null | undefined): string {
+  const match = /^server(\d+)$/i.exec((raw || '').trim())
+  return match ? `Сервер ${match[1]}` : '—'
 }
 
 const PLAN_NAMES: Record<string, string> = {
@@ -424,7 +430,7 @@ export default function UsersPage({ token }: { token: string }) {
                   </td>
                   <td className="px-4 py-3 text-xs text-[#888] whitespace-nowrap">{formatRegDate(u.created_at)}</td>
                   <td className="px-4 py-3 font-mono text-xs text-[#888]">{u.bootstrap_hash || '—'}</td>
-                  <td className="px-4 py-3 text-center">{u.server_hashes ?? 0}/3</td>
+                  <td className="px-4 py-3 text-center">{u.selected_server ? `Сервер ${u.selected_server}` : '—'}</td>
                   <td className="px-4 py-3">
                     <span className={`text-xs ${u.subscription.active || u.is_admin || (u.in_test_mode ?? u.is_test_user) ? 'text-green-400' : 'text-[#555]'}`}>
                       {subscriptionLabel(u)}
@@ -621,8 +627,9 @@ export default function UsersPage({ token }: { token: string }) {
                             </div>
                             <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1.5 text-[#666]">
                               <span>{TYPE_NAMES[d.device_type] || d.device_type}</span>
+                              <span>{serverLabel(d.preferred_server)}</span>
                               <span>{d.last_ip || '—'}</span>
-                              <span>{fmtDateTime(d.last_connected || d.created_at)}</span>
+                              <span>{d.is_connected ? 'сейчас' : fmtDateTime(d.last_connected || d.created_at)}</span>
                               <button
                                 type="button"
                                 disabled={deviceBusyId === d.id}

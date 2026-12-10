@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     YUMONEY_SECRET_10: str = ""
     # Фолбэк-секрет, если у конкретного кошелька свой не задан (не рекомендуется для прода)
     YUMONEY_SECRET: str = ""
+    YUMONEY_RELAY_SYNC_TOKEN: str = ""
     # Допуск на комиссию YuMoney при сверке суммы платежа (0.93 = принимаем от 93% ожидаемой суммы)
     YUMONEY_AMOUNT_TOLERANCE: float = 0.93
     # TTL ожидания оплаты — после этого pending платёж считается просроченным

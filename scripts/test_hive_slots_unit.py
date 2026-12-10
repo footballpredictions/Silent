@@ -229,6 +229,15 @@ def test_vk_hash_list_online_is_67_not_9_db_flag():
         SimpleNamespace(is_connected=False, wg_public_key="x", wg_live_public_key="y"),
         live,
     )
+    phone = SimpleNamespace(
+        id="phone-session",
+        is_connected=False,
+        device_fingerprint="fp",
+        wg_public_key="old-server-key",
+        wg_live_public_key=None,
+    )
+    assert device_shown_online(phone, {"phone-session"})
+    assert not device_shown_online(phone, {"someone-else"})
 
 
 def test_merge_live_wg_pubs_skips_empty():

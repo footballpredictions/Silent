@@ -115,7 +115,9 @@ class ReferralRewardMockTests(unittest.IsolatedAsyncioTestCase):
         reward_result.scalar_one_or_none.return_value = reward
         count_result = MagicMock()
         count_result.scalar_one.return_value = 1
-        db.execute = AsyncMock(side_effect=[reward_result, count_result])
+        referral_count_result = MagicMock()
+        referral_count_result.scalar_one.return_value = 0
+        db.execute = AsyncMock(side_effect=[reward_result, count_result, referral_count_result])
 
         with patch(
             "app.services.referral_service.extend_subscription_days",

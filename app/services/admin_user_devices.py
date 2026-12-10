@@ -51,13 +51,21 @@ async def list_user_devices(db, user_id: str) -> dict:
         .order_by(Device.last_connected.desc().nullslast(), Device.created_at.desc())
     )
     devices = list(result.scalars().all())
+    from app.services.session_presence import session_online_flags
+
+    flags = await session_online_flags(devices)
+    rows = []
+    for device in devices:
+        row = device_public_dict(device)
+        row["is_connected"] = bool(flags.get(str(device.id), row["is_connected"]))
+        rows.append(row)
     return {
         "user": {
             "id": str(user.id),
             "display_id": user.display_id,
             "email": user.email,
         },
-        "devices": [device_public_dict(d) for d in devices],
+        "devices": rows,
     }
 
 

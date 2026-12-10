@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 import tempfile
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, delete, case, update, or_
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 from typing import Literal, Optional
 
 from app.database import get_db
@@ -27,6 +27,69 @@ from app.services import admin_auth_service
 import uuid as uuid_mod
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+class YuMoneyWalletSettingsRequest(BaseModel):
+    slot: int
+    wallet: str
+    secret: SecretStr
+
+
+class YuMoneyWalletEnabledRequest(BaseModel):
+    enabled: bool
+
+
+def _wallet_settings_response(wallets: list[dict]) -> JSONResponse:
+    return JSONResponse({
+        "wallets": wallets,
+        "notification_url": "https://153-52-117-159.nip.io/api/payments/yumoney/notify",
+        "relay_sync_configured": bool(settings.YUMONEY_RELAY_SYNC_TOKEN),
+    }, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/settings/yumoney-wallets")
+async def get_yumoney_wallets(_: bool = Depends(get_admin_credentials), db: AsyncSession = Depends(get_db)):
+    from app.services.payment_wallets import read_wallet_settings, wallet_status
+
+    _, managed = await read_wallet_settings(db)
+    return _wallet_settings_response(wallet_status(managed))
+
+
+@router.put("/settings/yumoney-wallets")
+async def put_yumoney_wallet(
+    req: YuMoneyWalletSettingsRequest,
+    _: bool = Depends(get_admin_credentials),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services.payment_wallets import MAX_WALLETS, stage_wallet
+
+    wallet = req.wallet.strip()
+    secret = req.secret.get_secret_value().strip()
+    if not 1 <= req.slot <= MAX_WALLETS or not (10 <= len(wallet) <= 25 and wallet.isascii() and wallet.isdigit()):
+        raise HTTPException(status_code=400, detail="Проверьте номер кошелька и слот.")
+    if not secret or len(secret) > 512 or any(char in secret for char in "\r\n"):
+        raise HTTPException(status_code=400, detail="Проверьте секретное слово.")
+    try:
+        return _wallet_settings_response(await stage_wallet(db, req.slot, wallet, secret))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+
+
+@router.patch("/settings/yumoney-wallets/{slot}")
+async def toggle_yumoney_wallet(
+    slot: int,
+    req: YuMoneyWalletEnabledRequest,
+    _: bool = Depends(get_admin_credentials),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services.payment_wallets import MAX_WALLETS, set_wallet_enabled
+
+    if not 1 <= slot <= MAX_WALLETS:
+        raise HTTPException(status_code=404, detail="Слот не найден.")
+    try:
+        return _wallet_settings_response(await set_wallet_enabled(db, slot, req.enabled))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
 
 
 @router.get("/sessions")
@@ -229,9 +292,17 @@ async def get_stats(
         .order_by(VkHash.user_id.nullsfirst(), VkHash.slot_index)
     )
     all_hashes = hashes_result.scalars().all()
+    from app.services.session_presence import presence_snapshot
+
+    try:
+        live_snapshot = await presence_snapshot()
+    except Exception:
+        live_snapshot = {}
     live_pubs = merge_live_wg_pubs(
         await asyncio.to_thread(queen_live_pubs_3m),
         cached_dashboard_live_pubs(),
+        live_snapshot.get("pubs"),
+        live_snapshot.get("refs"),
     )
     legacy_hashes = [h for h in all_hashes if h.user_id is None]
     by_user_id: dict = {}
@@ -386,7 +457,7 @@ async def list_users(
     from app.services.test_mode_settings import is_registration_test_mode_enabled
     global_test = await is_registration_test_mode_enabled(db)
 
-    from app.services.subscription_service import TEST_PLAN, effective_device_limit, is_user_admin
+    from app.services.subscription_service import TEST_PLAN, device_plan_for_subscription, effective_device_limit, is_user_admin
     from app.services.subscription_kinds import devices_for_plan
 
     user_ids = [u.id for u in users]
@@ -394,6 +465,7 @@ async def list_users(
     online_map: dict = {}
     hash_map: dict = {}
     subs_by_user: dict = {}
+    selected_by_user: dict = {}
     if user_ids:
         for uid, n in (
             await db.execute(
@@ -430,6 +502,24 @@ async def list_users(
             )
         ).scalars().all():
             subs_by_user.setdefault(sub.user_id, []).append(sub)
+        device_rows = list((
+            await db.execute(
+                select(Device).where(
+                    Device.user_id.in_(user_ids),
+                    Device.is_active == True,  # noqa: E712
+                )
+            )
+        ).scalars().all())
+        if device_rows:
+            from app.services.session_presence import (
+                latest_server_numbers,
+                online_counts_by_user,
+                session_online_flags,
+            )
+
+            flags = await session_online_flags(device_rows)
+            online_map = online_counts_by_user(device_rows, flags)
+            selected_by_user = latest_server_numbers(device_rows)
 
     out = []
     for user in users:
@@ -437,8 +527,9 @@ async def list_users(
         individual_test = bool(getattr(user, "test_mode_personal", False))
         excluded = bool(getattr(user, "test_mode_excluded", False))
         in_test = (not admin) and (individual_test or (global_test and not excluded))
+        subscriptions = subs_by_user.get(user.id, [])
         sub = None
-        for candidate in subs_by_user.get(user.id, []):
+        for candidate in subscriptions:
             if not candidate.is_active:
                 continue
             if candidate.plan_type == TEST_PLAN and not in_test:
@@ -447,6 +538,7 @@ async def list_users(
             break
         hash_count = hash_map.get(user.id, 0)
         dev_count = dev_map.get(user.id, 0)
+        device_plan = device_plan_for_subscription(sub, subscriptions)
 
         out.append({
             "id": str(user.id),
@@ -474,11 +566,12 @@ async def list_users(
                 "expires_at": None if admin or in_test else (sub.expires_at if sub else None),
             },
             "devices_count": dev_count,
-            "max_devices": effective_device_limit(user, "test" if in_test else (sub.plan_type if sub else None)),
-            "plan_max_devices": devices_for_plan("test" if in_test else (sub.plan_type if sub else None)),
+            "max_devices": effective_device_limit(user, device_plan),
+            "plan_max_devices": devices_for_plan(device_plan),
             "device_limit_override": user.device_limit_override,
             "is_online": online_map.get(user.id, 0) > 0,
             "online_devices": online_map.get(user.id, 0),
+            "selected_server": selected_by_user.get(user.id),
         })
     return out
 

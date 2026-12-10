@@ -5,23 +5,24 @@ import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import MagicMock
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from relay import Inbox, Rejected, make_server
+from relay import Inbox, Rejected, Upstream, make_server
 
 SECRET = "test-notification-secret"
 
 
-def notification(**changes):
+def notification(*, secret=SECRET, **changes):
     data = dict(notification_type="card-incoming", operation_id="relay-test-1", amount="478.00",
                 withdraw_amount="478.00", currency="643", datetime="2026-09-28T17:33:00+03:00",
                 sender="", codepro="false", label="silent_test_only", test_notification="true",
                 email="тест+оплата@example.com")
     data.update(changes)
     canonical = "&".join(f"{key}={quote(value, safe='')}" for key, value in sorted(data.items()))
-    data["sign"] = hmac.new(SECRET.encode(), canonical.encode(), hashlib.sha256).hexdigest()
+    data["sign"] = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
     return urlencode(data).encode()
 
 
@@ -34,6 +35,29 @@ class RelayTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_managed_keys_survive_restart_without_removing_existing_secrets(self):
+        extra = "managed-wallet-fixture-secret"
+        body = notification(secret=extra, operation_id="new-wallet-test")
+        with self.assertRaises(Rejected):
+            self.inbox.accept(body)
+        self.inbox.set_managed_keys([extra])
+        restarted = Inbox(self.path, [SECRET], clock=lambda: self.now)
+        self.assertEqual(restarted.accept(body), "queued")
+        self.assertEqual(restarted.accept(notification()), "queued")
+
+    def test_managed_key_pull_uses_fixed_upstream_and_separate_token(self):
+        upstream = Upstream(["https://hive.example/api/payments/yumoney/notify"])
+        upstream.opener = MagicMock()
+        response = upstream.opener.open.return_value.__enter__.return_value
+        response.read.return_value = b'{"secrets":["managed-fixture-key"]}'
+        self.assertEqual(upstream.managed_keys("machine-fixture-token"), ["managed-fixture-key"])
+        request = upstream.opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, "https://hive.example/api/payments/yumoney/relay-keys")
+        self.assertEqual(request.get_header("Authorization"), "Bearer machine-fixture-token")
+        response.read.return_value = b'{"secrets":"malformed"}'
+        with self.assertRaises(RuntimeError):
+            upstream.managed_keys("machine-fixture-token")
 
     def test_outage_restart_then_delivery_keeps_exact_payload(self):
         body = notification()

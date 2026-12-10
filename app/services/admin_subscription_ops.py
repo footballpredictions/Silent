@@ -11,6 +11,8 @@ from app.models import User, Payment, Subscription
 from app.services.payment_service import normalize_support_code
 from app.services.subscription_service import (
     get_display_subscription,
+    device_plan_for_subscription,
+    effective_device_limit,
     grant_manual_subscription,
     user_in_test_mode,
     is_user_admin,
@@ -21,6 +23,8 @@ from app.services.subscription_kinds import (
     DEFAULT_MAX_DEVICES,
     FIVE_DEVICE_MAX,
     REFERRAL_PLAN,
+    PAID_STACK_SKIP_PLANS,
+    devices_for_plan,
     normalize_subscription_filter,
 )
 from app.services.payment_manual_activate import can_manual_activate
@@ -167,9 +171,17 @@ def _user_device_limit(*, global_test: bool, include_expired: bool):
             Subscription.expires_at > datetime.utcnow(),
             or_(Subscription.plan_type != TEST_PLAN, in_test_mode),
         ).order_by(Subscription.expires_at.desc())
+    display_plan = plan.limit(1).correlate(User).scalar_subquery()
+    device_plan = display_plan
+    if not include_expired:
+        tariff = plan.where(Subscription.plan_type.notin_(PAID_STACK_SKIP_PLANS))
+        device_plan = case(
+            (display_plan == REFERRAL_PLAN, tariff.limit(1).correlate(User).scalar_subquery()),
+            else_=display_plan,
+        )
     return case(
         (User.device_limit_override.in_((DEFAULT_MAX_DEVICES, FIVE_DEVICE_MAX)), User.device_limit_override),
-        else_=_plan_device_limit(plan.limit(1).correlate(User).scalar_subquery()),
+        else_=_plan_device_limit(device_plan),
     )
 
 
@@ -584,8 +596,9 @@ async def _build_user_rows(db: AsyncSession, users: list[User], global_test: boo
         individual_test = bool(getattr(user, "test_mode_personal", False))
         excluded = bool(getattr(user, "test_mode_excluded", False))
         in_test = (not admin) and (individual_test or (global_test and not excluded))
+        subscriptions = subs_by_user.get(user.id, [])
         sub = None
-        for candidate in subs_by_user.get(user.id, []):
+        for candidate in subscriptions:
             if not candidate.is_active:
                 continue
             if candidate.plan_type == TEST_PLAN and not in_test:
@@ -593,6 +606,9 @@ async def _build_user_rows(db: AsyncSession, users: list[User], global_test: boo
             sub = candidate
             break
         brief = _user_brief(user, admin=admin, in_test=in_test, sub=sub)
+        device_plan = device_plan_for_subscription(sub, subscriptions)
+        brief["max_devices"] = effective_device_limit(user, device_plan)
+        brief["plan_max_devices"] = devices_for_plan(device_plan)
         brief["payments_completed"] = pay_counts.get(user.id, 0)
         out.append(brief)
     return out

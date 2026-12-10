@@ -1879,8 +1879,7 @@ export default function MainScreen({
                             const st = await electron?.vpnIsReady?.().catch(() => null)
                             const mainUp = !!(st?.ready && !st?.bootstrap)
                             if (!mainUp) {
-                              let bridged = await ensurePaymentBootstrapVpn()
-                              if (!bridged) bridged = await ensurePaymentBootstrapVpn()
+                              const bridged = await ensurePaymentBootstrapVpn()
                               if (!bridged) {
                                 throw new Error('Не удалось включить временный интернет для оплаты. Повторите.')
                               }
@@ -1904,6 +1903,7 @@ export default function MainScreen({
                             return
                           }
                         } catch (e: any) {
+                          if (isPaymentBootstrapActive()) void stopPaymentBootstrapVpn().catch(() => null)
                           const d = e?.response?.data?.detail
                           const msg = typeof d === 'string'
                             ? d
@@ -1922,7 +1922,7 @@ export default function MainScreen({
                     </button>
                   ))}
                   <p className="text-[10px] leading-relaxed" style={{ color: muted }}>
-                    Оплата откроется в системном браузере (YuMoney). После оплаты вернитесь сюда — статус обновится сам.
+                    Оплата откроется в системном браузере. После оплаты вернитесь сюда — статус обновится сам.
                   </p>
                 </div>
               )}

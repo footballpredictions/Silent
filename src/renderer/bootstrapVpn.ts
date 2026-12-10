@@ -163,7 +163,7 @@ async function consumeFloodEscalateFlag(): Promise<boolean> {
 }
 
 /** Connect bootstrap VPN on login screen — reach backend before Silent login. */
-export async function ensureBootstrapVpn(): Promise<boolean> {
+export async function ensureBootstrapVpn(payment = false): Promise<boolean> {
   if (bootstrapExpired) {
     pushLog('Bootstrap', 'session expired — re-bootstrap blocked')
     notifyStatus(s.bootstrapExpired)
@@ -212,8 +212,8 @@ export async function ensureBootstrapVpn(): Promise<boolean> {
       const bootCfg = attachVkCredLaunchParams(applyBootstrapWorkerCount(config, boot))
       const dnsServers = getDnsOverrideServers()
       const bootWithDns = dnsServers
-        ? { ...bootCfg, dns_override: dnsServers, wg_dns: dnsServers, server_ip: peer.ip, server_port: peer.port }
-        : { ...bootCfg, server_ip: peer.ip, server_port: peer.port }
+        ? { ...bootCfg, dns_override: dnsServers, wg_dns: dnsServers, server_ip: peer.ip, server_port: peer.port, payment_bootstrap: payment }
+        : { ...bootCfg, server_ip: peer.ip, server_port: peer.port, payment_bootstrap: payment }
       const modeLabel = bootWithDns.vkAuthMode === 'vk-account' ? 'VK CALL' : 'VK Teams'
       pushLog(
         'Bootstrap',
@@ -254,7 +254,7 @@ export async function ensureBootstrapVpn(): Promise<boolean> {
         setBootstrapApiRouting(true)
         const lastPeer = peerIndex === peers.length - 1
         let apiOk = true
-        if (!lastPeer && electron.tunnelApiProbe) {
+        if ((payment || !lastPeer) && electron.tunnelApiProbe) {
           const probe = await electron.tunnelApiProbe().catch(() => ({ ok: false }))
           apiOk = !!probe?.ok
         }
@@ -372,11 +372,15 @@ export function isPaymentBootstrapActive(): boolean {
   return paymentBootstrapHeld && bootstrapActive
 }
 
-/** Временный интернет для YuMoney, пока открыт браузер оплаты (как email при регистрации). */
+/** Временный канал сохраняет трафик платёжной страницы и API до завершения оплаты. */
 export async function ensurePaymentBootstrapVpn(): Promise<boolean> {
+  if (bootstrapActive && !paymentBootstrapHeld) {
+    await disconnectBootstrapVpn()
+    await waitUntilTunnelDown()
+  }
   paymentBootstrapHeld = true
   bootstrapExpired = false
-  const ok = await ensureBootstrapVpn()
+  const ok = await ensureBootstrapVpn(true)
   if (!ok) {
     paymentBootstrapHeld = false
     return false

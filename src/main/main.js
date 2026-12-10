@@ -1537,14 +1537,14 @@ function resolve4WithTimeout(host, ms = 2000) {
   ])
 }
 
-/** YuMoney/SberPay must leave full-tunnel VPN. Админка nip.io — нет: иначе :443 уходит в РФ и режется. */
+/** Bank browser handoffs use the physical routes. The RollyPay checkout stays on WireGuard. */
 async function ensurePaymentBypassRoutes(url, sendLogFn = sendLog) {
-  if (!wgApplied || vpnBootstrapMode) return
+  if (!wgApplied || (vpnBootstrapMode && !lastVpnConnectConfig?.payment_bootstrap)) return
   if (!isPaymentBrowserUrl(url)) return
   const hosts = new Set()
   try {
     const u = new URL(String(url || ''))
-    if (u.hostname) hosts.add(u.hostname)
+    if (u.hostname && u.hostname !== 'pay.rollypay.io') hosts.add(u.hostname)
   } catch { /* ignore */ }
   hosts.add('yoomoney.ru')
   hosts.add('money.yandex.ru')
@@ -1555,6 +1555,8 @@ async function ensurePaymentBypassRoutes(url, sendLogFn = sendLog) {
   hosts.add('acs.sberbank.ru')
   hosts.add('id.sber.ru')
   hosts.add('sberid.ru')
+  hosts.add('tbank-online.com')
+  hosts.add('www.tbank-online.com')
   const extra = []
   await Promise.all([...hosts].map(async (host) => {
     try {
@@ -2064,7 +2066,7 @@ async function beginWdttSession(config, { switching = false } = {}) {
       if (!vpnSessionActive || vpnConnectSeq !== wgConnectSeq) return false
       const wgPromise = applyWireGuardConfig(confPath, isDev, __dirname, sendLog, [...excludeIPs], {
         skipWdttWait: true,
-        subnetOnly: vpnBootstrapMode || wgCredPhase,
+        subnetOnly: (vpnBootstrapMode && !config.payment_bootstrap) || wgCredPhase,
         skipForceStop: alreadyUp,
         reuseRuntime: true,
         dnsOverride: sessionDnsOverride,
@@ -2425,6 +2427,8 @@ ipcMain.handle('vpn-connect', async (_, config) => {
   vkFloodEscalatePending = false
   tunnelApiDown = false
   const wantBootstrap = !!config?.is_bootstrap
+  const paymentBootstrapChanged = wantBootstrap && vpnBootstrapMode
+    && !!config.payment_bootstrap !== !!lastVpnConnectConfig?.payment_bootstrap
   const wantOlcrtc = wantOlcrtcFamily(config)
   const useOlcrtc2 = wantOlcrtc2Family(config)
   const seq = ++vpnConnectSeq
@@ -2443,7 +2447,7 @@ ipcMain.handle('vpn-connect', async (_, config) => {
     if (seq !== vpnConnectSeq) return { cancelled: true }
   }
 
-  if (vpnSessionActive && wantBootstrap !== vpnBootstrapMode) {
+  if (vpnSessionActive && (wantBootstrap !== vpnBootstrapMode || paymentBootstrapChanged)) {
     sendLog('[VPN] connect: смена основного/временного туннеля, полный перезапуск')
     if (!await cleanupVpnAsync()) return { error: 'Предыдущий туннель VPN ещё работает' }
     if (seq !== vpnConnectSeq) return { cancelled: true }
@@ -3000,6 +3004,7 @@ ipcMain.handle('tunnel-api-request', async (_, payload) => {
     ? Math.max(opts.timeout || 90_000, 90_000)
     : Math.min(opts.timeout || 8000, vpnBootstrapMode ? 25_000 : 8000)
   const readOnly = /^(GET|HEAD)$/i.test(opts.method || 'GET')
+  const paymentInit = String(path).split('?')[0] === '/api/payments/init'
   try {
     const recoverPublicRead = async (publicError) => {
       // Never replay payment/init or other mutations on a new transport: the
@@ -3035,6 +3040,14 @@ ipcMain.handle('tunnel-api-request', async (_, payload) => {
     // A connected socket may have delivered a mutation even if its response was
     // lost. Do not let the read retry/settle loop dispatch that mutation again.
     if (!readOnly) {
+      if (paymentInit) {
+        if (!wgApplied) {
+          const err = new Error('VPN для оплаты не готов')
+          err.code = 'TUNNEL_DOWN'
+          throw err
+        }
+        return await tunnelHttpRequest({ ...opts, timeout: tunnelTimeout })
+      }
       if (!wgApplied) {
         const bare = String(path).split('?')[0]
         if (bare === '/api/vpn/disconnect' || bare === '/api/users/logout') {

@@ -114,18 +114,24 @@ test('disconnect is not walked across public servers when the tunnel is already 
   assert.equal(logs.filter(line => /All public API bases failed|не выполнен/.test(line)).length, 0)
 })
 
-test('an interrupted payment POST is not replayed automatically after a public failure', async () => {
+test('payment init waits for a ready tunnel without using the public API', async () => {
   const { state, request } = harness([])
   state.wgApplied = false
-  state.publicDirectRequest = async () => {
-    state.publicCalls++
-    state.wgApplied = true
-    throw new Error('All public API bases failed')
-  }
-  await assert.rejects(request({ method: 'POST', path: '/api/payments/init' }), /All public API bases failed/)
+  await assert.rejects(request({ method: 'POST', path: '/api/payments/init' }), /VPN для оплаты не готов/)
+  assert.equal(state.publicCalls, 0)
   assert.equal(state.tunnelCalls, 0)
 })
 
+test('payment init returns a server error without creating another invoice', async () => {
+  const { state, request } = harness([])
+  state.tunnelHttpRequest = async () => {
+    state.tunnelCalls++
+    return { status: 502, data: { detail: 'Checkout response was lost' } }
+  }
+  assert.equal((await request({ method: 'POST', path: '/api/payments/init' })).status, 502)
+  assert.equal(state.tunnelCalls, 1)
+  assert.equal(state.publicCalls, 0)
+})
 test('when the tunnel keeps refusing, the error stays the tunnel error', async () => {
   const { state, request } = harness([])
   state.tunnelHttpRequest = async () => {

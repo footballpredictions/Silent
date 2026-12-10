@@ -31,9 +31,17 @@ function isHivePublicUrl(url) {
   return /89-125-188-100\.nip\.io|89\.125\.188\.100/i.test(String(url || ''))
 }
 
-/** Оплата в системном браузере — мимо WG. Админка/nip.io сюда не входят. */
+/** Redirects and query strings on other sites do not identify a payment page. */
 function isPaymentBrowserUrl(url) {
-  return /yoomoney\.ru|money\.yandex\.ru|sberbank\.ru|sber\.ru|sberid\.ru/i.test(String(url || ''))
+  try {
+    const { protocol, username, password, port, hostname } = new URL(url)
+    if (protocol !== 'https:' || username || password || port) return false
+    const hosts = ['yoomoney.ru', 'money.yandex.ru', 'sberbank.ru', 'sber.ru', 'sberid.ru']
+    return hostname === 'pay.rollypay.io'
+      || hosts.some(host => hostname === host || hostname.endsWith('.' + host))
+  } catch {
+    return false
+  }
 }
 
 function applyAdminNipPin(hostsText, { pin, ip = TUNNEL_GW, host = ADMIN_NIP_HOST } = {}) {

@@ -632,7 +632,7 @@ private struct AboutPage: View {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
         VStack(alignment: .leading, spacing: 8) {
             Text("Silent VPN").font(.headline.weight(.semibold)).foregroundColor(p.fg)
-            Text("Версия \(version)\nWireGuard-туннель через VK TURN/DTLS")
+            Text("Версия \(version)")
                 .font(.subheadline).foregroundColor(p.fg.opacity(0.5))
             Spacer()
         }

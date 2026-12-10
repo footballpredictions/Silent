@@ -52,6 +52,7 @@ final class MainViewModel: ObservableObject {
     @Published var menuPage: MenuPage = .root
 
     @Published var plans: [ShopPlan] = []
+    @Published var paymentProvider = "yumoney"
     @Published var tier = 3
     @Published var payment: PaymentUi = .idle
     @Published var busyPlan: String?
@@ -1166,6 +1167,7 @@ final class MainViewModel: ObservableObject {
 
     func loadPlans() async {
         plans = (try? await api.getPlans()) ?? plans
+        paymentProvider = await api.paymentProvider()
         let version = sessionsVersion
         let account = profile?.id
         if api.isLoggedIn, let fresh = try? await api.getProfile(), version == sessionsVersion,

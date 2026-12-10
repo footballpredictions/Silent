@@ -282,6 +282,12 @@ class APIService: ObservableObject {
         try await request("api/payments/plans?all=1", auth: false)
     }
 
+    func paymentProvider() async -> String {
+        struct Body: Decodable { let provider: String? }
+        let body: Body? = try? await request("api/payments/provider", auth: false)
+        return body?.provider == "rollypay" ? "rollypay" : "yumoney"
+    }
+
     func bootstrapConfig(hash: String, onAttempt: (String) -> Void) async throws -> VpnConfig {
         struct Req: Encodable {
             let bootstrap_hash: String

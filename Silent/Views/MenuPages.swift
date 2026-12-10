@@ -63,6 +63,15 @@ private struct SubscriptionPage: View {
                     Button(theme?.payment_retry_button_text ?? "Попробовать снова") { vm.resetPayment() }
                         .font(.subheadline).foregroundColor(p.link)
                 case .idle, .preparing:
+                    if vm.paymentProvider == "rollypay" && vm.payment == .idle {
+                        Image("RollyPayLogo")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 320)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 24)
+                            .accessibilityLabel("RollyPay")
+                    } else {
                     Text("Для оплаты временный интернет включится автоматически.")
                         .font(.footnote).foregroundColor(p.fg.opacity(0.65))
                     if (vm.profile?.subscription.is_active == true || vm.profile?.is_admin == true) && !vm.showSubscriptionShop {
@@ -110,6 +119,7 @@ private struct SubscriptionPage: View {
                         }
                         Text("Оплата откроется в браузере (YuMoney). После оплаты вернитесь в приложение.")
                             .font(.footnote).foregroundColor(p.fg.opacity(0.65))
+                    }
                     }
                 }
             }

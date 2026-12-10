@@ -65,6 +65,24 @@ class RollyPayReturnTests(unittest.TestCase):
         self.assertNotIn("89-125-188-100", body["success_redirect_url"])
         self.assertNotIn("rollypay-logo", body["fail_redirect_url"])
 
+    def test_return_page_stays_visible_inside_a_payment_webview(self):
+        from app.api.payments import _PAYMENT_SUCCESS_HTML
+        from app.services.rollypay_page import PAGE
+
+        for html in (_PAYMENT_SUCCESS_HTML, PAGE):
+            self.assertNotIn("window.location.href = link", html)
+            self.assertNotIn('location.href = "silentvpn:', html)
+            self.assertNotIn("location.href = 'silentvpn:", html)
+            self.assertIn("package=com.silent.vpn", html)
+            self.assertIn("package=com.android.chrome", html)
+            self.assertIn("scheme=https", html)
+            self.assertIn("; wv\\)", html)
+            self.assertIn("#stay", html)
+            self.assertIn("frame.src = browser", html)
+            self.assertNotIn("rollypay-logo", html)
+        self.assertIn("Оплата принята", _PAYMENT_SUCCESS_HTML)
+        self.assertIn("Оплата отменена", PAGE)
+
 
 class RollyPayIdTests(unittest.TestCase):
     def test_live_cashbox_uses_a_uuid(self):

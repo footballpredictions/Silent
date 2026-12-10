@@ -18,6 +18,7 @@ from app.services.payment_service import (
     get_payment_status,
     preview_payment,
 )
+from app.services.rollypay_page import open_app_script
 from app.services.shop_catalog import build_shop_plans
 from app.services.payment_wallets import read_wallet_settings, relay_notification_keys
 from app.config import settings
@@ -144,16 +145,7 @@ _PAYMENT_SUCCESS_HTML = """<!DOCTYPE html>
   <a class="btn" href="silentvpn://payment" id="openApp">Вернуться в Silent VPN</a>
   <p class="hint" id="hint">Если приложение не открылось — нажмите кнопку выше.</p>
 </div>
-<script>
-(function(){
-  var link = "silentvpn://payment";
-  try { window.location.href = link; } catch (e) {}
-  setTimeout(function(){
-    var el = document.getElementById("hint");
-    if (el) el.textContent = "Если приложение не открылось — нажмите «Вернуться в Silent VPN».";
-  }, 1200);
-})();
-</script>
+""" + open_app_script() + """
 </body>
 </html>"""
 

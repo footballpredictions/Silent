@@ -1,5 +1,44 @@
 """Страница возврата в приложение. Картинки-заглушки нет."""
 
+def open_app_script() -> str:
+    """Окно ЮMoney — это WebView: silentvpn:// оно рисует как ошибку схемы.
+
+    Оттуда ту же https-страницу открываем в Chrome, где изначально была RollyPay.
+    Уже в обычном браузере открываем приложение. Неудачный intent не подменяет
+    документ: в WebView он уходит в скрытый iframe, а запасной адрес — #stay.
+    """
+    return """<script>
+(function(){
+  if (location.hash === "#stay") return;
+  var scheme = "silentvpn://payment";
+  var page = location.href.split("#")[0];
+  var stay = page + "#stay";
+  var intent = "intent://payment#Intent;scheme=silentvpn;package=com.silent.vpn;S.browser_fallback_url=" + encodeURIComponent(stay) + ";end";
+  var browser = "intent://" + page.replace(/^https?:\\/\\//, "") + "#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=" + encodeURIComponent(stay) + ";end";
+  var ua = navigator.userAgent || "";
+  var android = /Android/i.test(ua);
+  var webview = /; wv\\)/.test(ua) || /Version\\/4\\.0/.test(ua) || /YooMoney|YuMoney|Yoomoney/i.test(ua);
+  var btn = document.getElementById("openApp");
+  var hint = document.getElementById("hint");
+  if (webview) {
+    if (btn) {
+      btn.setAttribute("href", browser);
+      btn.textContent = "Открыть в браузере";
+    }
+    if (hint) hint.textContent = "ЮMoney оставляет возврат у себя. Открываем браузер, где была оплата — оттуда приложение откроется само.";
+    var frame = document.createElement("iframe");
+    frame.style.display = "none";
+    frame.src = browser;
+    document.body.appendChild(frame);
+    return;
+  }
+  if (btn) btn.setAttribute("href", android ? intent : scheme);
+  var open = android ? intent : scheme;
+  setTimeout(function(){ window.location.href = open; }, 700);
+})();
+</script>"""
+
+
 def browser_page(*, heading: str, lead: str) -> str:
     return f"""<!DOCTYPE html>
 <html lang="ru">
@@ -26,12 +65,7 @@ def browser_page(*, heading: str, lead: str) -> str:
   <a class="btn" href="silentvpn://payment" id="openApp">Вернуться в Silent VPN</a>
   <p class="hint" id="hint">Если приложение не открылось — нажмите кнопку выше.</p>
 </div>
-<script>
-(function(){{
-  var link = "silentvpn://payment";
-  try {{ window.location.href = link; }} catch (e) {{}}
-}})();
-</script>
+{open_app_script()}
 </body>
 </html>"""
 

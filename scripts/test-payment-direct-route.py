@@ -87,6 +87,12 @@ SELECTION
         if PaymentConnectivity.checkedHosts != ["pay.rollypay.io"] {
             failures.append("RollyPay preflight checked the wrong provider host")
         }
+        await scenario("VPN-off RollyPay requests the temporary tunnel", expected: nil) {
+            $0.paymentProvider = "rollypay"
+        }
+        if !PaymentConnectivity.checkedHosts.isEmpty {
+            failures.append("RollyPay connected directly before the temporary tunnel")
+        }
         await scenario("working main VPN keeps its tunnel API", connected: true, expected: PublicApiFailover.tunnelAPI)
         await scenario("unreachable direct site retains temporary fallback", reachable: false, expected: nil) { vm in
             PaymentConnectivity.onCheck = { precondition(vm.api.calls.isEmpty) }

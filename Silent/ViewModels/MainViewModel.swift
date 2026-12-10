@@ -1229,16 +1229,17 @@ final class MainViewModel: ObservableObject {
 
     private func preparePaymentRoute(_ planId: String) async throws -> (base: String, preview: PaymentPreview) {
         let current = vpn.state
-        let paymentHost = paymentProvider == "rollypay" ? PaymentRoute.rollyPay.host : PaymentRoute.site.host
-        let canCheckDirect = current == .disconnected && !paymentTunnelActive
+        let isRollyPay = paymentProvider == "rollypay"
+        let paymentHost = isRollyPay ? PaymentRoute.rollyPay.host : PaymentRoute.site.host
+        let canCheckDirect = !isRollyPay && current == .disconnected && !paymentTunnelActive
         var directSiteReady = false
         if (current == .connected || canCheckDirect),
            await PaymentRoute.check(host: paymentHost), vpn.state == current {
             directSiteReady = current == .disconnected
             let bases = current == .connected ? [PublicApiFailover.tunnelAPI] : PublicApiFailover.paymentPublicBases
             if let route = try await selectPaymentAPI(planId, bases: bases), vpn.state == current {
-                logConnection(current == .connected ? "Оплата · ЮMoney и API доступны"
-                              : "Оплата · ЮMoney и API доступны напрямую", level: .success)
+                logConnection(current == .connected ? "Оплата · сайт и API доступны через VPN"
+                              : "Оплата · сайт и API доступны напрямую", level: .success)
                 return route
             }
             if current == .disconnected, vpn.state == current {

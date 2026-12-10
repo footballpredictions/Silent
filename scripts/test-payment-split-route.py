@@ -141,6 +141,7 @@ final class Provider {
         }
         defaults.set(BootstrapLaunch.paymentHosts[0], forKey: key)
         let fallback = VM()
+        fallback.paymentProvider = "rollypay"
         AppIdentity.config = nil
         PaymentConnectivity.onCheck = { fallback.vpn.state == .connected }
         let fallbackResult = try? await fallback.route()

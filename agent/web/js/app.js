@@ -555,8 +555,7 @@ function pageInner(p, t) {
   if (page === "support") return supportPage(t);
   if (page === "about") {
     return `<h2>Silent VPN</h2>
-      <p class="hint" style="white-space:pre-line;margin-top:8px">Версия ${esc(state.installedVersion)}
-WireGuard-туннель через VK TURN/DTLS</p>`;
+      <p class="hint" style="margin-top:8px">Версия ${esc(state.installedVersion)}</p>`;
   }
   return "";
 }

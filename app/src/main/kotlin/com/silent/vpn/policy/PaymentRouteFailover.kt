@@ -23,9 +23,10 @@ internal class PaymentRouteFailover(private val attemptTimeoutMs: Long = 25_000L
         start: suspend (BootstrapOverlayEndpoint, reuse: Boolean) -> Boolean,
         probe: suspend () -> Boolean,
         stop: suspend (BootstrapOverlayEndpoint) -> Unit,
+        preferred: BootstrapOverlayEndpoint? = null,
     ): Boolean {
         val ticket = generation
-        val routes = (listOfNotNull(selected?.takeIf { it in candidates }) + candidates).distinct()
+        val routes = (listOfNotNull(selected, preferred).filter { it in candidates } + candidates).distinct()
         var attempted: BootstrapOverlayEndpoint? = null
         for (route in routes) {
             currentCoroutineContext().ensureActive()

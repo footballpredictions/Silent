@@ -8,11 +8,15 @@ package com.silent.vpn.policy
  * Поэтому bootstrap — полный туннель через excludeApplications: наружу только VK.
  */
 object BootstrapTunnelAppsPolicy {
+    const val YOOMONEY_WALLET = "ru.yoo.money"
 
     fun excludeFromTunnel(
         vkPackages: Set<String>,
         installedPackages: Set<String>,
         selfPackage: String,
-    ): Set<String> =
-        vkPackages.filter { it != selfPackage && it in installedPackages }.toSet()
+        directPaymentWallet: Boolean = false,
+    ): Set<String> {
+        val candidates = if (directPaymentWallet) vkPackages + YOOMONEY_WALLET else vkPackages
+        return candidates.filter { it != selfPackage && it in installedPackages }.toSet()
+    }
 }

@@ -649,6 +649,12 @@ class SilentVpnService : Service() {
             }
 
             val vkCred = launchRepo.resolveVkCredLaunchParams()
+            val payment = isBootstrap && obj.optBoolean("payment_tunnel", false)
+            val paymentBankIps = if (BuildConfig.DEBUG && payment) {
+                obj.optJSONArray("payment_bank_ips")?.let { values ->
+                    (0 until values.length()).mapNotNull { values.optString(it).takeIf(String::isNotBlank) }
+                }.orEmpty()
+            } else emptyList()
 
             WdttTunnelManager.traceApp(
                 "service_connect",
@@ -670,8 +676,9 @@ class SilentVpnService : Service() {
                     adaptiveRelays = com.silent.vpn.BuildConfig.UDP_RELAY_QUALITY && !isBootstrap,
                     apiWgConfig = apiWg,
                     isBootstrap = isBootstrap,
-                    payment = isBootstrap && obj.optBoolean("payment_tunnel", false),
-                    paymentApiOnly = isBootstrap && obj.optBoolean("payment_tunnel", false) && obj.optBoolean("payment_api_only", false),
+                    payment = payment,
+                    paymentApiOnly = payment && obj.optBoolean("payment_api_only", false),
+                    paymentBankIps = paymentBankIps,
                     fastWgCache = fastWgCache,
                     requireGetconfAccess = requireGetconf,
                 ),

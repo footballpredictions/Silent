@@ -1,5 +1,7 @@
 package com.silent.vpn.vpn
 
+import com.silent.vpn.policy.PaymentTunnelPolicy
+import java.net.InetAddress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -67,6 +69,25 @@ class AllowedIpsHelperTest {
         assertTrue(covers(cidrs, "87.240.190.79"))
         assertTrue(covers(cidrs, "8.8.8.8"))
         assertTrue(covers(cidrs, "10.66.66.1"))
+    }
+
+    @Test
+    fun `payment route sends bank IPv4 directly and keeps Silent API in WireGuard`() {
+        val bank = "178.130.128.27"
+        val relay = "87.240.190.78"
+        val bankIps = PaymentTunnelPolicy.tBankDirectAddresses(
+            listOf(bank, bank, "10.66.66.1", "127.0.0.1", "2001:db8::1").map { InetAddress.getByName(it) },
+        )
+        assertEquals(listOf(bank), bankIps)
+        assertTrue(PaymentTunnelPolicy.withPaymentBankExclusions(emptyList(), bankIps).isEmpty())
+        val exclusions = PaymentTunnelPolicy.withPaymentBankExclusions(listOf(relay), bankIps)
+        val patched = AllowedIpsHelper.patchAllowedIPs(baseConfig, exclusions)
+        val cidrs = patched.lines().first { it.startsWith("AllowedIPs") }
+            .removePrefix("AllowedIPs = ").split(", ")
+        assertFalse(covers(cidrs, bank))
+        assertFalse(covers(cidrs, relay))
+        assertTrue(covers(cidrs, "10.66.66.1"))
+        assertTrue(covers(cidrs, "178.130.128.28"))
     }
 
     @Test

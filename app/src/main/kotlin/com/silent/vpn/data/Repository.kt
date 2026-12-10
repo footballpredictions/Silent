@@ -161,6 +161,9 @@ class SilentRepository @Inject constructor(
         const val PREF_EPHEMERAL_SYNC_LAST_MS = "ephemeral_sync_last_ms"
         const val PREF_PENDING_PAYMENT_LABEL = "pending_payment_label"
         private const val PREF_PAYMENT_MAIN_CONFIG = "payment_main_config"
+        private const val PREF_ROLLYPAY_NETWORK = "rollypay_network"
+        private const val PREF_ROLLYPAY_EXIT = "rollypay_exit"
+        private const val PAYMENT_RELAY_BASE = "https://153-52-117-159.nip.io/"
         /** Минимальный интервал между авто ephemeral bootstrap (кнопка «Обновить» — без лимита). */
         const val EPHEMERAL_SYNC_MIN_MS = 30 * 60 * 1000L
         const val VK_APP_ID = 54610377L
@@ -230,10 +233,11 @@ class SilentRepository @Inject constructor(
         readTimeoutSec: Long? = null,
         requireNativeUpstream: Boolean = false,
         retryConnections: Boolean = true,
+        requireTrustedTls: Boolean = false,
     ): SilentApi {
         val nipHost = DEFAULT_SERVER_HOST
         val builder = OkHttpClient.Builder()
-        if (BuildConfig.DEBUG) {
+        if (BuildConfig.DEBUG && !requireTrustedTls) {
             builder.addInterceptor(
                 HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BASIC },
             )
@@ -264,8 +268,17 @@ class SilentRepository @Inject constructor(
                 }
                 response
             }
-            .hostnameVerifier { _, _ -> true }
-            .sslSocketFactory(TrustAllCerts.sslSocketFactory(), TrustAllCerts.trustManager())
+        if (requireTrustedTls) {
+            builder.proxy(java.net.Proxy.NO_PROXY)
+            vpnNetwork?.let { network ->
+                builder.dns(object : okhttp3.Dns {
+                    override fun lookup(hostname: String) = network.getAllByName(hostname).toList()
+                })
+            }
+        } else {
+            builder.hostnameVerifier { _, _ -> true }
+                .sslSocketFactory(TrustAllCerts.sslSocketFactory(), TrustAllCerts.trustManager())
+        }
         vpnNetwork?.let { builder.socketFactory(it.socketFactory) }
         val connectSec = connectTimeoutSec ?: if (baseUrl.contains("10.66.")) 12L else 4L
         val readSec = readTimeoutSec ?: 20L
@@ -861,6 +874,11 @@ class SilentRepository @Inject constructor(
         requireNativeUpstream = base == com.silent.vpn.vpn.BrowserScopedTunnel.OTA_BASE_URL,
         retryConnections = false)
 
+    fun paymentRelayApi(vpnNetwork: Network): SilentApi = buildApi(
+        PAYMENT_RELAY_BASE, vpnNetwork = vpnNetwork, connectTimeoutSec = 3, readTimeoutSec = 12,
+        retryConnections = false, requireTrustedTls = true,
+    )
+
     /** true когда app excluded из WG и overlay ещё нужен (прокси не поднят). */
     fun needsTunnelApiOverlay(): Boolean =
         APP_EXCLUDED_FROM_VPN &&
@@ -1147,6 +1165,15 @@ class SilentRepository @Inject constructor(
 
     fun getPendingPaymentLabel(): String =
         prefs.getString(PREF_PENDING_PAYMENT_LABEL, "")?.trim().orEmpty()
+
+    fun lastRollyPayExit(networkHandle: Long): String? =
+        prefs.getString(PREF_ROLLYPAY_EXIT, null)?.takeIf {
+            prefs.getLong(PREF_ROLLYPAY_NETWORK, 0) == networkHandle
+        }
+
+    fun saveRollyPayExit(networkHandle: Long, endpoint: String) {
+        prefs.edit().putLong(PREF_ROLLYPAY_NETWORK, networkHandle).putString(PREF_ROLLYPAY_EXIT, endpoint).apply()
+    }
 
     fun getPaymentMainConfig(): String? = prefs.getString(PREF_PAYMENT_MAIN_CONFIG, null)
 

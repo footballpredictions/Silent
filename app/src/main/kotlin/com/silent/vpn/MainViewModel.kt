@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.google.gson.Gson
 import com.silent.vpn.BuildConfig
 import com.silent.vpn.policy.PaymentRequest
+import com.silent.vpn.policy.PaymentTunnelPolicy
 import com.silent.vpn.auth.CredentialHelper
 import com.silent.vpn.data.BootstrapConfigRequest
 import com.silent.vpn.data.BootstrapVpnConfig
@@ -1211,7 +1212,7 @@ class MainViewModel @Inject constructor(
         return paymentReservation.prepare(
             identity = { paymentRouteIdentity(plan) },
             stillOwned = { epoch == paymentRouteEpoch && repo.isLoggedIn() },
-            currentBases = listOfNotNull(mainPaymentApiBase()),
+            currentBases = if (BuildConfig.PAYMENT_RELAY) emptyList() else listOfNotNull(mainPaymentApiBase()),
             siteAvailable = { com.silent.vpn.vpn.PaymentInternetProbe.check(appContext, com.silent.vpn.vpn.PaymentHttpsProbe.siteFor(_paymentProvider.value)) },
             api = { repo.paymentApi(it) },
             preview = { api -> kotlinx.coroutines.withTimeoutOrNull(5_000) { fetchPaymentPreview(api, plan) } },
@@ -1221,17 +1222,28 @@ class MainViewModel @Inject constructor(
                 if (!ensurePaymentBootstrapHeld(appContext, force = true, verify = true)) {
                     error("Не удалось включить временный интернет для оплаты. Повторите.")
                 }
-                val api = repo.paymentApi(WdttTunnelManager.tunnelApiBase())
+                val api = checkNotNull(paymentApi) { "VPN для оплаты не подтвердил готовность" }
                 api to (paymentRoutePreview ?: fetchPaymentPreview(api, plan))
             },
         ).also {
             paymentApi = it.api
-            DebugLog.i("MainViewModel", if (paymentBootstrapHeld) "Оплата: браузер и API через временный VPN"
-                else "Оплата: браузер и API через основной VPN")
+            DebugLog.i("MainViewModel", when {
+                BuildConfig.PAYMENT_RELAY -> "Оплата: API платёжного сервера через временный VPN"
+                paymentBootstrapHeld -> "Оплата: браузер и API через временный VPN"
+                else -> "Оплата: браузер и API через основной VPN"
+            })
         }
     }
 
-    private suspend fun needsPaymentInternetBridge(): Boolean = mainPaymentApiBase() == null
+    private suspend fun needsPaymentInternetBridge(): Boolean =
+        BuildConfig.PAYMENT_RELAY || mainPaymentApiBase() == null
+
+    private fun paymentBootstrapApi(): com.silent.vpn.data.SilentApi {
+        if (!BuildConfig.PAYMENT_RELAY) return repo.paymentApi(WdttTunnelManager.tunnelApiBase())
+        check(isPaymentBootstrapTunnelUp()) { "Временный VPN для оплаты недоступен" }
+        val network = checkNotNull(VpnNetworkHelper.findOurVpnNetwork(appContext)) { "Сеть VPN для оплаты недоступна" }
+        return repo.paymentRelayApi(network)
+    }
 
     /** Пока жив payment-bootstrap — скачать WG выбранного слота, чтобы первый тумблер не был пустым. */
     private suspend fun prefetchMainConfigBeforePaymentTeardown() {
@@ -1722,23 +1734,31 @@ class MainViewModel @Inject constructor(
                     val main = WdttTunnelManager.lastParams()?.takeUnless { WdttTunnelManager.isBootstrapMode() }
                     if (main == null) routes else routes.sortedBy { it.ip != main.serverIp || it.port != main.serverPort }
                 }
+                val rollyPayDebug = BuildConfig.DEBUG && (BuildConfig.PAYMENT_RELAY || _paymentProvider.value == "rollypay")
+                val network = if (rollyPayDebug) VpnNetworkHelper.findUnderlyingNetwork(context) else null
+                val savedExit = network?.let { repo.lastRollyPayExit(it.networkHandle) }
+                val preferred = candidates.firstOrNull { "${it.ip}:${it.port}" == savedExit }
                 paymentMainHandoff.prepare(
                     mainActive = repo.isMainVpnTunnelUp() ||
                         (SilentVpnService.isRunning && !WdttTunnelManager.isBootstrapMode()),
                     captureMain = { loadCachedVpnConfig()?.takeIf { isConfigConnectable(it) } },
                     startPayment = {
                         paymentRoutes.prepare(candidates,
-                            start = { route, reuse -> ensurePaymentBootstrapHeldLocked(context, route, reuse) },
+                            start = { route, reuse -> ensurePaymentBootstrapHeldLocked(context, route, reuse, rollyPayDebug) },
                             probe = {
                                 val browserReady = awaitPaymentBrowserRoutes() &&
                                     com.silent.vpn.vpn.PaymentInternetProbe.check(context, com.silent.vpn.vpn.PaymentHttpsProbe.siteFor(_paymentProvider.value))
                                 if (!browserReady) false
                                 else {
-                                    val api = repo.paymentApi(WdttTunnelManager.tunnelApiBase())
+                                    val api = paymentBootstrapApi()
                                     val plan = paymentPlan
                                     if (plan != null) paymentRoutePreview = fetchPaymentPreview(api, plan)
                                     else check(api.getProfile().isSuccessful) { "API оплаты не подтвердился" }
                                     paymentApi = api
+                                    val exit = paymentAttemptEndpoint
+                                    if (network != null && exit != null && network == VpnNetworkHelper.findUnderlyingNetwork(context)) {
+                                        repo.saveRollyPayExit(network.networkHandle, "${exit.ip}:${exit.port}")
+                                    }
                                     DebugLog.i("MainViewModel", "Оплата: расчёт подтверждён через ${paymentAttemptEndpoint?.ip}")
                                     true
                                 }
@@ -1750,6 +1770,7 @@ class MainViewModel @Inject constructor(
                                     paymentAttemptEndpoint = null
                                 }
                             },
+                            preferred = preferred,
                         )
                     },
                 )
@@ -1763,6 +1784,7 @@ class MainViewModel @Inject constructor(
         context: Context,
         endpoint: com.silent.vpn.policy.BootstrapOverlayEndpoint,
         reuse: Boolean,
+        rollyPayDebug: Boolean,
     ): Boolean {
         if (reuse && paymentAttemptEndpoint == endpoint && isPaymentBootstrapTunnelUp()) {
             holdPaymentBootstrapIfRunning()
@@ -1772,7 +1794,7 @@ class MainViewModel @Inject constructor(
         if (paymentBootstrapHeld && currentPayment) {
             paymentReservation.clear()
             paymentAttemptEndpoint = endpoint
-            if (!WdttTunnelManager.switchPaymentExit(endpoint.ip, endpoint.port)) return false
+            if (!WdttTunnelManager.switchPaymentExit(endpoint.ip, endpoint.port, keepBrowserRoutes = rollyPayDebug)) return false
             return awaitPaymentApiReady()
         }
         if (SilentVpnService.isRunning || WdttTunnelManager.running.value) {
@@ -1789,6 +1811,7 @@ class MainViewModel @Inject constructor(
         // Оплата на LTE и Wi-Fi: запускаем локальный boot сразу, WG получаем через GETCONF.
         val config = BootstrapVpnConfig.build(boot, fp).copy(server_ip = endpoint.ip, server_port = endpoint.port)
         if (config.vk_hashes.isEmpty()) return false
+        val bankIps = if (BuildConfig.DEBUG && !BuildConfig.PAYMENT_ROUTE_PROBE) resolveTBankCheckoutIps() else emptyList()
 
         paymentBootstrapHeld = true
         paymentAttemptEndpoint = endpoint
@@ -1797,7 +1820,10 @@ class MainViewModel @Inject constructor(
         silentBootstrapSync = false
         repo.clearTunnelApiBase()
         DebugLog.i("MainViewModel", "payment bootstrap start mobile=$onMobile exit=${endpoint.ip}")
-        launchVpnService(context.applicationContext, config, forceBootstrap = true, forcePayment = true)
+        launchVpnService(
+            context.applicationContext, config, forceBootstrap = true, forcePayment = true,
+            paymentBankIps = bankIps,
+        )
         if (awaitPaymentApiReady()) return true
         DebugLog.w("MainViewModel", "payment bootstrap: tunnel API not ready")
         return false
@@ -1820,13 +1846,13 @@ class MainViewModel @Inject constructor(
         return false
     }
 
-    private suspend fun awaitPaymentBrowserRoutes(): Boolean {
+    private suspend fun awaitPaymentBrowserRoutes(directBankIps: List<String> = emptyList()): Boolean {
         // TURN обычно появляется за секунды; не ждём worker-stats (~10с).
         val maxAttempts = 100 // ~10s @ 100ms
         repeat(maxAttempts) { attempt ->
             if (!paymentBootstrapHeld) return false
             val ready = try {
-                WdttTunnelManager.prepareBootstrapInternetForPayment()
+                WdttTunnelManager.prepareBootstrapInternetForPayment(directBankIps)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -5053,6 +5079,7 @@ class MainViewModel @Inject constructor(
         forceBootstrap: Boolean = false,
         requireGetconf: Boolean = false,
         forcePayment: Boolean = false,
+        paymentBankIps: List<String> = emptyList(),
     ) {
         val isBootstrap = forceBootstrap || bootstrapVpnMode
         if (repo.isOlcrtcBypass() && !forcePayment) {
@@ -5102,7 +5129,9 @@ class MainViewModel @Inject constructor(
         val wdttConfig = wdttConnectConfig(forService)
         val intent = Intent(context, SilentVpnService::class.java).apply {
             action = SilentVpnService.ACTION_CONNECT
-            putExtra(SilentVpnService.EXTRA_CONFIG, org.json.JSONObject(Gson().toJson(wdttConfig)).put("payment_tunnel", forcePayment).toString())
+            val vpnConfig = org.json.JSONObject(Gson().toJson(wdttConfig)).put("payment_tunnel", forcePayment)
+            if (paymentBankIps.isNotEmpty()) vpnConfig.put("payment_bank_ips", org.json.JSONArray(paymentBankIps))
+            putExtra(SilentVpnService.EXTRA_CONFIG, vpnConfig.toString())
             putExtra(SilentVpnService.EXTRA_IS_BOOTSTRAP, isBootstrap)
             putExtra(SilentVpnService.EXTRA_REQUIRE_GETCONF, !isBootstrap && requireGetconf)
         }
@@ -5743,7 +5772,7 @@ class MainViewModel @Inject constructor(
                         "Сеть изменилась. Повторите оплату."
                     }
                     val pay = PaymentRequest.create { initPaymentApi(route.api, planType) }
-                    rememberPaymentAndOpen(pay.url, pay.label, onUrl)
+                    rememberPaymentAndOpen(pay, onUrl)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -5758,19 +5787,39 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    private suspend fun rememberPaymentAndOpen(url: String, label: String, onUrl: (String, String) -> Unit) {
+    private suspend fun resolveTBankCheckoutIps(): List<String> {
+        val lookup = viewModelScope.async(Dispatchers.IO) {
+            val network = VpnNetworkHelper.findUnderlyingNetwork(appContext) ?: return@async emptyList()
+            try {
+                PaymentTunnelPolicy.tBankDirectAddresses(network.getAllByName(PaymentTunnelPolicy.T_BANK_CHECKOUT_HOST).asList())
+            } catch (_: java.net.UnknownHostException) {
+                emptyList()
+            }
+        }
+        return try {
+            withTimeoutOrNull(1_200) { lookup.await() }.orEmpty()
+        } finally {
+            lookup.cancel()
+        }
+    }
+
+    private suspend fun rememberPaymentAndOpen(pay: com.silent.vpn.data.PaymentResponse, onUrl: (String, String) -> Unit) {
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        val label = pay.label
         repo.savePendingPaymentLabel(label)
         try {
             // Init used the pinned API; do not select/probe again before opening the browser.
             val browserReady = if (paymentBootstrapHeld) {
-                isPaymentBootstrapTunnelUp() && awaitPaymentBrowserRoutes()
+                isPaymentBootstrapTunnelUp() && if (BuildConfig.DEBUG && !BuildConfig.PAYMENT_ROUTE_PROBE && pay.wallet == "rollypay") {
+                    WdttTunnelManager.lastParams()?.paymentBankIps?.isNotEmpty() == true ||
+                        awaitPaymentBrowserRoutes(resolveTBankCheckoutIps())
+                } else awaitPaymentBrowserRoutes()
             } else mainPaymentApiBase() != null
             if (!browserReady) {
                 error("Платёжный сайт недоступен через доступные серверы. Попробуйте позже.")
             }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            onUrl(url, label)
+            onUrl(pay.url, label)
         } catch (e: Exception) {
             if (e !is CancellationException || e is kotlinx.coroutines.TimeoutCancellationException) {
                 // A label already exists: expose the normal poll/cancel path even if opening timed out.
@@ -5783,7 +5832,8 @@ class MainViewModel @Inject constructor(
     }
 
     private suspend fun paymentStatusApi(label: String): String {
-        val api = paymentApi ?: if (paymentBootstrapHeld) repo.paymentApi(WdttTunnelManager.tunnelApiBase()) else repo.getApi()
+        if (BuildConfig.PAYMENT_RELAY) check(isPaymentBootstrapTunnelUp()) { "Временный VPN для оплаты недоступен" }
+        val api = paymentApi ?: if (paymentBootstrapHeld || BuildConfig.PAYMENT_RELAY) paymentBootstrapApi() else repo.getApi()
         val res = api.getPaymentStatus(label)
         if (res.isSuccessful) {
             val payment = res.body()!!
@@ -5809,7 +5859,7 @@ class MainViewModel @Inject constructor(
                     return@launch
                 }
                 val hold = isPaymentConfirmationPending() || paid
-                if (hold && !repo.isMainVpnTunnelUp() && !isPaymentBootstrapTunnelUp()) {
+                if (hold && (BuildConfig.PAYMENT_RELAY || !repo.isMainVpnTunnelUp()) && !isPaymentBootstrapTunnelUp()) {
                     runCatching { ensurePaymentBootstrapHeld(appContext) }
                 }
                 if (paid) {

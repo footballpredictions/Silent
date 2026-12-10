@@ -22,7 +22,7 @@ func TestDirectBrowserStackTCPAndUDPReplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer clientTun.Close()
-	direct := newDirectStack(ctx, 1200, func(p []byte) error { _, err := clientTun.Write([][]byte{append([]byte(nil), p...)}, 0); return err })
+	direct := newDirectStack(ctx, 1200, func(p []byte) error { _, err := clientTun.Write([][]byte{append([]byte(nil), p...)}, 0); return err }, new(atomic.Uint64))
 	go func() {
 		b := [][]byte{make([]byte, 65535)}
 		sizes := make([]int, 1)

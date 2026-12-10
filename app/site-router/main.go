@@ -23,19 +23,20 @@ import (
 )
 
 type configuration struct {
-	PhysicalDNS []string      `json:"physical_dns"`
-	Russian     russianConfig `json:"russian"`
-	Socket      string        `json:"socket"`
-	Wireguard   string        `json:"wireguard"`
-	TunnelDNS   []string      `json:"tunnel_dns"`
-	MTU         int           `json:"mtu"`
-	Whitelist   bool          `json:"whitelist"`
-	Targets     []string      `json:"targets"`
-	Domains     []string      `json:"domains"`
-	Browsers    []int         `json:"browsers"`
-	Debug       bool          `json:"debug"`
-	OTAPort     int           `json:"ota_port"`
-	OTAAddress  string        `json:"ota_address"`
+	PhysicalDNS     []string      `json:"physical_dns"`
+	PhysicalNetwork uint64        `json:"physical_network"`
+	Russian         russianConfig `json:"russian"`
+	Socket          string        `json:"socket"`
+	Wireguard       string        `json:"wireguard"`
+	TunnelDNS       []string      `json:"tunnel_dns"`
+	MTU             int           `json:"mtu"`
+	Whitelist       bool          `json:"whitelist"`
+	Targets         []string      `json:"targets"`
+	Domains         []string      `json:"domains"`
+	Browsers        []int         `json:"browsers"`
+	Debug           bool          `json:"debug"`
+	OTAPort         int           `json:"ota_port"`
+	OTAAddress      string        `json:"ota_address"`
 }
 type cachedRoute struct {
 	direct  bool
@@ -296,13 +297,17 @@ func run(path string, physicalDNSDial func(context.Context, string, string) (net
 	defer cancel()
 	adapter := &routedTun{file: file, events: make(chan tun.Event, 1), policy: newPolicy(cfg.Whitelist, cfg.Targets, cfg.Browsers), control: control, reader: bufio.NewReader(control), routes: make(map[flow]cachedRoute), fragments: make(map[fragmentKey]cachedRoute), mtu: cfg.MTU, debug: cfg.Debug}
 	adapter.policy.domains = cfg.Domains
+	var physicalNetwork atomic.Uint64
+	physicalNetwork.Store(cfg.PhysicalNetwork)
 	adapter.russian = newRussianRouter(cfg.Russian)
+	dnsDialer := physicalNetworkDialer(1500*time.Millisecond, &physicalNetwork)
+	adapter.russian.dial = dnsDialer.DialContext
 	if physicalDNSDial != nil {
 		adapter.russian.dial = physicalDNSDial
 	}
 	adapter.russian.updateDNS(cfg.PhysicalDNS)
 	adapter.ctx = ctx
-	adapter.direct = newDirectStack(ctx, cfg.MTU, adapter.writePacket)
+	adapter.direct = newDirectStack(ctx, cfg.MTU, adapter.writePacket, &physicalNetwork)
 	adapter.packets = make(chan []byte, 32)
 	adapter.dnsFallback = make(chan []byte, 32)
 	adapter.packetErrors = make(chan error, 1)
@@ -360,7 +365,12 @@ func run(path string, physicalDNSDial func(context.Context, string, string) (net
 	}
 	fmt.Println("READY")
 	// Kotlin owns lifetime and closes stdin before closing the FD/process.
-	return applyRouterUpdates(os.Stdin, adapter.policy, os.Stdout, adapter.russian, adapter.direct.resetNetwork, func(config string) error {
+	return applyRouterUpdates(os.Stdin, adapter.policy, os.Stdout, adapter.russian, func(handle *uint64) {
+		if handle != nil {
+			physicalNetwork.Store(*handle)
+		}
+		adapter.direct.resetNetwork()
+	}, func(config string) error {
 		// Payment exit changes replace the peer on the same device and TUN.
 		return wg.IpcSet("replace_peers=true\n" + config)
 	})

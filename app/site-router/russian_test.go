@@ -45,6 +45,46 @@ func TestCatalogExactRulesDoNotIncludeSubdomains(t *testing.T) {
 	}
 }
 
+func TestPaymentBankDomainsIncludeSubdomainsButKeepPaymentHostsInVPN(t *testing.T) {
+	cfg := russianConfig{
+		Enabled: true,
+		Direct:  []string{"alfabank.ru", "tbank-online.com", "vtb.ru", "sbp.nspk.ru"},
+		VPN:     []string{"rollypay.io", "153-52-117-159.nip.io"},
+	}
+	for _, host := range []string{"alfabank.ru", "ecom.alfabank.ru", "login.tbank-online.com", "online.vtb.ru", "pay.sbp.nspk.ru"} {
+		if !cfg.matchesDirect(host) {
+			t.Errorf("bank host %s did not get a direct route", host)
+		}
+	}
+	for _, host := range []string{"pay.rollypay.io", "153-52-117-159.nip.io", "fakealfabank.ru", "alfabank.ru.example.org"} {
+		if cfg.matchesDirect(host) {
+			t.Errorf("unrelated or tunneled host %s got a direct route", host)
+		}
+	}
+}
+
+func TestPaymentVPNExactOverridesDoNotChangeOtherBankHosts(t *testing.T) {
+	config := russianConfig{Enabled: true, Direct: []string{"raiffeisen.ru"}}
+	router := newRussianRouter(config)
+	online := [4]byte{203, 0, 113, 20}
+	other := [4]byte{203, 0, 113, 21}
+	router.observe(ruFixture("online.raiffeisen.ru", true, online), false)
+	router.observe(ruFixture("status.raiffeisen.ru", true, other), false)
+	epoch := router.epoch()
+	config.VPNExact = []string{"online.raiffeisen.ru"}
+	router.update(config)
+	if router.epoch() == epoch || router.direct(netip.AddrFrom4(online)) || !router.mustVPN(netip.AddrFrom4(online)) {
+		t.Fatal("exact VPN override did not invalidate the previously direct payment route")
+	}
+	if !router.direct(netip.AddrFrom4(other)) ||
+		config.matchesVPN("sub.online.raiffeisen.ru") {
+		t.Fatal("exact VPN override changed an unmeasured hostname")
+	}
+	if router.handleDNS(context.Background(), ruFixture("online.raiffeisen.ru", false, online), func([]byte) error { return nil }, nil) {
+		t.Fatal("VPN-only payment host was queried over physical DNS")
+	}
+}
+
 func TestRussianCachedTopLevelRulesDoNotBypassUnlistedSites(t *testing.T) {
 	r := newRussianRouter(russianConfig{
 		Enabled: true,
@@ -94,7 +134,10 @@ func TestPhysicalDNSUpdateReachesLookupBeforeNetworkAck(t *testing.T) {
 		return client, nil
 	}
 	var output bytes.Buffer
-	err := applyRouterUpdates(strings.NewReader("{\"revision\":1,\"network_epoch\":1,\"physical_dns\":[\"192.0.2.53\"]}\n"), newPolicy(false, nil, nil), &output, r, func() {
+	err := applyRouterUpdates(strings.NewReader("{\"revision\":1,\"network_epoch\":1,\"physical_dns\":[\"192.0.2.53\"],\"physical_network\":416}\n"), newPolicy(false, nil, nil), &output, r, func(network *uint64) {
+		if network == nil || *network != 416 {
+			t.Fatalf("physical network update not passed to the socket binder: %v", network)
+		}
 		if _, err := r.lookup(context.Background(), ruFixture("flashscore.com", false, [4]byte{})[28:]); err != nil {
 			t.Error(err)
 		}

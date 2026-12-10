@@ -47,6 +47,7 @@ object BrowserScopedTunnel {
         val excludedApps: Set<String>,
         val splitTraffic: Boolean,
         val russianDirect: Boolean,
+        val physicalBinding: Boolean,
     )
     private var appliedBrowserRouting: AppliedBrowserRouting? = null
     private class TargetAck(val revision: Long) {
@@ -86,7 +87,9 @@ object BrowserScopedTunnel {
         } finally { if (targetAck === ack) targetAck = null }
     }
 
-    internal class PhysicalRecovery internal constructor(internal val native: Process, internal val epoch: Long, internal val dns: List<String>)
+    internal class PhysicalRecovery internal constructor(
+        internal val native: Process, internal val epoch: Long, internal val dns: List<String>, internal val network: Long?,
+    )
     private val physicalEpoch = AtomicLong()
 
     private fun physicalDns(context: Context): List<String> = runCatching {
@@ -96,7 +99,10 @@ object BrowserScopedTunnel {
     }.getOrDefault(emptyList())
 
     internal fun newPhysicalRecovery(context: Context? = null): PhysicalRecovery? = process?.takeIf { alive(it) }?.let {
-        PhysicalRecovery(it, physicalEpoch.incrementAndGet(), context?.let(::physicalDns).orEmpty())
+        val network = if (appliedBrowserRouting?.physicalBinding == true) {
+            context?.let { VpnNetworkHelper.findUnderlyingNetwork(it)?.networkHandle }
+        } else null
+        PhysicalRecovery(it, physicalEpoch.incrementAndGet(), context?.let(::physicalDns).orEmpty(), network)
     }
 
     /** Close sockets from the lost physical network; retain policy, WG and TUN. */
@@ -111,6 +117,7 @@ object BrowserScopedTunnel {
             try {
                 val update = JSONObject().put("revision", ack.revision).put("network_epoch", recovery.epoch)
                     .put("physical_dns", JSONArray(recovery.dns))
+                recovery.network?.let { update.put("physical_network", it) }
                 checkNotNull(process).outputStream.apply { write((update.toString() + "\n").toByteArray()); flush() }
                 check(ack.done.await(2_500, TimeUnit.MILLISECONDS) && ack.applied)
                 DebugLog.i("BrowserRouting", "physical sockets refreshed; WG/TUN preserved")
@@ -164,13 +171,14 @@ object BrowserScopedTunnel {
         semanticKey: String,
         russian: JSONObject = JSONObject(),
         payment: Boolean = false,
+        physicalNetwork: Long? = null,
     ) {
         if (key == semanticKey && isRunning()) return
         val browsers = if (whitelist || targets.isNotEmpty() || domains.isNotEmpty()) browserUids(context) else emptySet()
         val ipv6Enabled = config.`interface`.addresses.any { it.address.address.size == 16 } ||
             config.`interface`.dnsServers.any { it.address.size == 16 }
         val browserRouting = AppliedBrowserRouting(
-            appPolicy.packages, browsers.isNotEmpty() || ipv6Enabled, russian.optBoolean("enabled"),
+            appPolicy.packages, browsers.isNotEmpty() || ipv6Enabled, russian.optBoolean("enabled"), physicalNetwork != null,
         )
         val shape = JSONObject().apply {
             put("russian_enabled", russian.optBoolean("enabled", false))
@@ -182,6 +190,7 @@ object BrowserScopedTunnel {
             put("apps", JSONArray(appPolicy.packages.sorted()))
             put("excludes", JSONArray(transportExcludes.sorted()))
             put("payment_api_only", payment && transportExcludes.isEmpty())
+            put("physical_binding", physicalNetwork != null)
             put("domains", JSONArray(domains.sorted()))
             put("whitelist", whitelist)
             put("browsers", JSONArray(browsers.sorted()))
@@ -199,7 +208,7 @@ object BrowserScopedTunnel {
                 check(ack.done.await(2_500, TimeUnit.MILLISECONDS) && ack.applied) { "Не подтверждено обновление адресов обхода" }
                 key = semanticKey
                 appliedBrowserRouting = browserRouting
-                com.silent.vpn.data.RussianServices.applied(context, russian)
+                if (!payment) com.silent.vpn.data.RussianServices.applied(context, russian)
                 DebugLog.i("BrowserRouting", "site addresses updated; WG/TUN preserved")
                 return
             } finally { if (targetAck === ack) targetAck = null }
@@ -244,6 +253,7 @@ object BrowserScopedTunnel {
                 writeText(JSONObject().apply {
                     put("russian", russian)
                     put("physical_dns", JSONArray(physicalDns(context)))
+                    physicalNetwork?.let { put("physical_network", it) }
                     put("socket", socketName)
                     put("wireguard", config.toWgUserspaceString())
                     put("mtu", config.`interface`.mtu.orElse(1200))
@@ -333,8 +343,8 @@ object BrowserScopedTunnel {
             key = semanticKey
             deviceFingerprint = fingerprint
             appliedBrowserRouting = browserRouting
-            com.silent.vpn.data.RussianServices.applied(context, russian)
-            DebugLog.i("BrowserRouting", "browser-only site rules active; other apps keep app policy")
+            if (!payment) com.silent.vpn.data.RussianServices.applied(context, russian)
+            DebugLog.i("BrowserRouting", if (payment) "Оплата: маршруты банков активны" else "browser-only site rules active; other apps keep app policy")
         } catch (error: Throwable) {
             stop()
             throw error

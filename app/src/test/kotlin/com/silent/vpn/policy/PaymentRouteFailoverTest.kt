@@ -14,6 +14,24 @@ class PaymentRouteFailoverTest {
     private val second = BootstrapOverlayEndpoint("78.17.74.27", 56000, false)
     private val third = BootstrapOverlayEndpoint("89.37.192.241", 56000, false)
 
+    @Test fun `next checkout starts on the last verified exit and still tries the others if needed`() = runTest {
+        val router = PaymentRouteFailover()
+        val starts = mutableListOf<BootstrapOverlayEndpoint>()
+        var current = first
+        val start: suspend (BootstrapOverlayEndpoint, Boolean) -> Boolean = { route, _ ->
+            starts += route
+            current = route
+            true
+        }
+        assertTrue(router.prepare(listOf(first, second), start, { current == second }, {}, preferred = second))
+        assertEquals(listOf(second), starts)
+
+        router.clear()
+        starts.clear()
+        assertTrue(router.prepare(listOf(first, second), start, { current == first }, {}, preferred = second))
+        assertEquals(listOf(second, first), starts)
+    }
+
     @Test fun `API ready but payment HTTPS fails - try next exit`() = runTest {
         val router = PaymentRouteFailover()
         val events = mutableListOf<String>()

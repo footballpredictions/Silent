@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 
 internal object PaymentInternetProbe {
     suspend fun check(context: Context, site: okhttp3.HttpUrl = PaymentHttpsProbe.site): Boolean {
-        if (BrowserScopedTunnel.isRunning()) return withContext(Dispatchers.IO) {
+        if (BrowserScopedTunnel.isRunning() && !WdttTunnelManager.isBootstrapMode()) return withContext(Dispatchers.IO) {
             val connection = URL(BrowserScopedTunnel.OTA_BASE_URL + "/_silent/payment-site").openConnection(Proxy.NO_PROXY) as HttpURLConnection
             try {
                 connection.connectTimeout = 1_000

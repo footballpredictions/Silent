@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -21,8 +22,7 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-// The router process belongs to Silent's excluded UID: these outbound sockets
-// use the physical network. Only flows selected for DIRECT enter this stack.
+// Only flows selected for DIRECT enter this stack.
 type directStack struct {
 	stack         *stack.Stack
 	link          *channel.Endpoint
@@ -58,11 +58,13 @@ func (c idleConn) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
-func newDirectStack(ctx context.Context, mtu int, write func([]byte) error) *directStack {
+func newDirectStack(ctx context.Context, mtu int, write func([]byte) error, physicalNetwork *atomic.Uint64) *directStack {
 	s := stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol}, TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol}})
 	link := channel.New(512, uint32(mtu), "")
 	network, cancelNetwork := context.WithCancel(ctx)
 	direct := &directStack{stack: s, link: link, parent: ctx, network: network, cancelNetwork: cancelNetwork}
+	tcpDialer := physicalNetworkDialer(10*time.Second, physicalNetwork)
+	udpDialer := physicalNetworkDialer(5*time.Second, physicalNetwork)
 	if err := s.CreateNIC(1, link); err != nil {
 		panic(err.String())
 	}
@@ -74,7 +76,7 @@ func newDirectStack(ctx context.Context, mtu int, write func([]byte) error) *dir
 		go func() {
 			id := request.ID()
 			target := net.JoinHostPort(id.LocalAddress.String(), portString(id.LocalPort))
-			upstream, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(flowContext, "tcp4", target)
+			upstream, err := tcpDialer.DialContext(flowContext, "tcp4", target)
 			if err != nil {
 				request.Complete(true)
 				return
@@ -117,7 +119,7 @@ func newDirectStack(ctx context.Context, mtu int, write func([]byte) error) *dir
 		client := gonet.NewUDPConn(&queue, endpoint)
 		go func() {
 			defer client.Close()
-			upstream, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(flowContext, "udp4", net.JoinHostPort(id.LocalAddress.String(), portString(id.LocalPort)))
+			upstream, err := udpDialer.DialContext(flowContext, "udp4", net.JoinHostPort(id.LocalAddress.String(), portString(id.LocalPort)))
 			if err != nil {
 				return
 			}

@@ -188,8 +188,13 @@ class WireGuardHelper(context: Context) {
                 configString
             }
             val siteState = com.silent.vpn.data.SiteExclusionsStore.load(SilentPrefs.open(appContext))
-            val russian = com.silent.vpn.data.RussianServices.config(appContext)
-            val ruDirect = russian.getBoolean("enabled") && !isBootstrap && !apiOverlayMode && !includeAppOverlay
+            val paymentNetwork = if (BuildConfig.PAYMENT_BANK_ROUTING && isBootstrap && !apiOverlayMode &&
+                !includeAppOverlay && WdttTunnelManager.lastParams()?.payment == true
+            ) VpnNetworkHelper.findUnderlyingNetwork(appContext) else null
+            val russian = if (paymentNetwork != null) PaymentBankDomains.policy(appContext)
+            else com.silent.vpn.data.RussianServices.config(appContext)
+            val ruDirect = paymentNetwork != null ||
+                (russian.getBoolean("enabled") && !isBootstrap && !apiOverlayMode && !includeAppOverlay)
             russian.put("enabled", ruDirect)
             val siteWhitelist = !ruDirect && siteState.whitelist
             val browserSites = !isBootstrap && !apiOverlayMode && !includeAppOverlay &&
@@ -245,8 +250,12 @@ class WireGuardHelper(context: Context) {
 
 
 
-            val appPolicyKey = if (isBootstrap && !apiOverlayMode && !includeAppOverlay) {
-                "bootstrap-full-minus-vk"
+            val directPaymentWallet = BuildConfig.DEBUG && isBootstrap && WdttTunnelManager.lastParams()?.payment == true
+            val bootstrapExcluded = if (isBootstrap && !apiOverlayMode && !includeAppOverlay) {
+                runCatching { resolveBootstrapExcludedApps(appContext, directPaymentWallet) }.getOrDefault(emptySet())
+            } else null
+            val appPolicyKey = if (bootstrapExcluded != null) {
+                "bootstrap-exclude:${bootstrapExcluded.sorted().joinToString(",")}"
             } else {
                 runCatching {
                     val p = resolveAppTunnelPolicy(
@@ -305,13 +314,12 @@ class WireGuardHelper(context: Context) {
 
 
 
-            if (isBootstrap && !apiOverlayMode && !includeAppOverlay) {
+            if (bootstrapExcluded != null) {
                 runCatching {
-                    val excluded = resolveBootstrapExcludedApps(appContext)
-                    if (excluded.isNotEmpty()) {
-                        ifaceBuilder.excludeApplications(excluded)
+                    if (bootstrapExcluded.isNotEmpty()) {
+                        ifaceBuilder.excludeApplications(bootstrapExcluded)
                     }
-                    DebugLog.i(TAG, "Bootstrap full tunnel minus VK exclude=${excluded.size}")
+                    DebugLog.i(TAG, "Bootstrap full tunnel exclude=${bootstrapExcluded.size}")
                 }
             } else {
                 val includeAppInTunnel = apiOverlayMode || includeAppOverlay || !SilentRepository.APP_EXCLUDED_FROM_VPN
@@ -378,6 +386,22 @@ class WireGuardHelper(context: Context) {
 
 
 
+            if (paymentNetwork != null && bootstrapExcluded != null) {
+                try {
+                    sharedTunnel?.let { backend.setState(it, Tunnel.State.DOWN, null) }
+                    sharedTunnel = null
+                    BrowserScopedTunnel.start(
+                        appContext, finalConfig, AppTunnelPolicy(false, bootstrapExcluded), excludeIPs,
+                        emptyList(), emptyList(), false, semanticKey, russian,
+                        payment = true, physicalNetwork = paymentNetwork.networkHandle,
+                    )
+                    lastAppliedSemanticKey = semanticKey
+                    lastExcludeRouteKey = excludeRouteKey
+                    return@withContext
+                } catch (_: Exception) {
+                    DebugLog.w(TAG, "Оплата: запуск правил банков не подтвердился, обычный временный туннель")
+                }
+            }
             val tunnel = sharedTunnel
             // Main VPN uses the same userspace WG device for app traffic and excluded-app OTA TCP.
             // Android Network.bind cannot reach VPN from an excluded UID (EPERM).

@@ -47,4 +47,12 @@ class BootstrapTunnelAppsPolicyTest {
         assertTrue(excluded.isEmpty())
         assertFalse("com.android.email" in excluded)
     }
+
+    @Test
+    fun `payment wallet can use the physical network while checkout browser stays in VPN`() {
+        val wallet = BootstrapTunnelAppsPolicy.YOOMONEY_WALLET
+        val installed = vk + setOf(wallet, self, "com.android.chrome")
+        assertEquals(vk, BootstrapTunnelAppsPolicy.excludeFromTunnel(vk, installed, self))
+        assertEquals(vk + wallet, BootstrapTunnelAppsPolicy.excludeFromTunnel(vk, installed, self, directPaymentWallet = true))
+    }
 }

@@ -67,6 +67,10 @@ val androidAuditTest = providers.gradleProperty("androidAuditTest").orNull == "t
 val whitelistCatalogTest = providers.gradleProperty("whitelistCatalogTest").orNull == "true"
 val transportLab = providers.gradleProperty("transportLab").orNull == "true"
 val udpRelayQuality = providers.gradleProperty("udpRelayQuality").orNull == "true"
+val paymentRelay = providers.gradleProperty("paymentRelay").orNull == "true"
+val paymentBankRouting = providers.gradleProperty("paymentBankRouting").orNull == "true"
+val paymentRouteProbe = providers.gradleProperty("paymentRouteProbe").orNull == "true"
+require(!paymentRouteProbe || (!paymentBankRouting && !paymentRelay)) { "Route measurements require the standard full temporary tunnel" }
 require(!udpRelayQuality || transportLab) { "udpRelayQuality requires the isolated transportLab debug build" }
 require(!transportLab || !whitelistCatalogTest) { "Choose only one private debug variant" }
 if (transportLab) {
@@ -91,8 +95,8 @@ android {
         }
         minSdk = 24
         targetSdk = 35
-        versionCode = 178
-        versionName = "1.0.178"
+        versionCode = 179
+        versionName = "1.0.179"
         testInstrumentationRunner = "com.silent.vpn.HiltTestRunner"
         // Не сбрасывать данные приложения при каждом прогоне — сохраняется логин/VPN-разрешение.
         testInstrumentationRunnerArguments["clearPackageData"] = "false"
@@ -118,6 +122,9 @@ android {
 
     buildTypes {
         release {
+            buildConfigField("boolean", "PAYMENT_ROUTE_PROBE", "false")
+            buildConfigField("boolean", "PAYMENT_RELAY", "false")
+            buildConfigField("boolean", "PAYMENT_BANK_ROUTING", "true")
             buildConfigField("boolean", "TRANSPORT_LAB", "false")
             buildConfigField("boolean", "UDP_RELAY_QUALITY", "false")
             buildConfigField("boolean", "WHITELIST_CATALOG_TEST", "false")
@@ -133,6 +140,9 @@ android {
             buildConfigField("String", "LIBCLIENT_SHA256_X86", "\"$libclientShaX86\"")
         }
         debug {
+            buildConfigField("boolean", "PAYMENT_ROUTE_PROBE", paymentRouteProbe.toString())
+            buildConfigField("boolean", "PAYMENT_RELAY", paymentRelay.toString())
+            buildConfigField("boolean", "PAYMENT_BANK_ROUTING", paymentBankRouting.toString())
             buildConfigField("boolean", "TRANSPORT_LAB", transportLab.toString())
             buildConfigField("boolean", "UDP_RELAY_QUALITY", udpRelayQuality.toString())
             isMinifyEnabled = false

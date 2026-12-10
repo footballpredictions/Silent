@@ -16,18 +16,19 @@ func applyTargetUpdates(input io.Reader, policy *sitePolicy, output io.Writer, r
 	return applyRouterUpdates(input, policy, output, router, nil)
 }
 
-func applyRouterUpdates(input io.Reader, policy *sitePolicy, output io.Writer, russian *russianRouter, networkChanged func(), setWireguard ...func(string) error) error {
+func applyRouterUpdates(input io.Reader, policy *sitePolicy, output io.Writer, russian *russianRouter, networkChanged func(*uint64), setWireguard ...func(string) error) error {
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 4096), 2*1024*1024)
 	var networkEpoch uint64
 	for scanner.Scan() {
 		var update struct {
-			Russian      *russianConfig `json:"russian"`
-			Revision     int64          `json:"revision"`
-			Targets      *[]string      `json:"targets"`
-			NetworkEpoch uint64         `json:"network_epoch"`
-			PhysicalDNS  *[]string      `json:"physical_dns"`
-			Wireguard    *string        `json:"wireguard"`
+			Russian         *russianConfig `json:"russian"`
+			Revision        int64          `json:"revision"`
+			Targets         *[]string      `json:"targets"`
+			NetworkEpoch    uint64         `json:"network_epoch"`
+			PhysicalDNS     *[]string      `json:"physical_dns"`
+			PhysicalNetwork *uint64        `json:"physical_network"`
+			Wireguard       *string        `json:"wireguard"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &update) != nil || update.Revision <= 0 || (update.Targets != nil && len(*update.Targets) > 16384) {
 			continue
@@ -48,7 +49,7 @@ func applyRouterUpdates(input io.Reader, policy *sitePolicy, output io.Writer, r
 			if update.PhysicalDNS != nil && russian != nil {
 				russian.updateDNS(*update.PhysicalDNS)
 			}
-			networkChanged()
+			networkChanged(update.PhysicalNetwork)
 			networkEpoch = update.NetworkEpoch
 		}
 		fmt.Fprintf(output, "POLICY_READY:%d\n", update.Revision)

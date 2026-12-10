@@ -183,6 +183,7 @@ object WdttTunnelManager {
         val isBootstrap: Boolean = false,
         val payment: Boolean = false,
         val paymentApiOnly: Boolean = false,
+        val paymentBankIps: List<String> = emptyList(),
         /** Быстрый WG из кеша конфига (плитка QS, холодный старт). */
         val fastWgCache: Boolean = false,
         /** Подписка отозвана локально — не применять API_CACHE, ждать GETCONF. */
@@ -323,7 +324,9 @@ object WdttTunnelManager {
         refreshSiteBypassExcludes(context)
         // Site destinations belong to the browser flow policy, never to the
         // common application's routes (in either blacklist or whitelist mode).
-        return wgExcludeIps.toList()
+        return com.silent.vpn.policy.PaymentTunnelPolicy.withPaymentBankExclusions(
+            wgExcludeIps.toList(), lastParams?.paymentBankIps.orEmpty(),
+        )
     }
 
     /** Мягкий reapply AllowedIPs после фонового DNS site-bypass (без полного stop). */
@@ -1932,15 +1935,19 @@ object WdttTunnelManager {
     fun paymentConnectionId(): Long = processStartedAtMs
 
     /** Retarget the transport in the existing service. Android reapplies the WG routes as needed. */
-    suspend fun switchPaymentExit(ip: String, port: Int): Boolean = startStopMutex.withLock {
+    suspend fun switchPaymentExit(ip: String, port: Int, keepBrowserRoutes: Boolean = false): Boolean = startStopMutex.withLock {
         val previous = lastParams ?: return@withLock false
         val context = lastContext ?: return@withLock false
         if (!previous.payment || !isBootstrapMode || overlayRestoreSuppressed) return@withLock false
         if (previous.serverIp == ip && previous.serverPort == port && tunnelReady.value) return@withLock true
-        val oldConfig = lastWgConfig
-        wgApplyMutex.withLock {
-            if (oldConfig != null) withContext(Dispatchers.IO) {
-                wgHelper?.startTunnel(oldConfig, effectiveExcludeIps(), isBootstrap = true, apiOverlayMode = true)
+        // A physically bound replacement can start with the current TUN in place.
+        val bindTransport = keepBrowserRoutes && VpnNetworkHelper.findUnderlyingNetwork(context) != null
+        if (!bindTransport) {
+            val oldConfig = lastWgConfig
+            wgApplyMutex.withLock {
+                if (oldConfig != null) withContext(Dispatchers.IO) {
+                    wgHelper?.startTunnel(oldConfig, effectiveExcludeIps(), isBootstrap = true, apiOverlayMode = true)
+                }
             }
         }
         val reader = readerJob
@@ -1959,7 +1966,7 @@ object WdttTunnelManager {
             wgConfigPending = false
         }
         updateLog("payment_exit", "Оплата: меняем выход внутри временного VPN", 1)
-        start(context, next, isSwitching = true, expectedSession = next)
+        start(context, next, isSwitching = true, expectedSession = next, bindCurrentPhysicalNetwork = bindTransport)
         true
     }
 
@@ -2198,7 +2205,7 @@ object WdttTunnelManager {
      * Reapply synchronously under the same lock as overlays; do not rely on the
      * best-effort, throttled reload triggered by native log messages.
      */
-    suspend fun prepareBootstrapInternetForPayment(): Boolean = wgApplyMutex.withLock {
+    suspend fun prepareBootstrapInternetForPayment(directBankIps: List<String> = emptyList()): Boolean = wgApplyMutex.withLock {
         if (overlayRestoreSuppressed || lastParams?.let { it.payment && !it.paymentApiOnly } != true) {
             return@withLock false
         }
@@ -2218,9 +2225,12 @@ object WdttTunnelManager {
         }
         val config = lastWgConfig ?: return@withLock false
         val helper = wgHelper ?: return@withLock false
+        val paymentExclusions = (exclusions + directBankIps).distinct()
         withContext(NonCancellable + Dispatchers.Main) {
-            // Nonempty validated exclusions force full IPv4 minus TURN in the helper.
-            helper.startTunnel(config, exclusions, isBootstrap = true)
+            helper.startTunnel(config, paymentExclusions, isBootstrap = true)
+            if (wgExcludeIps.addAll(directBankIps)) {
+                DebugLog.i(TAG, "Оплата: прямой маршрут Т-Банка, адресов=${directBankIps.size}")
+            }
         }
         updateLog("payment_routes", "Payment: browser routes applied, TURN outside VPN", 2)
         true

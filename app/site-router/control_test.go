@@ -32,7 +32,7 @@ func TestNetworkUpdateKeepsManualTargetsAndDeduplicatesEpoch(t *testing.T) {
 	var output bytes.Buffer
 	resets := 0
 	input := "{\"revision\":1,\"network_epoch\":9}\n{\"revision\":2,\"network_epoch\":9}\n{\"revision\":3,\"network_epoch\":8}\n"
-	if err := applyRouterUpdates(strings.NewReader(input), p, &output, nil, func() { resets++ }); err != nil {
+	if err := applyRouterUpdates(strings.NewReader(input), p, &output, nil, func(*uint64) { resets++ }); err != nil {
 		t.Fatal(err)
 	}
 	if resets != 1 || !p.direct(10001, netip.MustParseAddr("203.0.113.1")) {

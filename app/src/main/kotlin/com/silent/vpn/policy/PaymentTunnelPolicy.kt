@@ -1,7 +1,24 @@
 package com.silent.vpn.policy
 
+import java.net.Inet4Address
+import java.net.InetAddress
+
 /** Payment depends on connectivity, not cached subscription/profile state or plan tier. */
 internal object PaymentTunnelPolicy {
+    const val T_BANK_CHECKOUT_HOST = "tbank-online.com"
+
+    fun tBankDirectAddresses(addresses: Iterable<InetAddress>): List<String> = addresses
+        .filterIsInstance<Inet4Address>()
+        .filterNot {
+            it.isAnyLocalAddress || it.isLoopbackAddress || it.isSiteLocalAddress ||
+                it.isLinkLocalAddress || it.isMulticastAddress
+        }
+        .mapNotNull { it.hostAddress }
+        .distinct()
+
+    fun withPaymentBankExclusions(transport: List<String>, bank: List<String>): List<String> =
+        if (transport.isEmpty() || bank.isEmpty()) transport else (transport + bank).distinct()
+
     fun canReuseBrowserPath(
         mainVpn: Boolean,
         nativeMain: Boolean,

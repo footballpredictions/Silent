@@ -83,15 +83,18 @@ fun resolveBootstrapIncludedApps(context: Context): Set<String> {
 }
 
 /** Bootstrap: полный туннель, VK наружу. includeApplications на OEM не работает. */
-fun resolveBootstrapExcludedApps(context: Context): Set<String> {
+fun resolveBootstrapExcludedApps(context: Context, directPaymentWallet: Boolean = false): Set<String> {
     val pm = context.packageManager
-    val installedVk = VK_TUNNEL_PACKAGES.filter { isPackageInstalled(pm, it) }.toSet()
+    val wallet = BootstrapTunnelAppsPolicy.YOOMONEY_WALLET
+    val packages = if (directPaymentWallet) VK_TUNNEL_PACKAGES + wallet else VK_TUNNEL_PACKAGES
+    val installed = packages.filter { isPackageInstalled(pm, it) }.toSet()
     val excluded = BootstrapTunnelAppsPolicy.excludeFromTunnel(
         vkPackages = VK_TUNNEL_PACKAGES,
-        installedPackages = installedVk + context.packageName,
+        installedPackages = installed + context.packageName,
         selfPackage = context.packageName,
+        directPaymentWallet = directPaymentWallet,
     )
-    DebugLog.i("BootstrapVpn", "exclude VK from full tunnel: ${excluded.size}")
+    DebugLog.i("BootstrapVpn", "bootstrap apps outside VPN=${excluded.size} walletDirect=${wallet in excluded}")
     return excluded
 }
 

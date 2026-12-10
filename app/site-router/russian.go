@@ -21,6 +21,7 @@ type russianConfig struct {
 	Direct      []string `json:"direct_domains"`
 	DirectExact []string `json:"direct_exact_domains"`
 	VPN         []string `json:"vpn_domains"`
+	VPNExact    []string `json:"vpn_exact_domains"`
 }
 
 var russianServiceNetwork = netip.MustParsePrefix("10.66.66.0/24")
@@ -97,6 +98,12 @@ func (c russianConfig) matchesDirect(name string) bool {
 	name = strings.TrimSuffix(strings.ToLower(name), ".")
 	return slices.Contains(c.DirectExact, name) || russianDomain(name, c.Direct)
 }
+
+func (c russianConfig) matchesVPN(name string) bool {
+	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	return slices.Contains(c.VPNExact, name) || russianDomain(name, c.VPN)
+}
+
 func (r *russianRouter) update(c russianConfig) {
 	// A stale or bundled policy may still contain country-wide DIRECT rules.
 	// Keep explicit service domains and leave unlisted sites in the tunnel.
@@ -105,7 +112,9 @@ func (r *russianRouter) update(c russianConfig) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.config.Enabled != c.Enabled || !slices.Equal(r.config.Direct, c.Direct) || !slices.Equal(r.config.DirectExact, c.DirectExact) || !slices.Equal(r.config.VPN, c.VPN) {
+	if r.config.Enabled != c.Enabled || !slices.Equal(r.config.Direct, c.Direct) ||
+		!slices.Equal(r.config.DirectExact, c.DirectExact) || !slices.Equal(r.config.VPN, c.VPN) ||
+		!slices.Equal(r.config.VPNExact, c.VPNExact) {
 		r.generation++
 	}
 	if !c.Enabled {
@@ -120,7 +129,7 @@ func (r *russianRouter) update(c russianConfig) {
 				delete(answer.names, name)
 				continue
 			}
-			if russianDomain(name, c.VPN) {
+			if c.matchesVPN(name) {
 				if until.After(answer.vpn) {
 					answer.vpn = until
 				}
@@ -210,7 +219,7 @@ func (r *russianRouter) observe(packet []byte, throughTunnel bool) {
 	name := strings.TrimSuffix(strings.ToLower(message.Questions[0].Name.String()), ".")
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	vpn := russianDomain(name, r.config.VPN)
+	vpn := r.config.matchesVPN(name)
 	if throughTunnel && !r.config.Enabled || !throughTunnel && !vpn && !r.config.matchesDirect(name) {
 		return
 	}
@@ -353,7 +362,7 @@ func (r *russianRouter) handleDNS(ctx context.Context, packet []byte, write func
 	}
 	name := message.Questions[0].Name.String()
 	r.mu.RLock()
-	direct := r.config.Enabled && r.config.matchesDirect(name) && !russianDomain(name, r.config.VPN)
+	direct := r.config.Enabled && r.config.matchesDirect(name) && !r.config.matchesVPN(name)
 	generation := r.generation
 	r.mu.RUnlock()
 	if !direct {

@@ -207,6 +207,14 @@ async def check_promo(
     }
 
 
+@router.get("/rollypay", response_class=HTMLResponse)
+async def rollypay_stub_page():
+    """Копия заглушки на Улье. Браузер открывает её через туннель, если сайт приёмника молчит."""
+    from app.services.rollypay_page import PAGE
+
+    return HTMLResponse(PAGE, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/provider")
 async def payment_provider(db: AsyncSession = Depends(get_db)):
     """Какой способ оплаты сейчас выбран. Секретов и номеров кошельков нет."""

@@ -10,10 +10,13 @@ Multi-wallet: up to 10 wallets configured purely via env vars
 (YUMONEY_WALLET_1..10 / YUMONEY_SECRET_1..10). Adding wallet #11 support
 would still only require extending the range below — no other code changes.
 """
+import asyncio
 import secrets
 import hashlib
 import hmac
 import logging
+import time
+import urllib.request
 from datetime import datetime, timedelta
 from typing import Optional
 from urllib.parse import urlencode, quote
@@ -42,6 +45,10 @@ PLAN_PRICES = {
 }
 
 YUMONEY_QUICKPAY_URL = "https://yoomoney.ru/quickpay/confirm.xml"
+ROLLYPAY_STUB_URL = "https://153-52-117-159.nip.io/rollypay/"
+# Туннель уже есть у клиента: публичный Улей из РФ часто не открывается.
+TUNNEL_STUB_URL = "http://10.66.66.1:8000/api/payments/rollypay"
+_STUB_CACHE = {"at": 0.0, "open": False}
 
 # Без O/0/I/1 — удобно диктовать в поддержку
 _SUPPORT_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -108,6 +115,35 @@ def build_payment_url(plan_type: str, label: str, amount: float, wallet: str) ->
         "successURL": success_url(),
     }
     return f"{YUMONEY_QUICKPAY_URL}?{urlencode(params)}"
+
+
+def payment_checkout_url(
+    provider: str, stub_open: bool, plan_type: str, label: str, amount: float, wallet: str,
+) -> str:
+    """ЮMoney остаётся на quickpay. RollyPay открывает заглушку, а если она молчит — копию на Улье."""
+    if (provider or "").strip().lower() == "rollypay":
+        return ROLLYPAY_STUB_URL if stub_open else TUNNEL_STUB_URL
+    return build_payment_url(plan_type, label, amount, wallet)
+
+
+def _probe_rollypay_stub() -> bool:
+    try:
+        request = urllib.request.Request(ROLLYPAY_STUB_URL, method="GET")
+        with urllib.request.urlopen(request, timeout=2) as response:
+            body = response.read(2048).decode("utf-8", "replace")
+            return response.status == 200 and "rollypay-logo.jpg" in body
+    except Exception:
+        return False
+
+
+async def rollypay_stub_is_open() -> bool:
+    now = time.monotonic()
+    if now - _STUB_CACHE["at"] < 30:
+        return bool(_STUB_CACHE["open"])
+    open_ = await asyncio.to_thread(_probe_rollypay_stub)
+    _STUB_CACHE["at"] = now
+    _STUB_CACHE["open"] = open_
+    return open_
 
 
 async def payment_plan_amount(
@@ -192,6 +228,9 @@ async def create_payment_intent(
     db: AsyncSession, user: User, plan_type: str, promo_code: Optional[str] = None,
 ) -> dict:
     renewal = await preview_payment(db, user, plan_type, promo_code)
+    from app.services.payment_provider import ROLLYPAY, get_payment_provider
+    if await get_payment_provider(db) == ROLLYPAY:
+        return await _create_rollypay_intent(db, user, plan_type, renewal)
     amount, applied_code = renewal["amount"], renewal["promo_code"]
     if applied_code:
         from app.services.promo_service import reserve_first_payment_promo
@@ -236,6 +275,32 @@ async def create_payment_intent(
     return {
         "url": build_payment_url(plan_type, label, amount, wallet),
         "wallet": wallet,
+        "label": label,
+        "amount": amount,
+        "renewal": renewal,
+    }
+
+
+async def _create_rollypay_intent(db: AsyncSession, user: User, plan_type: str, renewal: dict) -> dict:
+    """Не создаёт платёж ЮMoney и не трогает кошельки. Браузер открывает заглушку."""
+    amount = renewal["amount"]
+    label = f"silent_{secrets.token_hex(16)}"
+    stub_open = await rollypay_stub_is_open()
+    payment = Payment(
+        user_id=user.id,
+        plan_type=plan_type,
+        amount=amount,
+        wallet="rollypay",
+        yumoney_label=label,
+        status="pending",
+        promo_code=renewal.get("promo_code"),
+    )
+    db.add(payment)
+    await db.commit()
+    logger.info("payment init rollypay: user=%s plan=%s via=%s", user.id, plan_type, "stub" if stub_open else "tunnel")
+    return {
+        "url": payment_checkout_url("rollypay", stub_open, plan_type, label, amount, "rollypay"),
+        "wallet": "rollypay",
         "label": label,
         "amount": amount,
         "renewal": renewal,

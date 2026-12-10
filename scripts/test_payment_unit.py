@@ -165,6 +165,16 @@ class BuildUrlTests(unittest.TestCase):
         self.assertNotIn(" ", url)
         self.assertIn("successURL=", url)
 
+    def test_rollypay_opens_the_stub_and_falls_back_through_the_tunnel(self):
+        stub = self.svc.payment_checkout_url("rollypay", True, "monthly", "silent_abcdef", 199.0, "w")
+        tunnel = self.svc.payment_checkout_url("rollypay", False, "monthly", "silent_abcdef", 199.0, "w")
+        yumoney = self.svc.payment_checkout_url("yumoney", False, "monthly", "silent_abcdef", 199.0, "4100115200000001")
+        self.assertEqual(stub, "https://153-52-117-159.nip.io/rollypay/")
+        self.assertEqual(tunnel, "http://10.66.66.1:8000/api/payments/rollypay")
+        self.assertTrue(yumoney.startswith("https://yoomoney.ru/quickpay/confirm.xml?"))
+        self.assertNotIn("yoomoney", stub)
+        self.assertNotIn("yoomoney", tunnel)
+
     def test_success_url_points_to_backend(self):
         with patch.object(self.svc.settings, "FRONTEND_URL", "https://example.test"):
             self.assertEqual(self.svc.success_url(), "https://example.test/api/payments/success-page")

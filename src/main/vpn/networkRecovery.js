@@ -15,6 +15,7 @@ function isVpnInterface(name) {
     || n.includes('tailscale')
     || n === 'wg0'
     || /^wg\d*$/.test(n)
+    || n.startsWith('utun')
   )
 }
 

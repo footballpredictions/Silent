@@ -29,8 +29,10 @@ const {
   waitWgStopIdle,
   beginWgApply,
   probeTunnelGateway,
+  probeTunnelHttp,
   resolveWgMtu,
 } = require('./vpn/wireguard')
+const { TunnelDataWatch, readTunnelCounters } = require('./vpn/tunnelDataWatch')
 const { solveVkCaptcha, cancelCaptchaSolve } = require('./vk/captchaWebView')
 const { resolveVkExcludeIps, warmVkExcludeIps, invalidateVkExcludeCache } = require('./vpn/vkNetworkExcludes')
 const {
@@ -211,6 +213,9 @@ let sessionVkHashes = []
 const groupHashPrefix = new Map()
 let zeroWorkersSinceMs = 0
 let zeroWorkersWatchdogTimer = null
+let tunnelDataWatch = null
+let tunnelDataTimer = null
+let tunnelDataCheckRunning = false
 
 function resolveAssetPath(relativePath) {
   const rel = relativePath.replace(/^[/\\]+/, '')
@@ -489,6 +494,7 @@ function resetHashFailureSessionState() {
     clearInterval(zeroWorkersWatchdogTimer)
     zeroWorkersWatchdogTimer = null
   }
+  stopTunnelDataWatch()
 }
 
 function hashFailureCtx() {
@@ -504,7 +510,71 @@ function maybeReportHashFailureFromLine(line) {
   if (failure) sendHashFailureReport(failure)
 }
 
+function stopTunnelDataWatch() {
+  if (tunnelDataTimer) {
+    clearInterval(tunnelDataTimer)
+    tunnelDataTimer = null
+  }
+  tunnelDataWatch = null
+  tunnelDataCheckRunning = false
+}
+
+function restartStalledDataPath() {
+  if (!vpnSessionActive || !lastVpnConnectConfig || vpnBootstrapMode || vpnOlcrtcMode) return
+  if (captchaInProgress || transportSwitching) return
+  sendLog('[VPN] туннель молчит при живой сети — перезапуск канала')
+  transportSwitching = true
+  const proc = wdttProcess
+  wdttProcess = null
+  activeWorkerCount = 0
+  if (proc) {
+    try { proc.kill() } catch { /* процесс уже ушёл */ }
+  }
+  scheduleWdttRelaunch(800)
+}
+
+function startTunnelDataWatch() {
+  stopTunnelDataWatch()
+  if (vpnBootstrapMode || vpnOlcrtcMode) return
+  tunnelDataWatch = new TunnelDataWatch()
+  const startedAt = Date.now()
+  tunnelDataTimer = setInterval(() => {
+    if (tunnelDataCheckRunning) return
+    if (!vpnSessionActive || !wgApplied || !tunnelReadySent || transportSwitching || captchaInProgress) return
+    if (vpnBootstrapMode || pausedForNetwork) return
+    if (Date.now() - Math.max(startedAt, wdttStartedAtMs || 0) < 30_000) return
+    tunnelDataCheckRunning = true
+    void (async () => {
+      try {
+        const { hasUnderlyingInternet } = require('./vpn/networkRecovery')
+        if (!hasUnderlyingInternet()) {
+          tunnelDataWatch.reset()
+          return
+        }
+        const sample = await readTunnelCounters()
+        if (!sample || !tunnelDataWatch) return
+        const now = Date.now()
+        if (!tunnelDataWatch.observe(sample, now)) return
+        tunnelDataWatch.attempted(now)
+        const baseline = sample.received
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const reachable = await probeTunnelHttp(4000)
+          const after = await readTunnelCounters()
+          if (reachable || (after && after.received > baseline)) return
+          if (attempt === 0) await sleep(2000)
+        }
+        if (!vpnSessionActive || transportSwitching || captchaInProgress || pausedForNetwork) return
+        if (!hasUnderlyingInternet()) return
+        restartStalledDataPath()
+      } finally {
+        tunnelDataCheckRunning = false
+      }
+    })()
+  }, 5000)
+}
+
 function startZeroWorkersWatchdog() {
+  startTunnelDataWatch()
   if (zeroWorkersWatchdogTimer) clearInterval(zeroWorkersWatchdogTimer)
   zeroWorkersSinceMs = 0
   zeroWorkersWatchdogTimer = setInterval(() => {

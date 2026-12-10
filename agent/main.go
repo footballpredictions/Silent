@@ -345,8 +345,10 @@ func (a *Agent) serveAPI(w http.ResponseWriter, r *http.Request) {
 		} else {
 			v = exclusionDelivery(direct, tunnelUp, a.policyReady())
 		}
+	case "pay":
+		v, err = a.initPayment(ctx, body)
 	default:
-		paths := map[string]string{"theme": "/api/vpn/theme", "register": "/api/auth/register", "forgot": "/api/auth/forgot-password", "profile": "/api/users/me", "referral": "/api/users/me/referral", "promo": "/api/payments/promo/check", "servers": "/api/vpn/servers?fingerprint=" + a.fpQuery() + "&app_version=" + version, "pay": "/api/payments/init", "pay-preview": "/api/payments/preview", "server": "/api/vpn/servers/select"}
+		paths := map[string]string{"theme": "/api/vpn/theme", "register": "/api/auth/register", "forgot": "/api/auth/forgot-password", "profile": "/api/users/me", "referral": "/api/users/me/referral", "promo": "/api/payments/promo/check", "servers": "/api/vpn/servers?fingerprint=" + a.fpQuery() + "&app_version=" + version, "pay-preview": "/api/payments/preview", "server": "/api/vpn/servers/select"}
 		path := paths[op]
 		var payload any
 		if r.Method == "POST" {

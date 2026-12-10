@@ -253,6 +253,42 @@ func TestPaymentLabelIsNotPathInjection(t *testing.T) {
 	}
 }
 
+func TestPaymentSelectsReachableAPIBeforeSubmittingOnce(t *testing.T) {
+	var preview, init, unused atomic.Int32
+	unavailable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/payments/preview" {
+			t.Error("sent checkout to an unverified API")
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer unavailable.Close()
+	selected := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/payments/preview":
+			preview.Add(1)
+			_, _ = w.Write([]byte(`{"message":"quote"}`))
+		case "/api/payments/init":
+			init.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	defer selected.Close()
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		unused.Add(1)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer backup.Close()
+	a := testAgent(t)
+	a.bases = []string{unavailable.URL, selected.URL, backup.URL}
+	_, err := a.initPayment(context.Background(), map[string]string{"plan_type": "monthly"})
+	if err == nil || preview.Load() != 1 || init.Load() != 1 || unused.Load() != 0 {
+		t.Fatalf("unexpected checkout replay: preview=%d init=%d backup=%d err=%v",
+			preview.Load(), init.Load(), unused.Load(), err)
+	}
+}
+
 type captureDNS struct {
 	reply  *dns.Msg
 	remote string

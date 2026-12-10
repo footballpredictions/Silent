@@ -84,7 +84,7 @@ export const api = {
 /** Like Android PaymentBrowser: no website Referer (YuMoney binds QuickPay to the site). */
 export function openPaymentUrl(url) {
   const href = String(url || "").trim();
-  if (!href.startsWith("https://yoomoney.ru/quickpay/")) {
+  if (!href.startsWith("https://yoomoney.ru/quickpay/") && !href.startsWith("https://pay.rollypay.io/pay/")) {
     throw new Error("Сервер не вернул ссылку на оплату");
   }
   const a = document.createElement("a");

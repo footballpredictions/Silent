@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,6 +32,24 @@ func (e *apiError) Error() string {
 
 func (a *Agent) call(ctx context.Context, method, path string, body any) (json.RawMessage, error) {
 	return a.callBases(ctx, a.apiBases(), method, path, body)
+}
+
+func (a *Agent) initPayment(ctx context.Context, body any) (json.RawMessage, error) {
+	for _, base := range a.apiBases() {
+		target := []string{base}
+		if base != tunnelAPI {
+			// Preview is read-only. A lost init response may already have created an invoice.
+			if _, err := a.callBases(ctx, target, "POST", "/api/payments/preview", body); err != nil {
+				var rejection *apiError
+				if errors.As(err, &rejection) || ctx.Err() != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
+		return a.callBases(ctx, target, "POST", "/api/payments/init", body)
+	}
+	return nil, fmt.Errorf("Сервер оплаты недоступен. Повторите попытку")
 }
 
 func (a *Agent) apiBases() []string {

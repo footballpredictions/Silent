@@ -30,10 +30,13 @@ enum PublicApiFailover {
     static let paymentPublicBases = ["https://api.fixture.invalid", "https://api.fixture.invalid:2083"]
 }
 @MainActor final class VPN { var state = VpnState.disconnected }
-@MainActor enum PaymentRoute {
+@MainActor enum PaymentConnectivity {
     static var reachable = true
     static var onCheck: (() -> Void)?
-    static func check() async -> Bool { onCheck?(); return reachable }
+    static var checkedHosts: [String] = []
+    static func check(host: String) async -> Bool {
+        checkedHosts.append(host); onCheck?(); return reachable
+    }
 }
 @MainActor final class API {
     var calls: [String] = []
@@ -50,6 +53,7 @@ enum PublicApiFailover {
 @MainActor final class VM {
     let vpn = VPN(); let api = API()
     var paymentTunnelActive = false
+    var paymentProvider = "yumoney"
     enum Level { case success, info, error }
     func logConnection(_ text: String, level: Level = .info) {}
     func beginVPNLogSession() {}
@@ -63,7 +67,8 @@ SELECTION
         func scenario(_ name: String, connected: Bool = false, reachable: Bool = true,
                       expected: String?, configure: (VM) -> Void = { _ in }) async {
             let vm = VM(); vm.vpn.state = connected ? .connected : .disconnected
-            PaymentRoute.reachable = reachable; PaymentRoute.onCheck = nil
+            PaymentConnectivity.reachable = reachable; PaymentConnectivity.onCheck = nil
+            PaymentConnectivity.checkedHosts = []
             configure(vm)
             do {
                 let selected = try await vm.route()
@@ -77,21 +82,26 @@ SELECTION
         let primary = PublicApiFailover.paymentPublicBases[0]
         let alternate = PublicApiFailover.paymentPublicBases[1]
         await scenario("VPN-off direct YooMoney and API avoid temporary VPN", expected: primary)
+        await scenario("RollyPay preflight keeps the working main tunnel", connected: true,
+                       expected: PublicApiFailover.tunnelAPI) { $0.paymentProvider = "rollypay" }
+        if PaymentConnectivity.checkedHosts != ["pay.rollypay.io"] {
+            failures.append("RollyPay preflight checked the wrong provider host")
+        }
         await scenario("working main VPN keeps its tunnel API", connected: true, expected: PublicApiFailover.tunnelAPI)
         await scenario("unreachable direct site retains temporary fallback", reachable: false, expected: nil) { vm in
-            PaymentRoute.onCheck = { precondition(vm.api.calls.isEmpty) }
+            PaymentConnectivity.onCheck = { precondition(vm.api.calls.isEmpty) }
         }
         await scenario("direct API fallback stays on public HTTPS", expected: alternate) { $0.api.unavailable = [primary] }
         await scenario("site-only access does not pretend the API works", expected: nil) { $0.api.unavailable = [primary, alternate] }
         await scenario("disconnected held payment route retains owned tunnel cleanup", expected: nil) { $0.paymentTunnelActive = true }
         await scenario("network change during preflight rejects stale route", expected: nil) { vm in
-            PaymentRoute.onCheck = { vm.vpn.state = .connected }
+            PaymentConnectivity.onCheck = { vm.vpn.state = .connected }
         }
         await scenario("network change during API preview rejects stale route", expected: nil) { vm in
             vm.api.onPreview = { vm.vpn.state = .connected }
         }
         let denied = VM(); denied.api.terminalError = .http(400,"invalid plan")
-        PaymentRoute.reachable = true; PaymentRoute.onCheck = nil
+        PaymentConnectivity.reachable = true; PaymentConnectivity.onCheck = nil
         do { _ = try await denied.route(); failures.append("terminal API error was ignored") }
         catch APIError.http(400, _) { print("PASS: terminal API error is preserved") }
         catch { failures.append("terminal API error became route fallback") }
@@ -103,6 +113,7 @@ with tempfile.TemporaryDirectory(prefix='silent-payment-direct-') as directory:
     target = Path(directory)
     swift = target / 'Direct.swift'
     binary = target / 'direct-payment'
-    swift.write_text(fixture, encoding='utf-8')
+    route = (root / 'Silent/Services/PaymentRoute.swift').read_text(encoding='utf-8')
+    swift.write_text(route + '\n' + fixture, encoding='utf-8')
     subprocess.run([shutil.which('swiftc') or 'swiftc', '-parse-as-library', str(swift), '-o', str(binary)], check=True, timeout=60)
     subprocess.run([str(binary)], check=True, timeout=10)

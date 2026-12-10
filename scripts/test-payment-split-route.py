@@ -107,6 +107,7 @@ final class Provider {
     let paymentRestoreKey = "fixture"
     var savedMainForPayment: TunnelConfig?
     var paymentTunnelActive = false
+    var paymentProvider = "yumoney"
     var profile: Profile? = Profile()
     enum Level { case info, error, success }
     func logConnection(_ text: String, level: Level = .info) {}

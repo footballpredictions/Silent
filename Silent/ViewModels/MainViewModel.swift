@@ -1210,10 +1210,10 @@ final class MainViewModel: ObservableObject {
             let res = try await api.initPayment(plan: planId, base: base)
             try Task.checkCancellation()
             guard let url = URL(string: res.url), PaymentRoute.isCheckoutURL(url) else {
-                throw APIError.server("Не удалось получить ссылку ЮMoney")
+                throw APIError.server("Не удалось получить ссылку на оплату")
             }
             guard (vpn.state == .connected) == (base == PublicApiFailover.tunnelAPI) else { throw APIError.network }
-            guard await UIApplication.shared.open(url) else { throw APIError.server("Не удалось открыть ЮMoney") }
+            guard await UIApplication.shared.open(url) else { throw APIError.server("Не удалось открыть оплату") }
             try Task.checkCancellation()
             payment = .waiting
             startPoll(res.label)
@@ -1229,10 +1229,11 @@ final class MainViewModel: ObservableObject {
 
     private func preparePaymentRoute(_ planId: String) async throws -> (base: String, preview: PaymentPreview) {
         let current = vpn.state
+        let paymentHost = paymentProvider == "rollypay" ? PaymentRoute.rollyPay.host : PaymentRoute.site.host
         let canCheckDirect = current == .disconnected && !paymentTunnelActive
         var directSiteReady = false
         if (current == .connected || canCheckDirect),
-           await PaymentRoute.check(), vpn.state == current {
+           await PaymentRoute.check(host: paymentHost), vpn.state == current {
             directSiteReady = current == .disconnected
             let bases = current == .connected ? [PublicApiFailover.tunnelAPI] : PublicApiFailover.paymentPublicBases
             if let route = try await selectPaymentAPI(planId, bases: bases), vpn.state == current {
@@ -1259,7 +1260,7 @@ final class MainViewModel: ObservableObject {
             return config
         }
         guard !candidates.isEmpty else {
-            throw APIError.server("Не удалось проверить доступ к ЮMoney и API оплаты. Попробуйте другую сеть.")
+            throw APIError.server("Не удалось проверить доступ к оплате. Попробуйте другую сеть.")
         }
         if current == .connected, !paymentTunnelActive {
             guard let config = AppIdentity.readTunnelConfig(), config.bootstrapDuration == nil else { throw APIError.network }
@@ -1277,7 +1278,7 @@ final class MainViewModel: ObservableObject {
             if vpn.state != .disconnected { await vpn.disconnect() }
             try Task.checkCancellation()
             guard vpn.state == .disconnected else { throw APIError.network }
-            if !canCheckDirect { directSiteReady = await PaymentRoute.check() }
+            if !canCheckDirect { directSiteReady = await PaymentRoute.check(host: paymentHost) }
             try Task.checkCancellation()
             guard vpn.state == .disconnected else { throw APIError.network }
             beginVPNLogSession()
@@ -1332,12 +1333,12 @@ final class MainViewModel: ObservableObject {
             }
         }, probe: {
             let siteReady = try await PaymentRoute.waitUntilReady(attempts: 2) {
-                await PaymentRoute.check()
+                await PaymentRoute.check(host: paymentHost)
             }
             guard siteReady, vpn.state == .connected else {
                 logConnection("Оплата · DNS/HTTPS ЮMoney не подтвердился после готовности шлюза", level: .error)
                 if directSiteReady, vpn.state == .connected {
-                    throw APIError.server("Прямой доступ к ЮMoney прервался. Проверьте сеть и повторите оплату.")
+                    throw APIError.server("Прямой доступ к оплате прервался. Проверьте сеть и повторите оплату.")
                 }
                 return false
             }

@@ -18,14 +18,16 @@ struct PaymentRouteReservation<Value> {
 
 enum PaymentRoute {
     static let site = URL(string: "https://yoomoney.ru/")!
+    static let rollyPay = URL(string: "https://pay.rollypay.io/")!
 
     static func isCheckoutURL(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "https" && url.host?.lowercased() == site.host &&
-            url.user == nil && url.password == nil && (url.port == nil || url.port == 443)
+        guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443, let host = url.host?.lowercased() else { return false }
+        return host == site.host || host == rollyPay.host
     }
 
-    static func check() async -> Bool {
-        await PaymentConnectivity.check(host: site.host!)
+    static func check(host: String? = nil) async -> Bool {
+        await PaymentConnectivity.check(host: host ?? site.host!)
     }
 
     /// Connected/handshake can precede propagation of the app's DNS and routes.

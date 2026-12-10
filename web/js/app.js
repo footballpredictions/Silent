@@ -1,10 +1,10 @@
-import { api, openPaymentUrl } from "./api.js?v=1.0.178-auto";
+import { api, openPaymentUrl } from "./api.js?v=1.0.179-auto";
 import { displayVpnServers, normalizeSlot, selectedTitle } from "./servers.js";
 import { promotionalPriceLabel } from "./promo-pricing.js";
-import { applyPalette, palette } from "./theme.js?v=1.0.178-auto";
+import { applyPalette, palette } from "./theme.js?v=1.0.179-auto";
 import { dockKind, formatExpireDate, hasVpnAccess, isUnlimitedLike, planLabel } from "./subscription.js";
 import { mountToggleSnake, SNAKE_MIN_VISIBLE_MS, toggleMarkup } from "./toggle.js";
-import { maskLog } from "./slang.js?v=1.0.178-auto";
+import { maskLog } from "./slang.js?v=1.0.179-auto";
 
 let stopSnake = () => {};
 const LOG_ENABLED = true;

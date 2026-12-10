@@ -13,7 +13,16 @@ sv_hive_post() {
 	for base in $(sv_api_bases); do
 		: > "$out"
 		to="$(sv_hive_timeout_for "$base")"
+		if [ "$path" = /api/payments/init ] && [ "$base" != "$SV_TUNNEL_API" ]; then
+			code="$(sv_hive_wget POST "${base}/api/payments/preview" "$tmp" "$out" "$to")"
+			case "$code" in
+				2*) : > "$out" ;;
+				4*) break ;;
+				*) continue ;;
+			esac
+		fi
 		code="$(sv_hive_wget POST "${base}${path}" "$tmp" "$out" "$to")"
+		[ "$path" != /api/payments/init ] || break
 		case "$code" in
 			2*|4*) [ ! -s "$out" ] || break ;;
 		esac

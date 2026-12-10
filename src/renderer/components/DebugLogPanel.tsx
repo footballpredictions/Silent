@@ -6,6 +6,7 @@ import {
   type LogEntry,
 } from '../vpnLogStore'
 import { captureBuiltinLog } from '../debugBuild'
+import { maskLog } from '../slangLog.mjs'
 
 export function DebugLogButton({ onClick }: { onClick: () => void }) {
   if (!captureBuiltinLog) return null
@@ -47,7 +48,7 @@ function TunnelLogLine({ entry }: { entry: LogEntry }) {
           fontWeight: entry.isError ? 600 : 400,
         }}
       >
-        {entry.message}
+        {maskLog(entry.message)}
       </span>
     </div>
   )
@@ -76,7 +77,7 @@ export default function DebugLogPanel({ open, onClose }: { open: boolean; onClos
 
   const logText = useMemo(() => {
     if (items.length === 0) return ''
-    return items.map(e => `${e.message} (x${e.count})`).join('\n')
+    return items.map(e => `${maskLog(e.message)} (x${e.count})`).join('\n')
   }, [items])
 
   if (!captureBuiltinLog || !open) return null

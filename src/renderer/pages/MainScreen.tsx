@@ -2173,7 +2173,6 @@ export default function MainScreen({
               <div className="text-sm font-semibold mb-1">Silent VPN</div>
               <div className="text-xs text-gray-500 space-y-1">
                 <p>Версия {getAppVersion()}</p>
-                <p>WireGuard-туннель через VK TURN/DTLS</p>
               </div>
             </div>
           )}

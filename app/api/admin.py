@@ -3,7 +3,7 @@ import json
 import os
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form, BackgroundTasks, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import tempfile
 from sqlalchemy.ext.asyncio import AsyncSession

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Cpu, Users, Wifi, Hash, RefreshCw, ChevronDown, ChevronRight, Activity, Server } from 'lucide-react'
+import { Cpu, Users, Wifi, RefreshCw, ChevronDown, Activity, Server } from 'lucide-react'
 import SearchInput from '../components/SearchInput'
 import SortSelect from '../components/SortSelect'
 import ListPagination from '../components/ListPagination'
@@ -10,11 +10,8 @@ const DASHBOARD_NODE_KEY = 'admin.dashboard.resourceNode'
 
 const DASHBOARD_USER_SORTS = [
   { value: 'online', label: 'Онлайн сначала' },
-  { value: 'failures', label: 'Со сбоями сначала' },
-  { value: 'email_az', label: 'По алфавиту А→Я' },
-  { value: 'email_za', label: 'По алфавиту Я→А' },
-  { value: 'registered_new', label: 'Новые сначала' },
   { value: 'registered_old', label: 'Старые сначала' },
+  { value: 'registered_new', label: 'Новые сначала' },
 ] as const
 
 type DashboardUserSort = (typeof DASHBOARD_USER_SORTS)[number]['value']
@@ -276,9 +273,6 @@ const VkHashesCard = memo(function VkHashesCard({
           },
         ] as const)
 
-  const [open, setOpen] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(users.map(([email]) => [email, false]))
-  )
   const [userSearch, setUserSearch] = useState('')
   const [userSort, setUserSort] = useState<DashboardUserSort>(
     () => readStoredSort(DASHBOARD_USER_SORT_KEY, 'online', DASHBOARD_USER_SORTS.map(s => s.value)) as DashboardUserSort
@@ -308,18 +302,6 @@ const VkHashesCard = memo(function VkHashesCard({
       'user_connected' in u ? Number(Boolean(u.user_connected)) : 0
     const createdOf = (u: (typeof users)[number][1]) =>
       parseAdminTs('created_at' in u ? u.created_at : null)
-    const failScoreOf = (u: (typeof users)[number][1]) => {
-      const slots = 'hashes' in u ? u.hashes : []
-      let total = 0
-      let badSlots = 0
-      for (const h of slots) {
-        const n = Number(h.fail_count || 0)
-        total += n
-        if (n > 0 || h.is_active === false) badSlots += 1
-      }
-      // Сначала у кого больше слотов со сбоями, затем суммарный fail_count
-      return badSlots * 1_000_000 + total
-    }
     matched.sort(([emailA, a], [emailB, b]) => {
       switch (userSort) {
         case 'online': {
@@ -327,15 +309,6 @@ const VkHashesCard = memo(function VkHashesCard({
           if (byOnline) return byOnline
           return emailA.localeCompare(emailB, 'ru', { sensitivity: 'base' })
         }
-        case 'failures': {
-          const byFail = failScoreOf(b) - failScoreOf(a)
-          if (byFail) return byFail
-          return emailA.localeCompare(emailB, 'ru', { sensitivity: 'base' })
-        }
-        case 'email_az':
-          return emailA.localeCompare(emailB, 'ru', { sensitivity: 'base' })
-        case 'email_za':
-          return emailB.localeCompare(emailA, 'ru', { sensitivity: 'base' })
         case 'registered_new':
           return createdOf(b) - createdOf(a) || emailA.localeCompare(emailB, 'ru', { sensitivity: 'base' })
         case 'registered_old':
@@ -357,18 +330,15 @@ const VkHashesCard = memo(function VkHashesCard({
     ? filteredUsers
     : filteredUsers.slice((safePage - 1) * pageSize, safePage * pageSize)
 
-  const toggle = (email: string) =>
-    setOpen(prev => ({ ...prev, [email]: !prev[email] }))
-
   const summaryLine = summary && typeof summary.users_total === 'number'
-    ? `${summary.users_total} пользователей · онлайн ${summary.users_online ?? '—'} · ${summary.per_user_active} хешей у пользователей · ${summary.users_complete} с полным набором (${summary.slots_max}/${summary.slots_max})`
-    : `${(hashes || []).length} активных хешей`
+    ? `${summary.users_total} пользователей · онлайн ${summary.users_online ?? '—'}`
+    : `${users.length} пользователей`
 
   return (
     <div className="bg-[#111] border border-[#222] rounded-xl p-5 min-w-0 overflow-hidden">
       <div className="flex flex-col gap-3 mb-1 min-w-0">
         <h3 className="text-xs text-[#666] uppercase tracking-wider flex items-center gap-2">
-          <Hash className="w-3.5 h-3.5 shrink-0" /> Серверные VK-хеши (по пользователям)
+          <Wifi className="w-3.5 h-3.5 shrink-0" /> Онлайн
         </h3>
         <div className="flex flex-col sm:flex-row gap-2 w-full min-w-0">
           <SearchInput
@@ -387,15 +357,8 @@ const VkHashesCard = memo(function VkHashesCard({
         </div>
       </div>
       <p className="text-[10px] text-[#555] mb-4">{summaryLine}</p>
-      {summary && summary.legacy_orphan > 0 && (
-        <p className="text-[10px] text-amber-400/80 mb-3">
-          {summary.legacy_orphan} старых хешей без привязки к пользователю (legacy) — не отображаются в списке ниже.
-          Всего активных: {summary.total_active}.
-        </p>
-      )}
-
       {users.length === 0 && (
-        <p className="text-[#555] text-sm">Нет пользователей. Подключите AI-агента в разделе VK.</p>
+        <p className="text-[#555] text-sm">Нет пользователей.</p>
       )}
 
       {users.length > 0 && filteredUsers.length === 0 && (
@@ -404,79 +367,36 @@ const VkHashesCard = memo(function VkHashesCard({
 
       <div className="space-y-1">
         {pagedUsers.map(([email, u]) => {
-          const isOpen = open[email]
-          const slots = 'hashes' in u ? u.hashes : []
-          const filled = 'slots_filled' in u ? u.slots_filled : slots.length
-          const max = 'slots_max' in u ? u.slots_max : 4
           const connected = 'user_connected' in u ? u.user_connected : false
           const registered = 'created_at' in u ? formatReg(u.created_at) : ''
           return (
-            <div key={email} className="border border-[#1e1e1e] rounded-lg overflow-hidden">
-              <button
-                onClick={() => toggle(email)}
-                className="w-full px-3 py-2.5 hover:bg-[#181818] transition-colors text-left"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  {isOpen
-                    ? <ChevronDown className="w-3.5 h-3.5 text-[#555] shrink-0" />
-                    : <ChevronRight className="w-3.5 h-3.5 text-[#555] shrink-0" />
-                  }
-                  <div className={`w-2 h-2 rounded-full shrink-0 ${
-                    connected ? 'bg-green-400 shadow-[0_0_5px_#4ade80]' : 'bg-[#444]'
-                  }`} />
-                  <span className="text-sm text-white flex-1 min-w-0 truncate">{email}</span>
-                  <span className={`text-[10px] px-2 py-0.5 rounded-full shrink-0 ${
-                    filled >= max ? 'text-green-400/90 bg-green-400/10' : filled > 0 ? 'text-amber-400/90 bg-amber-400/10' : 'text-[#555] bg-[#222]'
-                  }`}>
-                    {filled} / {max}
+            <div key={email} className="border border-[#1e1e1e] rounded-lg px-3 py-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className={`w-2 h-2 rounded-full shrink-0 ${
+                  connected ? 'bg-green-400 shadow-[0_0_5px_#4ade80]' : 'bg-[#444]'
+                }`} />
+                <span className="text-sm text-white flex-1 min-w-0 truncate">{email}</span>
+              </div>
+              <div className="mt-1 ml-4 text-[10px] min-w-0 truncate">
+                {connected ? (
+                  <span className="text-green-400">
+                    Онлайн:{' '}
+                    {('online_devices' in u && u.online_devices && u.online_devices.length > 0)
+                      ? u.online_devices.map(d => `${d.name} · ${d.node}`).join(', ')
+                      : ('online_device_names' in u && u.online_device_names && u.online_device_names.length > 0)
+                        ? u.online_device_names.join(', ')
+                        : 'устройство не определено'}
+                    {registered ? ` · Рег.: ${registered}` : ''}
                   </span>
-                </div>
-                <div className="mt-1 ml-[26px] text-[10px] min-w-0 truncate">
-                  {connected ? (
-                    <span className="text-green-400">
-                      Онлайн:{' '}
-                      {('online_devices' in u && u.online_devices && u.online_devices.length > 0)
-                        ? u.online_devices.map(d => `${d.name} · ${d.node}`).join(', ')
-                        : ('online_device_names' in u && u.online_device_names && u.online_device_names.length > 0)
-                          ? u.online_device_names.join(', ')
-                          : 'устройство не определено'}
-                      {registered ? ` · Рег.: ${registered}` : ''}
-                    </span>
-                  ) : (
-                    <span className="text-[#666]">
-                      Последний вход (МСК): {formatLastSeen('last_seen_at' in u ? u.last_seen_at : null)}
-                      {' · '}
-                      Устройства: {('device_names' in u && u.device_names && u.device_names.length > 0) ? u.device_names.join(', ') : '—'}
-                      {registered ? ` · Рег.: ${registered}` : ''}
-                    </span>
-                  )}
-                </div>
-              </button>
-
-              {isOpen && (
-                <div className="border-t border-[#1e1e1e] divide-y divide-[#1a1a1a]">
-                  {filled === 0 && (
-                    <p className="px-3 py-2.5 text-xs text-[#555] italic bg-[#0f0f0f]">
-                      Нет серверных хешей — агент добавит при следующей проверке (~5 мин) или «Создать хеши» в VK.
-                    </p>
-                  )}
-                  {slots.map((h, i) => (
-                    <div key={i} className="px-3 py-2.5 bg-[#0f0f0f]">
-                      <div className="flex items-center justify-between mb-1.5">
-                        <span className="text-[10px] text-[#555] bg-[#1a1a1a] px-1.5 py-0.5 rounded">
-                          Слот {h.slot}
-                        </span>
-                        <span className={`text-[10px] ${h.fail_count > 0 ? 'text-red-400' : 'text-[#333]'}`}>
-                          ⚠ {h.fail_count} сбоев
-                        </span>
-                      </div>
-                      <div className="font-mono text-[11px] text-[#666] break-all leading-relaxed select-all">
-                        {h.hash}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+                ) : (
+                  <span className="text-[#666]">
+                    Последний вход (МСК): {formatLastSeen('last_seen_at' in u ? u.last_seen_at : null)}
+                    {' · '}
+                    Устройства: {('device_names' in u && u.device_names && u.device_names.length > 0) ? u.device_names.join(', ') : '—'}
+                    {registered ? ` · Рег.: ${registered}` : ''}
+                  </span>
+                )}
+              </div>
             </div>
           )
         })}
@@ -803,7 +723,7 @@ export default function DashboardPage({ token, onUnauthorized }: { token: string
         <VkHashesCard hashes={stats.vk_hashes ?? []} vkUsers={stats.vk_users} summary={stats.vk_hash_summary} />
       ) : (
         <div className="bg-[#111] border border-[#222] rounded-xl p-5 text-sm text-[#777]">
-          {detailsError ? 'Не удалось загрузить список VK-хешей. Нажмите «Обновить».' : 'Загрузка списка VK-хешей…'}
+          {detailsError ? 'Не удалось загрузить онлайн. Нажмите «Обновить».' : 'Загрузка онлайна…'}
         </div>
       )}
     </div>

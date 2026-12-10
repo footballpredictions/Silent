@@ -11,6 +11,7 @@ Multi-wallet: up to 10 wallets configured purely via env vars
 would still only require extending the range below — no other code changes.
 """
 import asyncio
+import json
 import secrets
 import hashlib
 import hmac
@@ -281,11 +282,54 @@ async def create_payment_intent(
     }
 
 
+def _saved_rollypay_url(payment: Payment) -> str | None:
+    try:
+        data = json.loads(payment.raw_response or "")
+    except (TypeError, json.JSONDecodeError):
+        return None
+    url = data.get("pay_url") if isinstance(data, dict) else None
+    if isinstance(url, str) and url.startswith("https://pay.rollypay.io/pay/"):
+        return url
+    return None
+
+
 async def _create_rollypay_intent(db: AsyncSession, user: User, plan_type: str, renewal: dict) -> dict:
-    """Не создаёт платёж ЮMoney и не трогает кошельки. Браузер открывает заглушку."""
-    amount = renewal["amount"]
+    """Счёт в RollyPay. Кошельки ЮMoney не крутятся."""
+    from app.services.rollypay_gateway import RollyPayError, create_checkout
+
+    amount, applied_code = renewal["amount"], renewal.get("promo_code")
+    if applied_code:
+        from app.services.promo_service import reserve_first_payment_promo
+        existing = await reserve_first_payment_promo(db, user, applied_code, plan_type, amount)
+        if existing and existing.wallet != "rollypay":
+            raise ValueError("Первая оплата со скидкой уже подготовлена. Завершите её или обратитесь в поддержку")
+        saved = _saved_rollypay_url(existing) if existing else None
+        if saved:
+            await db.commit()
+            return {
+                "url": saved, "wallet": "rollypay", "label": existing.yumoney_label,
+                "amount": float(existing.amount), "renewal": renewal,
+            }
+        if existing:
+            label = existing.yumoney_label
+            try:
+                checkout = await create_checkout(amount, label, str(user.id), plan_type)
+            except RollyPayError as error:
+                logger.warning("rollypay checkout failed: %s", error)
+                raise RuntimeError("rollypay checkout failed") from error
+            existing.operation_id = checkout["payment_id"]
+            existing.raw_response = json.dumps({"pay_url": checkout["pay_url"], "payment_id": checkout["payment_id"]})
+            await db.commit()
+            return {
+                "url": checkout["pay_url"], "wallet": "rollypay", "label": label,
+                "amount": float(existing.amount), "renewal": renewal,
+            }
     label = f"silent_{secrets.token_hex(16)}"
-    stub_open = await rollypay_stub_is_open()
+    try:
+        checkout = await create_checkout(amount, label, str(user.id), plan_type)
+    except RollyPayError as error:
+        logger.warning("rollypay checkout failed: %s", error)
+        raise RuntimeError("rollypay checkout failed") from error
     payment = Payment(
         user_id=user.id,
         plan_type=plan_type,
@@ -293,13 +337,15 @@ async def _create_rollypay_intent(db: AsyncSession, user: User, plan_type: str, 
         wallet="rollypay",
         yumoney_label=label,
         status="pending",
-        promo_code=renewal.get("promo_code"),
+        promo_code=applied_code,
+        operation_id=checkout["payment_id"],
+        raw_response=json.dumps({"pay_url": checkout["pay_url"], "payment_id": checkout["payment_id"]}),
     )
     db.add(payment)
     await db.commit()
-    logger.info("payment init rollypay: user=%s plan=%s via=%s", user.id, plan_type, "stub" if stub_open else "tunnel")
+    logger.info("payment init rollypay: user=%s plan=%s", user.id, plan_type)
     return {
-        "url": payment_checkout_url("rollypay", stub_open, plan_type, label, amount, "rollypay"),
+        "url": checkout["pay_url"],
         "wallet": "rollypay",
         "label": label,
         "amount": amount,
@@ -487,12 +533,21 @@ async def process_payment_notification(db: AsyncSession, data: dict) -> dict:
         await db.commit()
         return {"ok": True, "reason": "amount_mismatch"}
 
+    return await _finish_paid_payment(
+        db, payment, received=received, operation_id=operation_id or None,
+        raw=str(data), completed_at=yumoney_datetime_from_notification(data) or datetime.utcnow(),
+    )
+
+
+async def _finish_paid_payment(
+    db: AsyncSession, payment: Payment, *, received: float, operation_id: str | None,
+    raw: str, completed_at: datetime,
+) -> dict:
     payment.status = "completed"
-    # Точное время из оповещения ЮMoney (не момент обработки вебхука).
-    payment.completed_at = yumoney_datetime_from_notification(data) or datetime.utcnow()
+    payment.completed_at = completed_at
     payment.operation_id = operation_id or None
     payment.paid_amount = round(received, 2)
-    payment.raw_response = str(data)
+    payment.raw_response = raw
     if not payment.support_code:
         # Уникальный код для письма / ручной выдачи в админке
         for _ in range(8):
@@ -590,6 +645,68 @@ async def process_payment_notification(db: AsyncSession, data: dict) -> dict:
         payment.support_code,
     )
     return {"ok": True, "reason": "completed"}
+
+
+async def process_rollypay_notification(db: AsyncSession, body: bytes, timestamp: str, signature: str) -> dict:
+    """Подпись проверяется по сырому телу. Тестовый счёт подписку не выдаёт."""
+    import time
+    from app.services.rollypay_gateway import verify_signature
+
+    if not verify_signature(body, timestamp, signature, settings.ROLLYPAY_SIGNING_SECRET, now=time.time()):
+        return {"ok": False, "reason": "invalid_signature"}
+    try:
+        event = json.loads(body.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        return {"ok": False, "reason": "invalid_signature"}
+    if not isinstance(event, dict):
+        return {"ok": False, "reason": "invalid_signature"}
+    if event.get("test") is True:
+        return {"ok": True, "reason": "test_ignored"}
+
+    order_id = str(event.get("order_id") or "")
+    status = str(event.get("status") or "")
+    payment_id = str(event.get("payment_id") or "")
+    if not order_id.startswith("silent_"):
+        return {"ok": True, "reason": "unknown_order"}
+    result = await db.execute(
+        select(Payment).where(Payment.yumoney_label == order_id).with_for_update()
+    )
+    payment = result.scalar_one_or_none()
+    if payment is None or payment.wallet != "rollypay":
+        return {"ok": True, "reason": "unknown_order"}
+    if payment.operation_id and payment_id and payment.operation_id != payment_id:
+        logger.warning("rollypay notify: payment id mismatch label=%s", order_id)
+        return {"ok": True, "reason": "mismatch"}
+
+    if status in ("canceled", "expired") and payment.status == "pending":
+        payment.status = "expired" if status == "expired" else "failed"
+        await db.commit()
+        return {"ok": True, "reason": status}
+    if status in ("refunded", "chargeback") and payment.status == "completed":
+        payment.status = status
+        await db.commit()
+        logger.warning("rollypay notify: %s after payment label=%s", status, order_id)
+        return {"ok": True, "reason": status}
+    if status != "paid":
+        return {"ok": True, "reason": "ignored"}
+    if payment.status not in ("pending", "expired"):
+        return {"ok": True, "reason": "already_processed"}
+    if str(event.get("currency") or "") != "RUB":
+        return {"ok": True, "reason": "bad_currency"}
+    try:
+        received = float(event.get("amount") or 0)
+    except (TypeError, ValueError):
+        received = 0.0
+    expected = float(payment.amount)
+    if expected > 0 and received + 0.009 < expected:
+        payment.status = "failed"
+        await db.commit()
+        logger.warning("rollypay notify: amount mismatch label=%s", order_id)
+        return {"ok": True, "reason": "amount_mismatch"}
+    return await _finish_paid_payment(
+        db, payment, received=received, operation_id=payment_id or payment.operation_id,
+        raw=body.decode("utf-8", "replace")[:4000], completed_at=datetime.utcnow(),
+    )
 
 
 async def get_payment_status(db: AsyncSession, user: User, label: str) -> dict:

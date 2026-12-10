@@ -14,6 +14,7 @@ from app.core.deps import get_verified_user
 from app.services.payment_service import (
     create_payment_intent,
     process_payment_notification,
+    process_rollypay_notification,
     get_payment_status,
     preview_payment,
 )
@@ -207,9 +208,31 @@ async def check_promo(
     }
 
 
+@router.post("/rollypay/notify")
+async def rollypay_notify(request: Request, db: AsyncSession = Depends(get_db)):
+    """RollyPay webhook. Подпись считается по сырому телу, поэтому тело не пересобирается."""
+    body = await request.body()
+    if len(body) > 32768:
+        raise HTTPException(status_code=413, detail="body too large")
+    result = await process_rollypay_notification(
+        db, body, request.headers.get("x-timestamp", ""), request.headers.get("x-signature", ""),
+    )
+    if not result["ok"]:
+        raise HTTPException(status_code=403, detail="invalid signature")
+    return {"status": "ok", "reason": result["reason"]}
+
+
+@router.get("/cancel-page", response_class=HTMLResponse)
+async def cancel_page():
+    """RollyPay opens this after a cancelled payment. No logo placeholder."""
+    from app.services.rollypay_page import PAGE
+
+    return HTMLResponse(PAGE, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/rollypay", response_class=HTMLResponse)
 async def rollypay_stub_page():
-    """Копия заглушки на Улье. Браузер открывает её через туннель, если сайт приёмника молчит."""
+    """Старый адрес заглушки. Картинки больше нет, сразу возврат в приложение."""
     from app.services.rollypay_page import PAGE
 
     return HTMLResponse(PAGE, headers={"Cache-Control": "no-store"})

@@ -4,6 +4,7 @@ import { promotionalPriceLabel } from "./promo-pricing.js";
 import { applyPalette, palette } from "./theme.js?v=1.0.178-auto";
 import { dockKind, formatExpireDate, hasVpnAccess, isUnlimitedLike, planLabel } from "./subscription.js";
 import { mountToggleSnake, SNAKE_MIN_VISIBLE_MS, toggleMarkup } from "./toggle.js";
+import { maskLog } from "./slang.js?v=1.0.178-auto";
 
 let stopSnake = () => {};
 const LOG_ENABLED = true;
@@ -671,7 +672,7 @@ function logOverlay() {
   if (!LOG_ENABLED || !state.logOpen) return "";
   const rows = logEntries(state.logText);
   const body = rows.length
-    ? rows.map((row) => `<div class="log-row"><span class="log-count">${row.count}</span><span class="log-line ${logLineClass(row.text)}">${esc(row.text)}</span></div>`).join("")
+    ? rows.map((row) => `<div class="log-row"><span class="log-count">${row.count}</span><span class="log-line ${logLineClass(row.text)}">${esc(maskLog(row.text))}</span></div>`).join("")
     : `<p class="log-empty">Лог пуст</p>`;
   return `<div class="log-mask" data-act="log-close">
     <div class="log-card" data-act="log-card">
@@ -1306,7 +1307,7 @@ async function refreshLog() {
 }
 
 async function copyLog() {
-  const text = state.logText || "(пусто)";
+  const text = maskLog(state.logText || "") || "(пусто)";
   const area = document.createElement("textarea");
   area.value = text;
   document.body.appendChild(area);

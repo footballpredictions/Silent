@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
+import rollypayLogo from '../assets/rollypay-logo.jpg'
 import { promotionalPriceLabel } from '../promoPricing'
 import { Menu, X, ChevronRight, Pencil } from 'lucide-react'
 import api, {
@@ -265,6 +266,7 @@ export default function MainScreen({
   /** 0..1, пока временный VPN забирает конфиги всех серверов. null — полоски нет. */
   const [slotPullProgress, setSlotPullProgress] = useState<number | null>(null)
   const [paymentStatus, setPaymentStatus] = useState<'idle' | 'waiting' | 'completed' | 'failed' | 'timeout'>('idle')
+  const [paymentProvider, setPaymentProvider] = useState<'yumoney' | 'rollypay'>('yumoney')
   const [shopDeviceTier, setShopDeviceTier] = useState<3 | 5>(3)
   const [showSubscriptionShop, setShowSubscriptionShop] = useState(false)
   const [paymentBusyPlan, setPaymentBusyPlan] = useState<string | null>(null)
@@ -587,6 +589,17 @@ export default function MainScreen({
     if (!vpnReady) return
     api.get('/api/vpn/theme').then(r => setClientTheme(r.data)).catch(() => {})
   }, [vpnReady])
+
+  useEffect(() => {
+    if (menuPage !== 'subscription') return
+    let stop = false
+    api.get('/api/payments/provider', { timeout: 8000 }).then(r => {
+      if (!stop) setPaymentProvider(r.data?.provider === 'rollypay' ? 'rollypay' : 'yumoney')
+    }).catch(() => {
+      if (!stop) setPaymentProvider('yumoney')
+    })
+    return () => { stop = true }
+  }, [menuPage])
 
   const applyTunnelApiFromCache = useCallback(() => {
     setMainVpnSessionActive(true)
@@ -1732,7 +1745,9 @@ export default function MainScreen({
                 ← Назад
               </button>
 
-              {paymentStatus !== 'idle' ? (
+              {paymentStatus === 'idle' && paymentProvider === 'rollypay' ? (
+                <img src={rollypayLogo} alt="RollyPay" className="mx-auto mt-8 block w-full max-w-sm" />
+              ) : paymentStatus !== 'idle' ? (
                 (() => {
                   const paymentUiStatus = paymentStatus
                   const cfg = {

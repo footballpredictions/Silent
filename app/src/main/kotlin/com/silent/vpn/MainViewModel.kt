@@ -1212,7 +1212,7 @@ class MainViewModel @Inject constructor(
             identity = { paymentRouteIdentity(plan) },
             stillOwned = { epoch == paymentRouteEpoch && repo.isLoggedIn() },
             currentBases = listOfNotNull(mainPaymentApiBase()),
-            siteAvailable = { com.silent.vpn.vpn.PaymentInternetProbe.check(appContext) },
+            siteAvailable = { com.silent.vpn.vpn.PaymentInternetProbe.check(appContext, com.silent.vpn.vpn.PaymentHttpsProbe.siteFor(_paymentProvider.value)) },
             api = { repo.paymentApi(it) },
             preview = { api -> kotlinx.coroutines.withTimeoutOrNull(5_000) { fetchPaymentPreview(api, plan) } },
             temporary = {
@@ -1731,7 +1731,7 @@ class MainViewModel @Inject constructor(
                             start = { route, reuse -> ensurePaymentBootstrapHeldLocked(context, route, reuse) },
                             probe = {
                                 val browserReady = awaitPaymentBrowserRoutes() &&
-                                    com.silent.vpn.vpn.PaymentInternetProbe.check(context)
+                                    com.silent.vpn.vpn.PaymentInternetProbe.check(context, com.silent.vpn.vpn.PaymentHttpsProbe.siteFor(_paymentProvider.value))
                                 if (!browserReady) false
                                 else {
                                     val api = repo.paymentApi(WdttTunnelManager.tunnelApiBase())

@@ -14,6 +14,9 @@ import kotlin.coroutines.resume
 /** A read-only, authenticated TLS connection. No payment creation, cookies or API tokens. */
 internal object PaymentHttpsProbe {
     val site: HttpUrl = "https://yoomoney.ru/".toHttpUrl()
+    val rollyPay: HttpUrl = "https://pay.rollypay.io/".toHttpUrl()
+
+    fun siteFor(provider: String): HttpUrl = if (provider == "rollypay") rollyPay else site
 
     suspend fun check(client: OkHttpClient, url: HttpUrl = site): Boolean {
         if (!url.isHttps) return false

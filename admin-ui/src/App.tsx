@@ -9,7 +9,6 @@ import BonusesPage from './pages/BonusesPage'
 import ThemePage from './pages/ThemePage'
 import UpdatesPage from './pages/UpdatesPage'
 import HivePage from './pages/HivePage'
-import ProxyPage from './pages/ProxyPage'
 import ExtraSettingsPage from './pages/ExtraSettingsPage'
 import Layout from './components/Layout'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -86,7 +85,6 @@ function App() {
                 <Route path="/theme" element={<ThemePage token={token} />} />
                 <Route path="/updates" element={<UpdatesPage token={token} />} />
                 <Route path="/hive" element={<HivePage token={token} />} />
-                <Route path="/proxy" element={<ProxyPage token={token} />} />
                 <Route path="/extra-settings" element={<ExtraSettingsPage token={token} />} />
                 <Route path="*" element={<Navigate to="/dashboard" replace />} />
               </Routes>

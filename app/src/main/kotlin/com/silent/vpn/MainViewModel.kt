@@ -153,6 +153,8 @@ class MainViewModel @Inject constructor(
     )
     private val _shopPlans = MutableStateFlow(defaultShopPlans)
     val shopPlans: StateFlow<List<ShopPlanUi>> = _shopPlans
+    private val _paymentProvider = MutableStateFlow("yumoney")
+    val paymentProvider: StateFlow<String> = _paymentProvider
     private val _paymentBusyPlan = MutableStateFlow<String?>(null)
     val paymentBusyPlan: StateFlow<String?> = _paymentBusyPlan
 
@@ -1090,6 +1092,13 @@ class MainViewModel @Inject constructor(
                 if (mapped.isNotEmpty()) _shopPlans.value = mapped
             }.onFailure {
                 DebugLog.w("MainViewModel", "shop plans: ${it.message}")
+            }
+            runCatching {
+                val res = repo.getApi().getPaymentProvider()
+                val name = res.body()?.provider
+                _paymentProvider.value = if (res.isSuccessful && name == "rollypay") "rollypay" else "yumoney"
+            }.onFailure {
+                _paymentProvider.value = "yumoney"
             }
         }
     }

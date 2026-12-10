@@ -77,6 +77,7 @@ fun MainActivityRoot(
     val pendingReferralCode by vm.pendingReferralCode.collectAsState()
     val paymentState by vm.paymentState.collectAsState()
     val shopPlans by vm.shopPlans.collectAsState()
+    val paymentProvider by vm.paymentProvider.collectAsState()
     val paymentBusyPlan by vm.paymentBusyPlan.collectAsState()
     val openSubscriptionMenu by vm.openSubscriptionMenu.collectAsState()
     val subscriptionProbeActive by vm.subscriptionProbeActive.collectAsState()
@@ -225,6 +226,7 @@ fun MainActivityRoot(
                         onPreviewPayment = vm::previewPayment,
                         paymentState = paymentState,
                         shopPlans = shopPlans,
+                        paymentProvider = paymentProvider,
                         paymentBusyPlan = paymentBusyPlan,
                         onRefreshShopPlans = vm::refreshShopPlans,
                         openSubscriptionMenu = openSubscriptionMenu,

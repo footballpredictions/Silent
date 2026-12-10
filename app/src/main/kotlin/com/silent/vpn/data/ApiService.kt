@@ -361,6 +361,7 @@ data class PaymentPreview(
         age in 0..300_000L
     }.getOrDefault(false)
 }
+data class PaymentProviderResponse(val provider: String = "yumoney")
 data class PaymentResponse(val url: String, val wallet: String, val label: String, val amount: Double)
 data class PaymentStatusResponse(val label: String, val status: String, val plan_type: String, val amount: Double,
                                  val subscription_applied: Boolean? = null)
@@ -504,6 +505,9 @@ interface SilentApi {
 
     @GET("api/payments/plans")
     suspend fun getPlans(@Query("all") all: Int = 1): Response<List<Map<String, Any>>>
+
+    @GET("api/payments/provider")
+    suspend fun getPaymentProvider(): Response<PaymentProviderResponse>
 
     @POST("api/auth/vk/guest/link/start")
     suspend fun vkGuestLinkStart(): Response<VkGuestLinkStartResponse>

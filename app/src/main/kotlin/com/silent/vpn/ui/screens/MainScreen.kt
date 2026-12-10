@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -304,6 +305,7 @@ fun MainScreen(
     onPreviewPayment: (String, (com.silent.vpn.data.PaymentPreview) -> Unit, (String) -> Unit) -> Unit,
     paymentState: com.silent.vpn.PaymentUiState = com.silent.vpn.PaymentUiState.IDLE,
     shopPlans: List<com.silent.vpn.MainViewModel.ShopPlanUi> = emptyList(),
+    paymentProvider: String = "yumoney",
     paymentBusyPlan: String? = null,
     onRefreshShopPlans: () -> Unit = {},
     openSubscriptionMenu: Boolean = false,
@@ -853,6 +855,7 @@ fun MainScreen(
                             primaryBtnBg = palette.primaryBtnBg,
                             primaryBtnFg = palette.primaryBtnFg,
                             shopPlans = shopPlans,
+                            paymentProvider = paymentProvider,
                             paymentBusyPlan = paymentBusyPlan,
                             onRefreshShopPlans = onRefreshShopPlans,
                             onBack = {
@@ -1079,6 +1082,7 @@ private fun MenuSubscription(
     primaryBtnBg: Color,
     primaryBtnFg: Color,
     shopPlans: List<com.silent.vpn.MainViewModel.ShopPlanUi>,
+    paymentProvider: String,
     paymentBusyPlan: String?,
     onRefreshShopPlans: () -> Unit,
     onBack: () -> Unit,
@@ -1139,6 +1143,13 @@ private fun MenuSubscription(
 
         when (uiPaymentState) {
             com.silent.vpn.PaymentUiState.IDLE -> {
+                if (paymentProvider == "rollypay") {
+                    Image(
+                        painter = painterResource(com.silent.vpn.R.drawable.rollypay_logo),
+                        contentDescription = "RollyPay",
+                        modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
+                    )
+                } else {
                 Text(
                     "Подписка и оплата обновляются автоматически при включённом VPN.",
                     fontSize = 11.sp,
@@ -1302,6 +1313,7 @@ private fun MenuSubscription(
                         color = fg.copy(alpha = 0.35f),
                         modifier = Modifier.padding(top = 10.dp),
                     )
+                }
                 }
             }
             else -> {

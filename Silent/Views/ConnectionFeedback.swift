@@ -115,7 +115,7 @@ private struct VPNLogPanel: View {
                                     .frame(minWidth: 24, minHeight: 24)
                                     .background(Color(red: 0.12, green: 0.24, blue: 0.39), in: Capsule())
                                     .accessibilityLabel("Повторов: \(row.count)")
-                                Text(row.entry.line)
+                                Text(SlangLog.mask(row.entry.line))
                                     .foregroundStyle(color(for: row.entry.level))
                                     .shadow(color: row.entry.level == .success ? ThemePalette.successGlow(dark: true) : .clear, radius: 4)
                                     .textSelection(.enabled)
@@ -156,7 +156,7 @@ private struct VPNLogPanel: View {
     private var actions: some View {
         HStack(spacing: 12) {
             Button(copied ? "Скопировано" : "Копировать") {
-                UIPasteboard.general.string = entries.map(\.line).joined(separator: "\n")
+                UIPasteboard.general.string = entries.map { SlangLog.mask($0.line) }.joined(separator: "\n")
                 copied = true
             }
             .foregroundStyle(Color(red: 0.38, green: 0.65, blue: 0.98))

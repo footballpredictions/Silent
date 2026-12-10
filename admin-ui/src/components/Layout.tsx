@@ -8,7 +8,7 @@ const nav = [
   { to: '/dashboard', icon: LayoutDashboard, label: 'Дашборд' },
   { to: '/users', icon: Users, label: 'Пользователи' },
   { to: '/subscriptions', icon: Calendar, label: 'Подписки' },
-  { to: '/payment-wallets', icon: Wallet, label: 'Кошельки ЮMoney' },
+  { to: '/payment-wallets', icon: Wallet, label: 'Платежи' },
   { to: '/hive', icon: Hexagon, label: 'Улей' },
   { to: '/bonuses', icon: Gift, label: 'Бонусы' },
   { to: '/theme', icon: Palette, label: 'Оформление' },

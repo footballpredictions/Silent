@@ -207,6 +207,17 @@ async def check_promo(
     }
 
 
+@router.get("/provider")
+async def payment_provider(db: AsyncSession = Depends(get_db)):
+    """Какой способ оплаты сейчас выбран. Секретов и номеров кошельков нет."""
+    from app.services.payment_provider import get_payment_provider
+
+    return JSONResponse(
+        {"provider": await get_payment_provider(db)},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.get("/plans")
 async def get_plans(all: bool = False):
     """Тарифы магазина.

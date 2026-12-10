@@ -18,14 +18,21 @@ type WalletSettings = {
 }
 
 const endpoint = '/api/admin/settings/yumoney-wallets'
+const providerEndpoint = '/api/admin/settings/payment-provider'
+const agreementEndpoint = '/api/admin/settings/payment-agreement'
 const notificationSettings = 'https://yoomoney.ru/transfer/myservices/http-notification'
+type Provider = 'yumoney' | 'rollypay'
 
 export default function PaymentWalletsPage({ token }: { token: string }) {
   const [settings, setSettings] = useState<WalletSettings | null>(null)
+  const [provider, setProvider] = useState<Provider>('yumoney')
+  const [agreement, setAgreement] = useState<Provider>('yumoney')
   const [slot, setSlot] = useState<number | null>(null)
   const [wallet, setWallet] = useState('')
   const [secret, setSecret] = useState('')
   const [saving, setSaving] = useState(false)
+  const [switching, setSwitching] = useState(false)
+  const [publishing, setPublishing] = useState(false)
   const [toggling, setToggling] = useState<number | null>(null)
   const [error, setError] = useState('')
 
@@ -40,11 +47,81 @@ export default function PaymentWalletsPage({ token }: { token: string }) {
     }
   }, [token])
 
+  const loadProvider = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const response = await fetch(providerEndpoint, { headers: { Authorization: `Bearer ${token}` }, signal })
+      if (!response.ok) throw new Error('request failed')
+      const data = await response.json()
+      setProvider(data.provider === 'rollypay' ? 'rollypay' : 'yumoney')
+    } catch {
+      if (!signal?.aborted) setError('Не удалось загрузить способ оплаты.')
+    }
+  }, [token])
+
+  const choose = async (next: Provider) => {
+    if (next === provider || switching) return
+    setSwitching(true)
+    setError('')
+    try {
+      const response = await fetch(providerEndpoint, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: next }),
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        setError(typeof data.detail === 'string' ? data.detail : 'Не удалось сменить способ оплаты.')
+        return
+      }
+      setProvider(data.provider === 'rollypay' ? 'rollypay' : 'yumoney')
+    } catch {
+      setError('Не удалось сменить способ оплаты.')
+    } finally {
+      setSwitching(false)
+    }
+  }
+
+  const loadAgreement = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const response = await fetch(agreementEndpoint, { headers: { Authorization: `Bearer ${token}` }, signal })
+      if (!response.ok) throw new Error('request failed')
+      const data = await response.json()
+      setAgreement(data.agreement === 'rollypay' ? 'rollypay' : 'yumoney')
+    } catch {
+      if (!signal?.aborted) setError('Не удалось загрузить соглашение.')
+    }
+  }, [token])
+
+  const publishAgreement = async (next: Provider) => {
+    if (publishing) return
+    setPublishing(true)
+    setError('')
+    try {
+      const response = await fetch(agreementEndpoint, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agreement: next }),
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        setError(typeof data.detail === 'string' ? data.detail : 'Соглашение не опубликовалось. Нажмите ещё раз.')
+        return
+      }
+      setAgreement(data.agreement === 'rollypay' ? 'rollypay' : 'yumoney')
+    } catch {
+      setError('Соглашение не опубликовалось. Нажмите ещё раз.')
+    } finally {
+      setPublishing(false)
+    }
+  }
+
   useEffect(() => {
     const controller = new AbortController()
     void load(controller.signal)
+    void loadProvider(controller.signal)
+    void loadAgreement(controller.signal)
     return () => controller.abort()
-  }, [load])
+  }, [load, loadProvider, loadAgreement])
 
   const awaitingTest = settings?.wallets.some(item => item.awaiting_test) ?? false
   useEffect(() => {
@@ -118,11 +195,48 @@ export default function PaymentWalletsPage({ token }: { token: string }) {
   return (
     <div className="mx-auto max-w-3xl space-y-5">
       <h1 className="flex items-center gap-3 text-2xl font-semibold text-white">
-        <Wallet className="h-6 w-6" /> Кошельки ЮMoney
+        <Wallet className="h-6 w-6" /> Платежи
       </h1>
+      <p className="text-sm text-[#aaa]">Способ оплаты и текст соглашения на сайте меняются отдельно. Можно оставить соглашение ЮMoney и выбрать RollyPay.</p>
       {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
-      {!settings && <button className={button} onClick={() => void load()}>Обновить</button>}
-      {settings && (
+      <div role="radiogroup" aria-label="Способ оплаты" className="grid gap-3 sm:grid-cols-2">
+        <button type="button" role="radio" aria-checked={provider === 'yumoney'} disabled={switching}
+          onClick={() => void choose('yumoney')}
+          className={`rounded-xl border p-4 text-left ${provider === 'yumoney' ? 'border-blue-500 bg-[#171717]' : 'border-[#292929] bg-[#111]'} disabled:opacity-50`}>
+          <span className="block font-medium text-white">ЮMoney</span>
+          <span className="mt-1 block text-sm text-[#aaa]">Текущие кошельки, секрет и HTTP-уведомления.</span>
+        </button>
+        <button type="button" role="radio" aria-checked={provider === 'rollypay'} disabled={switching}
+          onClick={() => void choose('rollypay')}
+          className={`rounded-xl border p-4 text-left ${provider === 'rollypay' ? 'border-blue-500 bg-[#171717]' : 'border-[#292929] bg-[#111]'} disabled:opacity-50`}>
+          <span className="block font-medium text-white">RollyPay</span>
+          <span className="mt-1 block text-sm text-[#aaa]">Заглушка на приёмнике. Соглашение на сайте не меняется.</span>
+        </button>
+      </div>
+      <section aria-label="Пользовательское соглашение" className="space-y-3">
+        <h2 className="font-medium text-white">Пользовательское соглашение</h2>
+        <p className="text-sm text-[#aaa]">Кнопка публикует пункт 4 на сайт. Повторное нажатие отправляет тот же текст ещё раз.</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <button type="button" disabled={publishing} onClick={() => void publishAgreement('yumoney')}
+            className={`rounded-xl border p-4 text-left disabled:opacity-50 ${agreement === 'yumoney' ? 'border-blue-500 bg-[#171717]' : 'border-[#292929] bg-[#111]'}`}>
+            <span className="block font-medium text-white">Соглашение ЮMoney</span>
+            <span className="mt-1 block text-sm text-[#aaa]">Пункт 4: платежи и пожертвования.</span>
+          </button>
+          <button type="button" disabled={publishing} onClick={() => void publishAgreement('rollypay')}
+            className={`rounded-xl border p-4 text-left disabled:opacity-50 ${agreement === 'rollypay' ? 'border-blue-500 bg-[#171717]' : 'border-[#292929] bg-[#111]'}`}>
+            <span className="block font-medium text-white">Соглашение RollyPay</span>
+            <span className="mt-1 block text-sm text-[#aaa]">Пункт 4: пробный период и подписки.</span>
+          </button>
+        </div>
+      </section>
+      {provider === 'rollypay' && (
+        <section role="status" className="space-y-2 rounded-xl border border-dashed border-[#444] bg-[#171717] p-4">
+          <h2 className="font-medium text-white">RollyPay ещё не подключён</h2>
+          <p className="text-sm text-[#aaa]">Оплата через RollyPay появится позже. Заглушка с логотипом: https://153-52-117-159.nip.io/rollypay/ . Приёмник проксирует на Улей.</p>
+        </section>
+      )}
+      {provider === 'yumoney' && !settings && <button className={button} onClick={() => void load()}>Обновить</button>}
+      {provider === 'yumoney' && settings && (
         <>
           <section className="space-y-2 rounded-xl border border-[#292929] bg-[#171717] p-4">
             <h2 className="font-medium text-white">HTTP-уведомления</h2>

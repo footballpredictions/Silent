@@ -39,6 +39,14 @@ class YuMoneyWalletEnabledRequest(BaseModel):
     enabled: bool
 
 
+class PaymentProviderRequest(BaseModel):
+    provider: str
+
+
+class PaymentAgreementRequest(BaseModel):
+    agreement: str
+
+
 def _wallet_settings_response(wallets: list[dict]) -> JSONResponse:
     return JSONResponse({
         "wallets": wallets,
@@ -90,6 +98,55 @@ async def toggle_yumoney_wallet(
         return _wallet_settings_response(await set_wallet_enabled(db, slot, req.enabled))
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from None
+
+
+@router.get("/settings/payment-provider")
+async def get_payment_provider_setting(_: bool = Depends(get_admin_credentials), db: AsyncSession = Depends(get_db)):
+    from app.services.payment_provider import get_payment_provider
+
+    return {"provider": await get_payment_provider(db)}
+
+
+@router.put("/settings/payment-provider")
+async def put_payment_provider_setting(
+    req: PaymentProviderRequest,
+    _: bool = Depends(get_admin_credentials),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services.payment_provider import set_payment_provider
+
+    try:
+        provider = await set_payment_provider(db, req.provider)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    return {"provider": provider}
+
+
+@router.get("/settings/payment-agreement")
+async def get_payment_agreement_setting(_: bool = Depends(get_admin_credentials), db: AsyncSession = Depends(get_db)):
+    from app.services.payment_provider import get_payment_agreement
+
+    return {"agreement": await get_payment_agreement(db)}
+
+
+@router.put("/settings/payment-agreement")
+async def put_payment_agreement_setting(
+    req: PaymentAgreementRequest,
+    _: bool = Depends(get_admin_credentials),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services.landing_agreement import publish_landing_agreement
+    from app.services.payment_provider import normalize_provider, set_payment_agreement
+
+    chosen = (req.agreement or "").strip().lower()
+    if normalize_provider(chosen) != chosen:
+        raise HTTPException(status_code=400, detail="Неизвестное соглашение.")
+    try:
+        await publish_landing_agreement(chosen)
+        agreement = await set_payment_agreement(db, chosen)
+    except Exception:
+        raise HTTPException(status_code=502, detail="Соглашение не опубликовалось. Нажмите ещё раз.") from None
+    return {"agreement": agreement}
 
 
 @router.get("/sessions")

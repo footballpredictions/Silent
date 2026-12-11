@@ -227,10 +227,11 @@ async def profile_payment_previews(db: AsyncSession, user: User) -> dict:
 
 async def create_payment_intent(
     db: AsyncSession, user: User, plan_type: str, promo_code: Optional[str] = None,
+    app_version: Optional[str] = None,
 ) -> dict:
     renewal = await preview_payment(db, user, plan_type, promo_code)
-    from app.services.payment_provider import ROLLYPAY, get_payment_provider
-    if await get_payment_provider(db) == ROLLYPAY:
+    from app.services.payment_provider import ROLLYPAY, resolve_payment_provider
+    if await resolve_payment_provider(db, app_version) == ROLLYPAY:
         return await _create_rollypay_intent(db, user, plan_type, renewal)
     amount, applied_code = renewal["amount"], renewal["promo_code"]
     if applied_code:

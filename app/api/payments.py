@@ -54,11 +54,15 @@ async def payment_preview(
 @router.post("/init")
 async def init_payment(
     req: PaymentInitRequest,
+    request: Request,
     user: User = Depends(get_verified_user),
     db: AsyncSession = Depends(get_db),
 ):
     try:
-        result = await create_payment_intent(db, user, req.plan_type, req.promo_code)
+        result = await create_payment_intent(
+            db, user, req.plan_type, req.promo_code,
+            app_version=request.headers.get("x-app-version"),
+        )
         return result
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -231,12 +235,12 @@ async def rollypay_stub_page():
 
 
 @router.get("/provider")
-async def payment_provider(db: AsyncSession = Depends(get_db)):
-    """Какой способ оплаты сейчас выбран. Секретов и номеров кошельков нет."""
-    from app.services.payment_provider import get_payment_provider
+async def payment_provider(request: Request, db: AsyncSession = Depends(get_db)):
+    """Какой способ оплаты открыть этому приложению. Секретов и номеров кошельков нет."""
+    from app.services.payment_provider import resolve_payment_provider
 
     return JSONResponse(
-        {"provider": await get_payment_provider(db)},
+        {"provider": await resolve_payment_provider(db, request.headers.get("x-app-version"))},
         headers={"Cache-Control": "no-store"},
     )
 

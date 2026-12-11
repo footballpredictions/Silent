@@ -21,7 +21,7 @@ const endpoint = '/api/admin/settings/yumoney-wallets'
 const providerEndpoint = '/api/admin/settings/payment-provider'
 const agreementEndpoint = '/api/admin/settings/payment-agreement'
 const notificationSettings = 'https://yoomoney.ru/transfer/myservices/http-notification'
-type Provider = 'yumoney' | 'rollypay'
+type Provider = 'yumoney' | 'rollypay' | 'mixed'
 
 export default function PaymentWalletsPage({ token }: { token: string }) {
   const [settings, setSettings] = useState<WalletSettings | null>(null)
@@ -52,7 +52,7 @@ export default function PaymentWalletsPage({ token }: { token: string }) {
       const response = await fetch(providerEndpoint, { headers: { Authorization: `Bearer ${token}` }, signal })
       if (!response.ok) throw new Error('request failed')
       const data = await response.json()
-      setProvider(data.provider === 'rollypay' ? 'rollypay' : 'yumoney')
+      setProvider(data.provider === 'rollypay' || data.provider === 'mixed' ? data.provider : 'yumoney')
     } catch {
       if (!signal?.aborted) setError('Не удалось загрузить способ оплаты.')
     }
@@ -73,7 +73,7 @@ export default function PaymentWalletsPage({ token }: { token: string }) {
         setError(typeof data.detail === 'string' ? data.detail : 'Не удалось сменить способ оплаты.')
         return
       }
-      setProvider(data.provider === 'rollypay' ? 'rollypay' : 'yumoney')
+      setProvider(data.provider === 'rollypay' || data.provider === 'mixed' ? data.provider : 'yumoney')
     } catch {
       setError('Не удалось сменить способ оплаты.')
     } finally {
@@ -199,7 +199,7 @@ export default function PaymentWalletsPage({ token }: { token: string }) {
       </h1>
       <p className="text-sm text-[#aaa]">Способ оплаты и текст соглашения на сайте меняются отдельно. Можно оставить соглашение ЮMoney и выбрать RollyPay.</p>
       {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
-      <div role="radiogroup" aria-label="Способ оплаты" className="grid gap-3 sm:grid-cols-2">
+      <div role="radiogroup" aria-label="Способ оплаты" className="grid gap-3 sm:grid-cols-3">
         <button type="button" role="radio" aria-checked={provider === 'yumoney'} disabled={switching}
           onClick={() => void choose('yumoney')}
           className={`rounded-xl border p-4 text-left ${provider === 'yumoney' ? 'border-blue-500 bg-[#171717]' : 'border-[#292929] bg-[#111]'} disabled:opacity-50`}>
@@ -211,6 +211,12 @@ export default function PaymentWalletsPage({ token }: { token: string }) {
           className={`rounded-xl border p-4 text-left ${provider === 'rollypay' ? 'border-blue-500 bg-[#171717]' : 'border-[#292929] bg-[#111]'} disabled:opacity-50`}>
           <span className="block font-medium text-white">RollyPay</span>
           <span className="mt-1 block text-sm text-[#aaa]">Заглушка на приёмнике. Соглашение на сайте не меняется.</span>
+        </button>
+        <button type="button" role="radio" aria-checked={provider === 'mixed'} disabled={switching}
+          onClick={() => void choose('mixed')}
+          className={`rounded-xl border p-4 text-left ${provider === 'mixed' ? 'border-blue-500 bg-[#171717]' : 'border-[#292929] bg-[#111]'} disabled:opacity-50`}>
+          <span className="block font-medium text-white">Новым RollyPay, старым ЮMoney</span>
+          <span className="mt-1 block text-sm text-[#aaa]">Сборки 1.0.179 и новее получают RollyPay. iPhone и старые приложения получают ЮMoney.</span>
         </button>
       </div>
       <section aria-label="Пользовательское соглашение" className="space-y-3">
@@ -235,8 +241,8 @@ export default function PaymentWalletsPage({ token }: { token: string }) {
           <p className="text-sm text-[#aaa]">Оплата через RollyPay появится позже. Заглушка с логотипом: https://153-52-117-159.nip.io/rollypay/ . Приёмник проксирует на Улей.</p>
         </section>
       )}
-      {provider === 'yumoney' && !settings && <button className={button} onClick={() => void load()}>Обновить</button>}
-      {provider === 'yumoney' && settings && (
+      {provider !== 'rollypay' && !settings && <button className={button} onClick={() => void load()}>Обновить</button>}
+      {provider !== 'rollypay' && settings && (
         <>
           <section className="space-y-2 rounded-xl border border-[#292929] bg-[#171717] p-4">
             <h2 className="font-medium text-white">HTTP-уведомления</h2>

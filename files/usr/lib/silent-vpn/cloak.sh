@@ -107,6 +107,10 @@ sv_cloak_wait() {
 		i=$((i + 1))
 		sleep 1
 	done
-	sv_log "cloak: 127.0.0.1:9000 did not open"
+	if netstat -lun 2>/dev/null | grep -q ':9000' || ss -lun 2>/dev/null | grep -q ':9000'; then
+		SV_CONNECT_STAGE=settings
+	else
+		SV_CONNECT_STAGE=listener
+	fi
 	return 1
 }

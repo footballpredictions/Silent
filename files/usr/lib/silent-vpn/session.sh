@@ -48,7 +48,10 @@ sv_session_connected() {
 }
 
 sv_connect_abort() {
-	sv_log "$1"
+	local code="$1"
+	case "$code" in path|bootstrap|listener) code="${SV_CONNECT_STAGE:-$code}" ;; esac
+	printf '%s\n' "$code" > "$SV_RUN/connect.error"
+	sv_log "connect failed $code"
 	# Remove LAN policy before stopping transport, including partial startup.
 	sv_path_clear
 	sv_cloak_stop
@@ -211,6 +214,8 @@ sv_prepare_cancel() {
 }
 
 sv_connect_full() {
+	local SV_CONNECT_STAGE=""
+	rm -f "$SV_RUN/connect.error"
 	touch "$SV_RUN/connecting"
 	sv_connect_body
 	local code=$?
@@ -231,7 +236,7 @@ sv_connect_body() {
 			sv_log "public api silent, temporary tunnel n=$SV_BOOTSTRAP_WORKERS"
 			if ! sv_bootstrap_up; then
 				sv_bootstrap_down
-				sv_connect_abort "temporary tunnel failed"
+				sv_connect_abort "bootstrap"
 				return 1
 			fi
 			cfg="$(sv_fetch_config)"
@@ -241,7 +246,7 @@ sv_connect_body() {
 	if sv_config_ready "$cfg"; then
 		sv_log "сервер $(jsonfilter -i "$cfg" -e '@.server_ip' 2>/dev/null):$(jsonfilter -i "$cfg" -e '@.server_port' 2>/dev/null)"
 	else
-		sv_connect_abort "config: no key, connect stopped"
+		sv_connect_abort "config"
 		return 1
 	fi
 	jsonfilter -i "$cfg" -e '@.device_id' > "$SV_VAR/device_id" 2>/dev/null || true
@@ -250,11 +255,14 @@ sv_connect_body() {
 		slot_list="$(sv_cloak_account_hashes)"
 	fi
 	sv_log "основной канал workers=$SV_MAIN_WORKERS hashes=$(printf '%s' "$slot_list" | awk -F, '{print NF}')"
-	sv_cloak_start "$cfg" || { sv_connect_abort "cloak start failed"; return 1; }
-	sv_cloak_wait || { sv_connect_abort "cloak wait failed"; return 1; }
-	sv_path_up_from_json "$cfg" || { sv_connect_abort "path failed"; return 1; }
+	SV_CONNECT_STAGE=""
+	sv_cloak_start "$cfg" || { sv_connect_abort "transport"; return 1; }
+	sv_cloak_wait || { sv_connect_abort "listener"; return 1; }
+	sv_path_up_from_json "$cfg" || { sv_connect_abort "path"; return 1; }
 	. "$SV_LIB/ru-direct.sh"
-	sv_ru_apply || { sv_connect_abort "ru-direct apply failed"; return 1; }
+	sv_log "connect direct"
+	sv_ru_apply || { sv_connect_abort "direct"; return 1; }
+	sv_log "connect confirm"
 	sv_hive_connect >/dev/null || true
 	touch "$SV_RUN/connected"
 	sv_log "connect ok"
@@ -262,6 +270,7 @@ sv_connect_body() {
 
 sv_disconnect_full() {
 	local code=0
+	rm -f "$SV_RUN/connect.error"
 	sv_log "----- disconnect -----"
 	if [ -f "$SV_RUN/path.up" ] && sv_tunnel_api_ready; then
 		sv_hive_disconnect >/dev/null || true

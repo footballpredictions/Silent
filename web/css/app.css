@@ -541,24 +541,17 @@ body.has-chrome { --sv-chrome: 36px; }
   padding: 3px 0;
   width: 100%;
 }
-.log-count {
+.log-time {
   flex: none;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: rgba(30, 58, 95, 0.4);
-  color: #60a5fa;
-  font-size: 10px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  align-self: flex-start;
+  color: #93c5fd;
+  font: 11px/16px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 .log-line {
   flex: 1;
   min-width: 0;
   color: #E5E7EB;
-  font: 10px/14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font: 12px/16px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   word-break: break-word;
 }
 

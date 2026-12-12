@@ -30,6 +30,9 @@ sv_hive_post() {
 	rm -f "$tmp"
 	case "$code" in 000|5*) printf '%s\n' '{"detail":"Сервер временно недоступен. Повторите попытку."}' > "$out" ;; esac
 	echo "$code" > "$SV_RUN/http.code"
+	if [ "$path" = /api/vpn/connect ]; then
+		case "$code" in 000|[1-5][0-9][0-9]) sv_log "connect api $code" ;; esac
+	fi
 	echo "$out"
 }
 

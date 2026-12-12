@@ -21,6 +21,7 @@ case "$cmd" in
 		printf '"router_name":"%s",' "$(sv_router_name)"
 		printf '"connected":%s,' "$(sv_session_connected && echo true || echo false)"
 		printf '"connecting":%s,' "$([ -f "$SV_RUN/connecting" ] && echo true || echo false)"
+		printf '"connect_error":"%s",' "$(sv_connect_error)"
 		printf '"channel":%s,' "$(sv_login_channel_ready && echo true || echo false)"
 		printf '"device_id":"%s",' "$(cat "$SV_VAR/device_id" 2>/dev/null | tr -cd 'a-fA-F0-9-')"
 		printf '"session":%s,' "$(sv_session_active && echo true || echo false)"

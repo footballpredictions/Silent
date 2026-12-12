@@ -200,6 +200,7 @@ case "$OP" in
 		if [ -f "$SV_RUN/connecting" ]; then
 			json_out 200 '{"ok":true,"started":true,"connected":false}'
 		else
+			rm -f "$SV_RUN/connect.error"
 			touch "$SV_RUN/connecting"
 			(
 				trap '' HUP INT TERM

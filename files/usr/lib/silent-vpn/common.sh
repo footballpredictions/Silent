@@ -29,21 +29,72 @@ sv_mkdir() {
 	chmod 700 "$SV_VAR" 2>/dev/null || true
 }
 
+# Only known codes reach the status JSON and visible log, never raw command output.
+sv_connect_description() {
+	case "$1" in
+		bootstrap) echo "Не удалось запустить временный канал" ;;
+		config) echo "Сервер не вернул настройки туннеля" ;;
+		transport) echo "Не удалось запустить основной транспорт" ;;
+		listener) echo "Транспорт не открыл порт 9000 за 25 секунд" ;;
+		settings) echo "Транспорт не создал конфигурацию за 25 секунд" ;;
+		path) echo "Не удалось настроить сетевой интерфейс" ;;
+		conf) echo "Отсутствует конфигурация туннеля" ;;
+		device) echo "Не удалось создать интерфейс svpath" ;;
+		sync) echo "Не удалось применить настройки интерфейса svpath" ;;
+		handshake) echo "Туннель не ответил за 15 секунд" ;;
+		gateway) echo "Шлюз туннеля недоступен после двух проверок" ;;
+		api_route) echo "Не удалось создать маршрут до API" ;;
+		firewall) echo "Межсетевой экран fw4 не подтвердил правила NAT и пересылки" ;;
+		kernel) echo "Не удалось сохранить параметры IPv4 перед включением" ;;
+		lan) echo "Не удалось применить маршруты и правила LAN" ;;
+		subnet) echo "Не удалось определить подсеть LAN" ;;
+		dns) echo "Не удалось применить DNS через туннель" ;;
+		dns_ip) echo "DNS требует корректный адрес IPv4" ;;
+		dns_rule) echo "Не удалось добавить правило DNS с приоритетом 202" ;;
+		dns_restart) echo "Не удалось перезапустить dnsmasq" ;;
+		direct) echo "Не удалось применить исключения VPN" ;;
+		*) return 1 ;;
+	esac
+}
+
+sv_connect_error() {
+	local code reason
+	[ -s "$SV_RUN/connect.error" ] || return 0
+	read -r code < "$SV_RUN/connect.error" || return 0
+	reason="$(sv_connect_description "$code")" || return 0
+	printf 'Ошибка подключения. %s' "$reason"
+}
+
 sv_panel_log_show() {
 	# Short lines for the panel. BusyBox awk is not used: a failed filter made the log look empty.
 	[ -s "$SV_RUN/panel.log" ] || { echo "Лог пуст"; return; }
+	local reason
 	prev=""
 	while IFS= read -r raw || [ -n "$raw" ]; do
 		stamp="${raw%% *}"
 		msg="${raw#"$stamp "}"
 		line=""
 		case "$msg" in
-			*"основной канал workers="*)
+			"connect failed "*)
+				reason="$(sv_connect_description "${msg#connect failed }")" || continue
+				line="Ошибка подключения. $reason" ;;
+			"----- connect -----") line="Начало подключения, OpenWrt $SV_VERSION" ;;
+			"connect api "[1-5][0-9][0-9]) line="Подтверждение сессии через API — HTTP ${msg##* }" ;;
+			"connect api 000") line="Нет ответа API при подтверждении сессии" ;;
+			"connect dns") line="Настройка DNS через туннель" ;;
+			"connect firewall") line="Применение правил fw4 и NAT" ;;
+			"connect lan") line="Настройка маршрутов LAN" ;;
+			"connect direct") line="Применение исключений VPN" ;;
+			"connect confirm") line="Подтверждение сессии через API" ;;
+			"основной канал workers="*)
 				w="${msg#*workers=}"; w="${w%% *}"
 				h="${msg#*hashes=}"; h="${h%% *}"
+				case "$w$h" in *[!0-9]*) continue ;; esac
 				line="Основной канал, ${w} воркера, ${h} хешей" ;;
 			*"туннель ответил"*) line="Туннель ответил" ;;
-			*"сервер "*) line="Сервер ${msg#*сервер }" ;;
+			"сервер "*)
+				case "${msg#сервер }" in *[!0-9.:]*) continue ;; esac
+				line="Сервер ${msg#сервер }" ;;
 			*"lan name "*|*"ping ok"*|*"ping fail"*|*"inet ping"*|*"handshake "*|*"xfer "*|*"rule50 "*|*"rule201 "*|*"t201 "*|*"fw files"*|*"flow offload"*|*"forward="*|*"addr "*|*"cloak ready"*|*"cloak started"*|*"bootstrap path up"*|*"path up hs="*|*"nat: ok"*|*"firewall reload ok"*|*"конфиги через"*|*"----- connect -----"*|*"config: key"*) ;;
 			*"включается временный канал"*) line="Включается временный канал" ;;
 			*"временный канал включён n="*) line="Временный канал включён, 9 воркеров" ;;

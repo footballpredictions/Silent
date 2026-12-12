@@ -1,4 +1,5 @@
 """Production diagnostics must not write logs or expose older diagnostics."""
+import json
 import subprocess
 import tempfile
 import unittest
@@ -64,6 +65,35 @@ OP=log-clear
             self.assertIn('Лог очищен', result.stdout)
             self.assertEqual(saved.read_text(encoding='utf-8'), 'old private diagnostics')
             self.assertEqual((Path(directory) / 'run' / 'panel.log').read_text(encoding='utf-8'), '')
+
+    def test_status_and_log_use_only_recognized_codes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            lib = base / 'lib'
+            lib.mkdir()
+            for src in (ROOT / 'files/usr/lib/silent-vpn').glob('*.sh'):
+                (lib / src.name).write_bytes(src.read_bytes().replace(b'\r\n', b'\n'))
+            ctl = (ROOT / 'files/usr/sbin/silent-vpn-ctl').read_text(encoding='utf-8')
+            env = 'SV_RUN=. SV_VAR=. SV_LIB=./lib\n'
+            for code, expected in [('dns_restart', 'dnsmasq'), ('firewall', 'fw4'),
+                                   ('gateway', 'шлюз'), ('handshake', '15 секунд'),
+                                   ('unknown"NEVERLOG', '')]:
+                (base/'connect.error').write_text(code+'\n', encoding='utf-8', newline='\n')
+                result = subprocess.run([SHELL, '-c', env+ctl, 'ctl', 'status'],
+                                        capture_output=True, cwd=base, text=True, encoding='utf-8', timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                error = json.loads(result.stdout)['connect_error']
+                if expected:
+                    self.assertIn(expected.lower(), error.lower())
+                else:
+                    self.assertEqual(error, '')
+            (base/'panel.log').write_text('01:02:03 connect api 503\n01:02:04 connect failed unknown NEVERLOG\n'
+                                           '01:02:05 connect failed gateway\n', encoding='utf-8', newline='\n')
+            visible = subprocess.check_output([SHELL, '-c', env+'. ./lib/common.sh; sv_panel_log_show'],
+                                              cwd=base, text=True, encoding='utf-8', timeout=10)
+            self.assertIn('HTTP 503', visible)
+            self.assertIn('Шлюз', visible)
+            self.assertNotIn('NEVERLOG', visible)
 
     def test_panel_log_shows_short_russian_lines(self):
         common = ROOT / 'files/usr/lib/silent-vpn/common.sh'

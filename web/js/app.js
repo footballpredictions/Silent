@@ -370,8 +370,13 @@ function render() {
     document.body.classList.remove("has-chrome");
   }
 
+  const oldLog = state.logOpen && $app.querySelector(".log-body");
+  const scroll = oldLog && oldLog.scrollHeight - oldLog.scrollTop - oldLog.clientHeight > 12
+    ? oldLog.scrollTop : null;
   if (!state.session) $app.innerHTML = loginView(p);
   else $app.innerHTML = mainView(p);
+  const log = state.logOpen && $app.querySelector(".log-body");
+  if (log) log.scrollTop = scroll ?? log.scrollHeight;
   bind();
   stopSnake();
   stopSnake = mountToggleSnake($app.querySelector("canvas.thumb-snake"), p.fg) || (() => {});
@@ -645,7 +650,7 @@ function detailText(detail) {
 }
 
 function logLineClass(line) {
-  if (/не включ|не получ|не уда|не откры|ошиб/i.test(line)) return "bad";
+  if (/не включ|не получ|не уда|не откры|ошиб|нет ответа|HTTP [45]\d\d/i.test(line)) return "bad";
   if (/Подключено|получен|включён|напрямую|DNS|Конфиг/i.test(line)) return "ok";
   if (/Включается|Отключение|снят/i.test(line)) return "info";
   return "";
@@ -653,17 +658,10 @@ function logLineClass(line) {
 
 function logEntries(raw) {
   const rows = [];
-  const seen = new Map();
   for (const line of String(raw || "").split("\n")) {
-    const text = line.replace(/^\d\d:\d\d:\d\d\s+/, "").trim();
-    if (!text || text === "Лог пуст") continue;
-    const row = seen.get(text);
-    if (row) row.count += 1;
-    else {
-      const next = { text, count: 1 };
-      seen.set(text, next);
-      rows.push(next);
-    }
+    const match = line.match(/^(\d\d:\d\d:\d\d)\s+/);
+    const text = line.slice(match?.[0].length || 0).trim();
+    if (text && text !== "Лог пуст") rows.push({ time: match?.[1] || "", text });
   }
   return rows;
 }
@@ -672,7 +670,7 @@ function logOverlay() {
   if (!LOG_ENABLED || !state.logOpen) return "";
   const rows = logEntries(state.logText);
   const body = rows.length
-    ? rows.map((row) => `<div class="log-row"><span class="log-count">${row.count}</span><span class="log-line ${logLineClass(row.text)}">${esc(maskLog(row.text))}</span></div>`).join("")
+    ? rows.map((row) => `<div class="log-row"><span class="log-time">${row.time}</span><span class="log-line ${logLineClass(row.text)}">${esc(maskLog(row.text))}</span></div>`).join("")
     : `<p class="log-empty">Лог пуст</p>`;
   return `<div class="log-mask" data-act="log-close">
     <div class="log-card" data-act="log-card">
@@ -1212,7 +1210,8 @@ function fetchDropped(error) {
 
 /** Tunnel setup restarts DNS and the firewall, which resets this request. */
 async function readTunnel(wantConnected) {
-  const deadline = Date.now() + 45000;
+  const start = Date.now();
+  let deadline = start + 45000;
   let last = null;
   let idle = 0;
   while (Date.now() < deadline) {
@@ -1220,11 +1219,14 @@ async function readTunnel(wantConnected) {
       const status = await api.status();
       last = status;
       if (status && status.connecting) {
+        // A router can need 180 s for setup plus time to roll back a failed attempt.
+        if (wantConnected) deadline = start + 210000;
         idle = 0;
         await sleep(700);
         continue;
       }
       if (!!status?.connected === !!wantConnected) return status;
+      if (wantConnected && status?.connect_error) return status;
       idle += 1;
       if (idle >= 2) return status;
     } catch (error) {
@@ -1281,9 +1283,12 @@ async function toggleVpn() {
     const wait = Math.max(0, snakeMs - (Date.now() - started));
     if (wait) await new Promise((r) => setTimeout(r, wait));
     state.connected = !!(status && status.connected);
-    state.error = state.connected ? "" : (status?.connect_error || "Не удалось поднять туннель");
+    if (state.connected) state.error = "";
+    else if (!status) state.error = "Роутер не ответил. Проверьте связь с панелью и откройте лог VPN.";
+    else if (status.connecting) state.error = "Роутер ещё подключается. Проверьте ход подключения в логе VPN.";
+    else state.error = status.connect_error || "Роутер не подтвердил подключение. Откройте лог VPN.";
   } catch (e) {
-    state.error = fetchDropped(e) ? "Не удалось поднять туннель" : (e.message || "Не удалось поднять туннель");
+    state.error = fetchDropped(e) ? "Связь с панелью прервана. Проверьте лог VPN." : (e.message || "Не удалось получить состояние VPN.");
     state.connected = false;
   } finally {
     state.connecting = false;
@@ -1323,7 +1328,15 @@ async function copyLog() {
 }
 
 async function clearLog() {
-  await fetch(`${LOG_API}/log-clear`, { method: "POST", credentials: "same-origin", cache: "no-store" });
+  const response = await fetch(`${LOG_API}/log-clear`, {
+    method: "POST", credentials: "same-origin", cache: "no-store",
+    headers: { "Content-Type": "application/json" }, body: "{}",
+  });
+  if (!response.ok) {
+    state.logText += `\nОшибка очистки журнала (HTTP ${response.status})`;
+    render();
+    return;
+  }
   state.logText = "";
   await refreshLog();
 }

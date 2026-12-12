@@ -167,11 +167,13 @@ sv_path_lan_clients() {
 	lan="$("$ipb" -4 route show dev "$dev" proto kernel 2>/dev/null | awk '/^[0-9]+\./ { print $1; exit }')"
 	case "$lan" in
 		""|*/32)
+			SV_CONNECT_STAGE=subnet
 			sv_log "lan prefix missing ($lan)"
 			return 1
 			;;
 		*/*) ;;
 		*)
+			SV_CONNECT_STAGE=subnet
 			sv_log "lan prefix not a subnet ($lan)"
 			return 1
 			;;
@@ -212,7 +214,7 @@ sv_path_wait_gateway() {
 sv_path_apply_turn() {
 	local src addr hs i mtu
 	src="/etc/silent-vpn/wg-turn.conf"
-	[ -s "$src" ] || { sv_log "no turn conf"; return 1; }
+	[ -s "$src" ] || { SV_CONNECT_STAGE=conf; sv_log "no turn conf"; return 1; }
 	if [ -x /usr/libexec/ip-full ]; then
 		ln -sf /usr/libexec/ip-full /usr/bin/ip
 	fi
@@ -228,11 +230,13 @@ sv_path_apply_turn() {
 	chmod 600 /tmp/sv-wg.conf
 	ip link show "$SV_WG_IF" >/dev/null 2>&1 || ip link add dev "$SV_WG_IF" type wireguard || {
 		rm -f /tmp/sv-wg.conf
+		SV_CONNECT_STAGE=device
 		sv_log "no device $SV_WG_IF"
 		return 1
 	}
 	wg syncconf "$SV_WG_IF" /tmp/sv-wg.conf || {
 		rm -f /tmp/sv-wg.conf
+		SV_CONNECT_STAGE=sync
 		sv_log "syncconf failed"
 		return 1
 	}
@@ -260,23 +264,27 @@ sv_path_apply_turn() {
 		sleep 1
 	done
 	sv_log "handshake ${hs:-0} after ${i}s"
-	sv_log "xfer $(wg show "$SV_WG_IF" transfer 2>&1 | tr '\n' ' ')"
+
 	if [ -z "$hs" ] || [ "$hs" = "0" ]; then
+		SV_CONNECT_STAGE=handshake
 		sv_log "no handshake"
 		return 1
 	fi
 	sv_log "туннель ответил"
-	sv_path_wait_gateway || return 1
+	sv_path_wait_gateway || { SV_CONNECT_STAGE=gateway; return 1; }
 	# Temporary tunnel carries only the hive API. LAN stays on the normal route.
 	if [ -f "$SV_RUN/bootstrap" ]; then
-		ip route replace 10.66.66.1/32 dev "$SV_WG_IF" || return 1
+		ip route replace 10.66.66.1/32 dev "$SV_WG_IF" || { SV_CONNECT_STAGE=api_route; return 1; }
 		touch "$SV_RUN/path.up"
 		sv_log "bootstrap path up (api only)"
 		return 0
 	fi
-	sv_path_fw_pass || return 1
-	sv_path_kernel_fix || return 1
+	sv_log "connect firewall"
+	sv_path_fw_pass || { SV_CONNECT_STAGE=firewall; return 1; }
+	sv_path_kernel_fix || { SV_CONNECT_STAGE=kernel; return 1; }
 	sv_path_drop_blackhole
+	sv_log "connect lan"
+	SV_CONNECT_STAGE=lan
 	sv_path_lan_clients || { sv_path_drop_blackhole; return 1; }
 	touch "$SV_RUN/path.up"
 	sv_log "path up hs=$hs"
@@ -476,8 +484,12 @@ sv_path_fw_pass() {
 }
 
 sv_path_up_from_json() {
+	SV_CONNECT_STAGE=conf
 	sv_path_write_conf "$1" || return 1
+	SV_CONNECT_STAGE=path
 	sv_path_apply_uci "$1" || return 1
+	sv_log "connect dns"
+	SV_CONNECT_STAGE=dns
 	sv_path_dns_apply "$1"
 }
 
@@ -524,7 +536,7 @@ sv_path_dns_apply() {
 	[ -n "$dns" ] || dns='1.1.1.1,1.0.0.1'
 	dns="$(printf '%s' "$dns" | tr ',' ' ')"
 	for server in $dns; do
-		sv_is_ipv4 "$server" || { sv_log "dns must be IPv4: $server"; return 1; }
+		sv_is_ipv4 "$server" || { SV_CONNECT_STAGE=dns_ip; return 1; }
 	done
 	if [ ! -d "$SV_VAR/dns.before" ]; then
 		mkdir -p "$SV_VAR/dns.before" || return 1
@@ -537,13 +549,13 @@ sv_path_dns_apply() {
 	uci -q delete dhcp.@dnsmasq[0].server || true
 	uci set dhcp.@dnsmasq[0].noresolv=1 || return 1
 	for server in $dns; do
-		"$ipb" rule add to "$server/32" lookup "$SV_LAN_TABLE" pref 202 || return 1
+		"$ipb" rule add to "$server/32" lookup "$SV_LAN_TABLE" pref 202 || { SV_CONNECT_STAGE=dns_rule; return 1; }
 		uci add_list "dhcp.@dnsmasq[0].server=$server" || return 1
 	done
 	uci commit dhcp || return 1
 	# ru-direct restarts dnsmasq itself. A second restart is most of the toggle wait.
 	if [ "$(uci -q get silent-vpn.main.ru_direct 2>/dev/null)" != 1 ]; then
-		sv_path_dns_restart || return 1
+		sv_path_dns_restart || { SV_CONNECT_STAGE=dns_restart; return 1; }
 	fi
 	sv_log "dns via tunnel: $dns"
 }

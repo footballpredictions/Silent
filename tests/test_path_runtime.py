@@ -305,6 +305,28 @@ if sv_path_fw_seen; then echo ready; else echo incomplete; fi
 ''')
         self.assertEqual(verdict, ["ready"])
 
+    def test_connect_diagnostics_after_handshake(self):
+        events = self.run_shell(r'''
+. "$SV_LIB/common.sh"
+sv_hive_register_device() { echo config; }
+jsonfilter() { echo 1; }
+sv_cloak_start() { :; }
+sv_cloak_wait() { :; }
+sv_path_write_conf() { :; }
+sv_path_apply_uci() { sv_log "туннель ответил"; }
+sv_path_dns_apply() { sv_log "private_key=NEVERLOG"; return 1; }
+sv_path_clear() { :; }
+sv_cloak_stop() { :; }
+if sv_connect_full; then exit 1; fi
+sv_panel_log_show
+sv_connect_error
+''', library="session.sh")
+        self.assertIn('Туннель ответил', '\n'.join(events))
+        self.assertNotIn('NEVERLOG', '\n'.join(events))
+        self.assertIn('Ошибка подключения', events[-1])
+        self.assertIn('DNS', events[-1])
+        self.assertIn(events[-1], events[-2])
+
     def test_failed_connect_cleans_partial_path_before_cloak(self):
         for stage in ("start", "wait", "path"):
             with self.subTest(stage=stage):

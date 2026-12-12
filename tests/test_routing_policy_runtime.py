@@ -135,6 +135,126 @@ for file in "$SV_RUN"/ru-restore.*; do [ ! -e "$file" ] || echo leaked-tempfile;
 ''', library='ru-direct.sh')
         self.assertEqual(lines, ['failed'])
 
+    def test_background_refresh_cannot_block_login_or_main_startup(self):
+        for marker in ("bootstrap", "connecting"):
+            with self.subTest(marker=marker):
+                lines = self.run_shell(r'''
+touch "$SV_RUN/''' + marker + r'''"
+date +%s > "$SV_RUN/policy.fetched"
+sv_ru_enabled() { return 0; }
+jsonfilter() { :; }
+sv_ru_maintain() {
+    # The policy service is still doing network lookups when connect claims the lock.
+    touch "$SV_RUN/busy"
+    while [ ! -e "$SV_RUN/finish" ]; do command sleep 0.02; done
+}
+sv_ru_refresh &
+writer=$!
+while kill -0 "$writer" 2>/dev/null && [ ! -f "$SV_RUN/busy" ]; do command sleep 0.02; done
+rm -f "$SV_RUN/bootstrap"
+touch "$SV_RUN/connecting"
+sleep() { echo wait; }
+sv_ru_apply_inner() { echo applied; }
+if ! sv_ru_apply; then echo "failed: $(sv_connect_description direct)"; fi
+touch "$SV_RUN/finish"
+wait "$writer"
+''', library='ru-direct.sh')
+                self.assertEqual(lines, ["applied"])
+
+    @unittest.skipUnless(runtime.Path("/proc/self/stat").exists(), "Linux process IDs")
+    def test_detached_policy_worker_records_its_own_pid(self):
+        lines = self.run_shell(r'''
+(
+    sv_ru_lock || exit 1
+    read -r worker rest < /proc/self/stat
+    [ "$(cat "$SV_RUN/ru.lock/pid")" = "$worker" ] || echo wrong-owner
+    sv_ru_unlock
+) &
+wait $!
+test ! -d "$SV_RUN/ru.lock" || echo leaked
+''', library='ru-direct.sh')
+        self.assertEqual(lines, [])
+
+    def test_connect_reports_specific_policy_failure_and_cleans_up(self):
+        for failure, expected in (("lock", "10 секунд"), ("route", "WAN"),
+                                 ("nft", "nftables"), ("restore", "адрес"),
+                                 ("dns", "DNS")):
+            with self.subTest(failure=failure):
+                lines = self.run_shell(r'''
+. "$SV_LIB/common.sh"
+rm "$SV_LIB/routing-policy.sh"
+cat >> "$SV_LIB/ru-direct.sh" <<'EOF'
+sv_ru_enabled() { return 0; }
+dnsmasq() { echo 'options: nftset DHCP'; }
+sv_ru_ensure_nft() { [ "$failure" != nft ]; }
+sv_ru_ensure_route() { [ "$failure" != route ]; }
+sv_ru_write_dns() { [ "$failure" != dns ]; }
+sv_ru_restore_sets() { [ "$failure" != restore ]; }
+EOF
+failure=''' + failure + r'''
+if [ "$failure" = lock ]; then mkdir "$SV_RUN/ru.lock"; echo $$ > "$SV_RUN/ru.lock/pid"; fi
+sleep() { :; }
+sv_hive_register_device() { echo fixture; }
+jsonfilter() { echo fixture; }
+sv_cloak_start() { :; }
+sv_cloak_wait() { :; }
+sv_path_up_from_json() { SV_CONNECT_STAGE=dns; touch "$SV_RUN/path.up"; }
+sv_path_clear() { rm -f "$SV_RUN/path.up"; }
+sv_cloak_stop() { :; }
+if sv_connect_full; then exit 1; fi
+[ ! -e "$SV_RUN/connected" ] && [ ! -e "$SV_RUN/path.up" ] || exit 1
+sv_connect_error
+echo
+sv_panel_log_show
+''', library="session.sh")
+                self.assertIn(expected, lines[0])
+                self.assertIn(lines[0], lines[-1])
+
+    def test_connect_recovers_empty_policy_lock_without_removing_live_lock(self):
+        lines = self.run_shell(r'''
+mkdir "$SV_RUN/ru.lock"
+sleep() { :; }
+sv_ru_apply_inner() { echo applied; }
+sv_ru_apply || exit 1
+test ! -d "$SV_RUN/ru.lock" || exit 1
+''', library='ru-direct.sh')
+        self.assertEqual(lines, ["applied"])
+
+    def test_refresh_rechecks_connection_after_download(self):
+        lines = self.run_shell(r'''
+cat > "$SV_LIB/routing-policy.sh" <<'EOF'
+sv_policy_remember_applied() { :; }
+sv_policy_fetch() { touch "$SV_RUN/connecting"; echo fetched; }
+sv_policy_use_cache() { echo touched-policy; }
+EOF
+sv_ru_enabled() { return 0; }
+sv_ru_maintain() { echo refreshed; }
+sv_ru_refresh
+test ! -d "$SV_RUN/ru.lock" || exit 1
+''', library='ru-direct.sh')
+        self.assertEqual(lines, ["fetched"])
+
+    def test_background_dns_lookups_yield_to_connect(self):
+        lines = self.run_shell(r'''
+SV_RU_VPN_LIST="$SV_RUN/domains"
+printf 'one.example\ntwo.example\n' > "$SV_RU_VPN_LIST"
+sv_ru_enabled() { return 0; }
+sv_ru_policy_ready() { :; }
+sv_ru_restore_sets() { :; }
+sv_ru_ensure_route() { :; }
+sv_ru_snapshot_sets() { :; }
+nslookup() {
+    echo query >> "$SV_RUN/queries"
+    touch "$SV_RUN/connecting"
+    printf 'Name: one.example\nAddress: 192.0.2.1\n'
+}
+timeout() { shift; "$@"; }
+nft() { echo unexpected-write; }
+sv_ru_maintain
+cat "$SV_RUN/queries"
+''', library='ru-direct.sh')
+        self.assertEqual(lines, ["query"])
+
     def test_connect_waits_for_active_policy_writer_and_then_applies_bypass(self):
         lines = self.run_shell(r'''
 mkdir -p "$SV_RUN/ru.lock"

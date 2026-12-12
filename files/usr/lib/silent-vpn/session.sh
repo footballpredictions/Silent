@@ -49,7 +49,10 @@ sv_session_connected() {
 
 sv_connect_abort() {
 	local code="$1"
-	case "$code" in path|bootstrap|listener) code="${SV_CONNECT_STAGE:-$code}" ;; esac
+	case "$code" in
+		path|bootstrap|listener) code="${SV_CONNECT_STAGE:-$code}" ;;
+		direct) case "$SV_CONNECT_STAGE" in direct_*) code="$SV_CONNECT_STAGE" ;; esac ;;
+	esac
 	printf '%s\n' "$code" > "$SV_RUN/connect.error"
 	sv_log "connect failed $code"
 	# Remove LAN policy before stopping transport, including partial startup.

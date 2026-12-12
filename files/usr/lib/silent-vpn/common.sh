@@ -55,6 +55,17 @@ sv_connect_description() {
 		dns_rule) echo "Не удалось добавить правило DNS с приоритетом 202" ;;
 		dns_restart) echo "Не удалось перезапустить dnsmasq" ;;
 		direct) echo "Не удалось применить исключения VPN" ;;
+		direct_lock) echo "Исключения VPN заняты другой задачей более 10 секунд" ;;
+		direct_clear) echo "Не удалось отключить прежние правила исключений VPN" ;;
+		direct_cache) echo "Не удалось подготовить сохранённый список исключений VPN" ;;
+		direct_nftset) echo "Для исключений VPN нужен dnsmasq с поддержкой nftset" ;;
+		direct_nft) echo "Не удалось создать правила nftables для исключений VPN" ;;
+		direct_route) echo "Не удалось настроить маршрут WAN для исключений VPN" ;;
+		direct_dns) echo "Не удалось применить настройки DNS для исключений VPN" ;;
+		direct_dns_start) echo "Не удалось запустить службу DNS для исключений VPN" ;;
+		direct_dns_wait) echo "Служба DNS для исключений VPN не запустилась за 8 секунд" ;;
+		direct_restore) echo "Не удалось восстановить сохранённые адреса исключений VPN" ;;
+		direct_restart) echo "Не удалось перезапустить dnsmasq для исключений VPN" ;;
 		*) return 1 ;;
 	esac
 }

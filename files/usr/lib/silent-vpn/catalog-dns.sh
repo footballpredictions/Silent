@@ -50,10 +50,10 @@ sv_catalog_dns_bind() {
 	umask 077
 	printf '%s\n' "$servers" > "$SV_RUN/catalog-dns.upstream"
 	printf '%s\n' "$source" > "$SV_RUN/catalog-dns.source"
-	"$SV_CATALOG_SERVICE" start || { sv_catalog_dns_stop; return 1; }
+	"$SV_CATALOG_SERVICE" start || { SV_CONNECT_STAGE=direct_dns_start; sv_catalog_dns_stop; return 1; }
 	i=0
 	while [ ! -s "$SV_RUN/catalog-dns.ready" ] && [ "$i" -lt 8 ]; do sleep 1; i=$((i+1)); done
-	[ -s "$SV_RUN/catalog-dns.ready" ] || { sv_catalog_dns_stop; return 1; }
+	[ -s "$SV_RUN/catalog-dns.ready" ] || { SV_CONNECT_STAGE=direct_dns_wait; sv_catalog_dns_stop; return 1; }
 	# Switch DNS only after the resolver has loaded/validated policy and both listeners.
 	uci -q delete 'dhcp.@dnsmasq[0].server' || true
 	uci add_list 'dhcp.@dnsmasq[0].server=127.0.0.1#15354' || { sv_catalog_dns_stop; return 1; }

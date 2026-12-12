@@ -17,7 +17,19 @@ sv_ru_enabled() {
 }
 
 sv_ru_active() {
-	[ -f "$SV_RUN/path.up" ] && sv_ru_enabled
+	[ -f "$SV_RUN/path.up" ] && [ ! -f "$SV_RUN/bootstrap" ] && sv_ru_enabled
+}
+
+# The API-only tunnel has a path.up marker too. While the main tunnel
+# starts, only sv_connect_body may apply its exceptions and DNS settings.
+sv_ru_refresh_allowed() {
+	[ ! -f "$SV_RUN/connecting" ] && sv_ru_active
+}
+
+# The writer lock protects the UCI preference. Only the tunnel markers
+# can change during a batch, so avoid a UCI process for each DNS answer.
+sv_ru_refresh_path_live() {
+	[ -f "$SV_RUN/path.up" ] && [ ! -f "$SV_RUN/connecting" ] && [ ! -f "$SV_RUN/bootstrap" ]
 }
 
 # Called with the policy writer lock held. Keep preferences and learned IP
@@ -197,6 +209,16 @@ sv_ru_restore_sets() {
 	return "$code"
 }
 
+# In a CGI background shell $$ can point to the parent that already exited.
+# Read directly in the owning shell, not via command substitution.
+sv_ru_current_pid() {
+	local rest
+	SV_RU_PID=$$
+	if [ -r /proc/self/stat ]; then
+		read -r SV_RU_PID rest < /proc/self/stat || SV_RU_PID=$$
+	fi
+}
+
 sv_ru_lock() {
 	local owner
 	mkdir -p "$SV_RUN"
@@ -208,11 +230,13 @@ sv_ru_lock() {
 		rmdir "$SV_RUN/ru.lock" 2>/dev/null || return 1
 		mkdir "$SV_RUN/ru.lock" 2>/dev/null || return 1
 	fi
-	echo "$$" > "$SV_RUN/ru.lock/pid"
+	sv_ru_current_pid
+	echo "$SV_RU_PID" > "$SV_RUN/ru.lock/pid" || { rmdir "$SV_RUN/ru.lock" 2>/dev/null; return 1; }
 }
 
 sv_ru_unlock() {
-	[ "$(cat "$SV_RUN/ru.lock/pid" 2>/dev/null)" = "$$" ] || return 0
+	sv_ru_current_pid
+	[ "$(cat "$SV_RUN/ru.lock/pid" 2>/dev/null)" = "$SV_RU_PID" ] || return 0
 	rm -f "$SV_RUN/ru.lock/pid"
 	rmdir "$SV_RUN/ru.lock" 2>/dev/null || true
 }
@@ -220,6 +244,11 @@ sv_ru_unlock() {
 sv_ru_lock_wait() {
 	local attempt=0
 	while ! sv_ru_lock; do
+		# A killed writer can leave an empty directory between mkdir and pid.
+		# Allow publication time. rmdir never removes a recorded owner's lock.
+		if [ "$attempt" -ge 2 ] && rmdir "$SV_RUN/ru.lock" 2>/dev/null; then
+			sv_ru_lock && return 0
+		fi
 		[ "$attempt" -lt 10 ] || return 1
 		attempt=$((attempt + 1))
 		sleep 1
@@ -245,14 +274,15 @@ sv_ru_firewall_reload() {
 }
 
 sv_ru_maintain() {
-	sv_ru_active || return 0
+	sv_ru_refresh_allowed || return 0
 	if ! sv_ru_policy_ready; then
 		sv_ru_ensure_nft || return 1
 	fi
 	# Restore addresses even when fw4 recreated the included empty sets/chains.
 	sv_ru_restore_sets || return 1
 	sv_ru_ensure_route || return 1
-	sv_ru_seed_vpn_ips
+	sv_ru_seed_vpn_ips refresh
+	sv_ru_refresh_allowed || return 0
 	sv_ru_snapshot_sets
 }
 
@@ -297,17 +327,27 @@ sv_ru_write_dns() {
 }
 
 sv_ru_seed_vpn_ips() {
-	local d cr ip
+	local d cr ip mode="${1:-}"
 	[ -s "$SV_RU_VPN_LIST" ] || return 0
 	cr="$(printf '\r')"
 	# Seed before DNS restarts, so clients with cached answers also get the exception.
 	while read -r d || [ -n "$d" ]; do
 		d="${d%"$cr"}"
 		case "$d" in ''|\#*) continue ;; esac
-		for ip in $(nslookup -type=A "$d" 127.0.0.1 2>/dev/null | awk '
+		# Refresh runs under the policy lock. Yield to a disconnect or a new
+		# connection even if a DNS lookup was already in progress.
+		if [ "$mode" = refresh ]; then sv_ru_refresh_path_live || return 0; fi
+		for ip in $( {
+			if [ "$mode" = refresh ] && command -v timeout >/dev/null 2>&1; then
+				timeout 2 nslookup -type=A "$d" 127.0.0.1
+			else
+				nslookup -type=A "$d" 127.0.0.1
+			fi
+		} 2>/dev/null | awk '
 			/^Name:/ { answer = 1 }
 			answer && /^Address[^:]*:/ { sub(/^[^:]*:[ \t]*/, ""); print $1 }
 		'); do
+			if [ "$mode" = refresh ]; then sv_ru_refresh_path_live || return 0; fi
 			sv_is_ipv4 "$ip" || continue
 			nft add element inet fw4 sv_ru_vpn "{ $ip }" 2>/dev/null || true
 		done
@@ -316,7 +356,7 @@ sv_ru_seed_vpn_ips() {
 
 sv_ru_apply_inner() {
 	if ! sv_ru_active; then
-		sv_ru_deactivate || return 1
+		sv_ru_deactivate || { SV_CONNECT_STAGE=direct_clear; return 1; }
 		if ! sv_ru_enabled; then
 			rm -f "$SV_RUN/sv_ru.ips" "$SV_RUN/sv_ru_vpn.ips" "$SV_RUN/policy.applied" "$SV_RUN/policy.applied.json"
 		fi
@@ -331,20 +371,21 @@ sv_ru_apply_inner() {
 		if ! { [ -s "$SV_VAR/routing-policy.json" ] && sv_policy_validate "$SV_VAR/routing-policy.json"; }; then
 			sv_policy_fetch || true
 		fi
-		sv_policy_use_cache || return 1
+		sv_policy_use_cache || { SV_CONNECT_STAGE=direct_cache; return 1; }
 	fi
-	dnsmasq --version 2>/dev/null | grep -q ' nftset ' || { sv_log "ru-direct needs dnsmasq-full with nftset"; return 1; }
-	sv_ru_ensure_nft || return 1
-	sv_ru_ensure_route || return 1
+	dnsmasq --version 2>/dev/null | grep -q ' nftset ' || { SV_CONNECT_STAGE=direct_nftset; sv_log "ru-direct needs dnsmasq-full with nftset"; return 1; }
+	sv_ru_ensure_nft || { SV_CONNECT_STAGE=direct_nft; return 1; }
+	sv_ru_ensure_route || { SV_CONNECT_STAGE=direct_route; return 1; }
+	SV_CONNECT_STAGE=direct_dns
 	sv_ru_write_dns || return 1
-	sv_ru_restore_sets || return 1
+	sv_ru_restore_sets || { SV_CONNECT_STAGE=direct_restore; return 1; }
 	# Address lookups for already-cached sites finish after the toggle turns green.
 	(
 		trap '' HUP
 		sv_ru_seed_vpn_ips
 		sv_ru_snapshot_sets
 	) >/dev/null 2>&1 &
-	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || return 1
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || { SV_CONNECT_STAGE=direct_restart; return 1; }
 	if [ -s "$SV_VAR/routing-policy.json" ]; then
 		jsonfilter -i "$SV_VAR/routing-policy.json" -e '@.revision' > "$SV_RUN/policy.applied"
 		sv_policy_remember_applied >/dev/null 2>&1 || true
@@ -354,7 +395,7 @@ sv_ru_apply_inner() {
 
 sv_ru_apply() {
 	local code
-	sv_ru_lock_wait || return 1
+	sv_ru_lock_wait || { SV_CONNECT_STAGE=direct_lock; return 1; }
 	sv_ru_apply_inner
 	code=$?
 	sv_ru_unlock
@@ -363,7 +404,7 @@ sv_ru_apply() {
 
 sv_ru_refresh() {
 	local now last revision applied preserve=0
-	sv_ru_active || return 0
+	sv_ru_refresh_allowed || return 0
 	. "$SV_LIB/routing-policy.sh"
 	# Capture the active generation before a validated fetch replaces the cache.
 	sv_policy_remember_applied >/dev/null 2>&1 || true
@@ -376,7 +417,7 @@ sv_ru_refresh() {
 	fi
 	# Network failover must not hold the writer lock needed by a reconnect.
 	sv_ru_lock || return 0
-	if ! sv_ru_active; then sv_ru_unlock; return 0; fi
+	if ! sv_ru_refresh_allowed; then sv_ru_unlock; return 0; fi
 	sv_policy_use_cache
 	revision="$(jsonfilter -i "$SV_VAR/routing-policy.json" -e '@.revision' 2>/dev/null)"
 	applied="$(cat "$SV_RUN/policy.applied" 2>/dev/null)"
@@ -389,7 +430,8 @@ sv_ru_refresh() {
 				nft flush set inet fw4 sv_ru_vpn 2>/dev/null || true
 				rm -f "$SV_RUN/sv_ru.ips" "$SV_RUN/sv_ru_vpn.ips"
 			fi
-			sv_ru_seed_vpn_ips
+			sv_ru_seed_vpn_ips refresh
+			if ! sv_ru_refresh_allowed; then sv_ru_unlock; return 0; fi
 			if /etc/init.d/dnsmasq restart >/dev/null 2>&1; then
 				echo "$revision" > "$SV_RUN/policy.applied"
 				sv_policy_remember_applied >/dev/null 2>&1 || true

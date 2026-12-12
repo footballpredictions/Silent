@@ -61,7 +61,7 @@ sv_cloak_launch() {
 		transport_pid=$!
 		trap 'kill "$transport_pid" 2>/dev/null; wait "$transport_pid" 2>/dev/null; exit 0' TERM INT
 		wait "$transport_pid"
-	) &
+	) </dev/null >/dev/null 2>&1 &
 	echo $! > "$SV_CLOAK_PID"
 	sv_log "cloak started pid=$(cat "$SV_CLOAK_PID") peer=$peer streams=$n mode=$mode"
 }

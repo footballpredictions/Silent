@@ -75,8 +75,11 @@ sv_fetch_config() {
 
 sv_bootstrap_up() {
 	touch "$SV_RUN/bootstrap"
+	SV_CONNECT_STAGE=transport
 	sv_cloak_start_bootstrap || return 1
+	SV_CONNECT_STAGE=listener
 	sv_cloak_wait || return 1
+	SV_CONNECT_STAGE=path
 	sv_path_apply_turn || return 1
 }
 
@@ -119,22 +122,81 @@ sv_login_channel_ready() {
 	kill -0 "$pid" 2>/dev/null
 }
 
+# Multiple tabs and the login screen can ask for the same temporary transport.
+# Only its owner may start/stop it. Followers consume the completed result.
+sv_gate_wait() {
+	local n=0 owner
+	while [ -d "$SV_RUN/gate.lock" ]; do
+		for owner in "$SV_RUN/gate.lock/"*; do break; done
+		owner="${owner##*/}"
+		case "$owner" in
+			""|*[!0-9]*) [ "$n" -lt 2 ] || rmdir "$SV_RUN/gate.lock" 2>/dev/null || true ;;
+			*) if ! kill -0 "$owner" 2>/dev/null; then
+				rm -f "$SV_RUN/gate.lock/$owner"
+				rmdir "$SV_RUN/gate.lock" 2>/dev/null || true
+			fi ;;
+		esac
+		[ "$n" -lt 55 ] || return 1
+		n=$((n+1))
+		sleep 1
+	done
+	return 0
+}
+
+sv_gate_release() {
+	rm -f "$SV_RUN/gate.lock/$1"
+	rmdir "$SV_RUN/gate.lock" 2>/dev/null || true
+}
+
+sv_gate_failure() {
+	local reason
+	reason="$(sv_connect_description "$1")" || reason="Не удалось запустить временный канал"
+	printf '{"ready":false,"line":"Временный канал. %s"}\n' "$reason"
+	return 1
+}
+
 sv_gate_up() {
-	# A main connect owns the same process. Starting the temporary channel here kills it.
+	local SV_CONNECT_STAGE=bootstrap code owner_pid=$$ rest
 	if [ -f "$SV_RUN/connecting" ] || sv_login_channel_ready; then
+		echo '{"ready":true,"line":"канал уже включён"}'
+		return 0
+	fi
+	if ! mkdir "$SV_RUN/gate.lock" 2>/dev/null; then
+		sv_gate_wait || { sv_gate_failure busy; return 1; }
+		if sv_login_channel_ready; then
+			echo '{"ready":true,"line":"канал уже включён"}'
+			return 0
+		fi
+		if [ -s "$SV_RUN/gate.error" ]; then
+			sv_gate_failure "$(cat "$SV_RUN/gate.error")"
+			return 1
+		fi
+		mkdir "$SV_RUN/gate.lock" 2>/dev/null || { sv_gate_failure busy; return 1; }
+	fi
+	# Logout runs in a background shell where $$ still names the CGI parent.
+	if [ -r /proc/self/stat ]; then
+		read -r owner_pid rest < /proc/self/stat || owner_pid=$$
+	fi
+	touch "$SV_RUN/gate.lock/$owner_pid" || { sv_gate_release "$owner_pid"; sv_gate_failure busy; return 1; }
+	rm -f "$SV_RUN/gate.error"
+	if [ -f "$SV_RUN/connecting" ] || sv_login_channel_ready; then
+		sv_gate_release "$owner_pid"
 		echo '{"ready":true,"line":"канал уже включён"}'
 		return 0
 	fi
 	sv_log "включается временный канал"
 	if sv_bootstrap_up; then
 		sv_log "временный канал включён n=$SV_BOOTSTRAP_WORKERS"
+		sv_gate_release "$owner_pid"
 		echo '{"ready":true,"line":"временный канал включён"}'
 		return 0
 	fi
+	code="$SV_CONNECT_STAGE"
+	sv_log "gate failed $code"
+	printf '%s\n' "$code" > "$SV_RUN/gate.error"
 	sv_bootstrap_down
-	sv_log "временный канал не включился"
-	echo '{"ready":false,"line":"временный канал не включился"}'
-	return 1
+	sv_gate_release "$owner_pid"
+	sv_gate_failure "$code"
 }
 
 # Download the tunnel config before the menu. A live VPN is left as it is.
@@ -152,6 +214,7 @@ sv_prepare_fetch() {
 		return 0
 	fi
 	sv_session_active || return 1
+	sv_gate_wait || return 1
 	if [ -f "$SV_RUN/bootstrap" ] && sv_tunnel_api_ready; then
 		sv_log "конфиги через уже включённый временный канал"
 	elif ! sv_bootstrap_up; then
@@ -217,6 +280,12 @@ sv_connect_full() {
 	local SV_CONNECT_STAGE=""
 	rm -f "$SV_RUN/connect.error"
 	touch "$SV_RUN/connecting"
+	if ! sv_gate_wait; then
+		echo busy > "$SV_RUN/connect.error"
+		sv_log "connect failed busy"
+		rm -f "$SV_RUN/connecting"
+		return 1
+	fi
 	sv_connect_body
 	local code=$?
 	rm -f "$SV_RUN/connecting"

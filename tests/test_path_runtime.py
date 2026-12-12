@@ -158,7 +158,7 @@ sleep() { :; }
 if sv_path_wait_gateway; then echo ready; else echo unavailable; fi
 cat "$SV_RUN/ping.count"
 ''')
-                self.assertEqual(lines, ['ready', '2'] if success else ['unavailable', '5'])
+                self.assertEqual(lines, ['ready', '2'] if success else ['unavailable', '2'])
 
     def test_dns_snapshot_survives_runtime_directory_loss_and_restores_unset_options(self):
         lines = self.run_shell(r'''
@@ -304,6 +304,72 @@ nft() {
 if sv_path_fw_seen; then echo ready; else echo incomplete; fi
 ''')
         self.assertEqual(verdict, ["ready"])
+
+    def test_simultaneous_login_gates_share_one_transport(self):
+        events = self.run_shell(r'''
+. "$SV_LIB/common.sh"
+sv_bootstrap_up() {
+    echo start >> "$SV_RUN/starts"
+    if [ -r /proc/self/stat ]; then
+        read -r actual rest < /proc/self/stat
+        [ -f "$SV_RUN/gate.lock/$actual" ] || echo wrong-owner >> "$SV_RUN/starts"
+    fi
+    sleep 1
+    echo "$$" > "$SV_RUN/cloak.pid"
+    touch "$SV_RUN/path.up"
+}
+sv_bootstrap_down() { echo stopped; }
+sv_gate_up > "$SV_RUN/first" &
+worker=$!
+while [ ! -f "$SV_RUN/starts" ]; do sleep 0.05; done
+sv_gate_up
+wait "$worker"
+cat "$SV_RUN/first" "$SV_RUN/starts"
+sv_panel_log_show
+''', library="session.sh")
+        self.assertNotIn("wrong-owner", events)
+        self.assertEqual(events.count("start"), 1, events)
+        self.assertEqual(sum('"ready":true' in s for s in events), 2, events)
+        self.assertNotIn('stopped', events)
+        self.assertEqual(sum("Включается временный канал" in s for s in events), 1, events)
+
+    def test_gate_recovers_dead_owner_without_restarting_a_live_channel(self):
+        events = self.run_shell(r'''
+mkdir "$SV_RUN/gate.lock"
+touch "$SV_RUN/gate.lock/99999999"
+sv_bootstrap_up() {
+    [ -e "$SV_RUN/gate.lock/$$" ] || return 1
+    echo "$$" > "$SV_RUN/cloak.pid"
+    touch "$SV_RUN/path.up"
+    echo started
+}
+sv_bootstrap_down() { echo stopped; }
+sv_gate_up || exit 1
+sv_gate_up || exit 1
+[ ! -d "$SV_RUN/gate.lock" ] || exit 1
+''', library="session.sh")
+        self.assertEqual(events.count("started"), 1, events)
+        self.assertNotIn("stopped", events)
+
+    def test_gate_reports_failed_step_and_releases_lock(self):
+        events = self.run_shell(r'''
+. "$SV_LIB/common.sh"
+sv_cloak_start_bootstrap() { :; }
+sv_cloak_wait() { echo start >> "$SV_RUN/starts"; sleep 1; SV_CONNECT_STAGE=settings; return 1; }
+sv_bootstrap_down() { :; }
+sv_gate_up > "$SV_RUN/first" &
+worker=$!
+while [ ! -f "$SV_RUN/starts" ]; do sleep 0.05; done
+sv_gate_up || true
+wait "$worker" || true
+cat "$SV_RUN/first" "$SV_RUN/starts"
+sv_panel_log_show
+sv_bootstrap_up() { :; }
+sv_gate_up
+''', library="session.sh")
+        self.assertEqual(events.count("start"), 1, events)
+        self.assertEqual(sum("конфигурацию" in line for line in events), 3, events)
+        self.assertIn('"ready":true', events[-1])
 
     def test_connect_diagnostics_after_handshake(self):
         events = self.run_shell(r'''

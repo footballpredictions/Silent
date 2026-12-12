@@ -32,9 +32,10 @@ sv_mkdir() {
 # Only known codes reach the status JSON and visible log, never raw command output.
 sv_connect_description() {
 	case "$1" in
+		busy) echo "Временный канал ещё запускается" ;;
 		bootstrap) echo "Не удалось запустить временный канал" ;;
 		config) echo "Сервер не вернул настройки туннеля" ;;
-		transport) echo "Не удалось запустить основной транспорт" ;;
+		transport) echo "Не удалось запустить транспорт" ;;
 		listener) echo "Транспорт не открыл порт 9000 за 25 секунд" ;;
 		settings) echo "Транспорт не создал конфигурацию за 25 секунд" ;;
 		path) echo "Не удалось настроить сетевой интерфейс" ;;
@@ -75,6 +76,9 @@ sv_panel_log_show() {
 		msg="${raw#"$stamp "}"
 		line=""
 		case "$msg" in
+			"gate failed "*)
+				reason="$(sv_connect_description "${msg#gate failed }")" || continue
+				line="Ошибка временного канала. $reason" ;;
 			"connect failed "*)
 				reason="$(sv_connect_description "${msg#connect failed }")" || continue
 				line="Ошибка подключения. $reason" ;;

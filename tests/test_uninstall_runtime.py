@@ -118,7 +118,7 @@ exec /bin/rm "$@"
             helper = helper.replace('"/$path"', '"$FIXTURE/$path"')
             self.write("package/files/usr/lib/silent-vpn/install-upgrade.sh", helper)
             self.write("package/files/usr/lib/silent-vpn/update.sh",
-                       (ROOT / "files/usr/lib/silent-vpn/update.sh").read_text())
+                       self.rooted((ROOT / "files/usr/lib/silent-vpn/update.sh").read_text()))
         (self.root / "usr/bin").mkdir(parents=True, exist_ok=True)
         if staging:
             stage = self.root / "tmp/sv-install.fixture"
@@ -226,7 +226,16 @@ exec /bin/cp "$@"
         self.assert_saved()
         self.assertFalse((self.root / "actions").exists())
 
-    def test_backup_space_failure_does_not_pause_existing_client(self):
+    def test_upgrade_works_without_room_for_a_copy_of_old_program(self):
+        self.write("usr/bin/spass", "x" * (2 << 20))
+        self.write("commands/df", "#!/bin/sh\necho 'fixture 100 90 10 90% /tmp'\n", True)
+        self.write("commands/tar", "#!/bin/sh\nexit 33\n", True)
+        result = self.install_fixture(upgrade=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_saved()
+        self.assertFalse(list((self.root / "usr/lib").glob(".sv-swap.*")))
+
+    def test_settings_space_failure_does_not_pause_existing_client(self):
         self.write("commands/df", "#!/bin/sh\necho 'fixture 100 99 1 99% /tmp'\n", True)
         result = self.install_fixture(upgrade=True)
         self.assertNotEqual(result.returncode, 0)

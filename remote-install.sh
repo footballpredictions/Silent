@@ -164,30 +164,72 @@ sv_remote_cleanup() {
 
 sv_json() { jsonfilter -i "$STAGE/releases.json" -e "@.openwrt.arches.$slot.$1"; }
 
+# Read only the size hints before installing a JSON tool. The download still
+# requires full metadata validation with the platform's JSON tool below.
+sv_preview_sizes() {
+	awk -v platform="$1" -v cpu="$2" '
+		{ gsub(/[[:space:]]/, ""); doc = doc $0 }
+		function enter(key,    marker, pos) {
+			marker = "\"" key "\":{"
+			pos = index(doc, marker)
+			if (!pos) exit 1
+			doc = substr(doc, pos + length(marker))
+		}
+		END {
+			enter(platform)
+			# The per-architecture records are flat objects. Stop at this
+			# platform before selecting the CPU shared with another platform.
+			sub(/}}.*/, "", doc)
+			enter("arches"); enter(cpu)
+			sub(/}.*/, "", doc)
+			n = split(doc, fields, ",")
+			for (i = 1; i <= n; i++) {
+				if (fields[i] ~ /^"size":[1-9][0-9]*$/) size = substr(fields[i], 8) + 0
+				if (fields[i] ~ /^"unpacked_size":[1-9][0-9]*$/) unpacked = substr(fields[i], 17) + 0
+			}
+			if (size <= 0 || size > 67108864 || unpacked <= 0 || unpacked > 268435456) exit 1
+			printf "%.0f %.0f\n", size, unpacked
+		}' "$3"
+}
+
+sv_require_memory() {
+	local label="$1" free="$2" needed="$3"
+	case "$free" in
+		''|*[!0-9]*) SV_SPACE_ERROR="Не удалось проверить объём памяти ($label)." ;;
+		*)
+			[ "$free" -lt "$needed" ] || return 0
+			SV_SPACE_ERROR="$(LC_ALL=C awk -v label="$label" -v free="$free" -v need="$needed" 'BEGIN {
+				printf "Недостаточно %s. Сейчас свободно %.1f МБ, нужно %.1f МБ.",
+					label, int(free * 10 / 1024) / 10, int((need * 10 + 1023) / 1024) / 10
+			}')"
+			;;
+	esac
+	echo "$SV_SPACE_ERROR Установка остановлена." >&2
+	return 1
+}
+
+sv_ram() {
+	local available
+	available="$(awk '/^MemAvailable:/ {a=$2; found=1} /^MemFree:/ {f=$2} END {print found ? a : f}' /proc/meminfo)" || available=""
+	sv_require_memory 'оперативной памяти' "$available" "$1"
+}
+
 sv_space() {
 	local path="$1" needed="$2" label="$3" free
 	free="$(df -Pk "$path" | awk 'END {print $4}')"
-	case "$free" in ''|*[!0-9]*) echo "Не удалось проверить место: $path" >&2; return 1 ;; esac
-	if [ "$free" -lt "$needed" ]; then
-		echo "Недостаточно места ($label): свободно ${free} KB, нужно ${needed} KB." >&2
-		return 1
-	fi
+	sv_require_memory "места ($label, $path)" "$free" "$needed"
 }
 
 sv_preflight() {
-	local compressed="$1" unpacked="$2" extra="${3:-0}" ram_needed flash_needed available
+	local compressed="$1" unpacked="$2" ram_needed flash_needed
+	SV_SPACE_ERROR=""
 	case "$compressed:$unpacked" in *[!0-9:]*|:*|*:) echo "Некорректные размеры пакета" >&2; return 1 ;; esac
 	[ "$compressed" -gt 0 ] && [ "$unpacked" -gt 0 ] || return 1
-	ram_needed=$(( (compressed + unpacked + extra + 1023) / 1024 + 8192 ))
+	ram_needed=$(( (compressed + unpacked + 1023) / 1024 + 8192 ))
 	flash_needed=$(( (unpacked + 1023) / 1024 + 8192 ))
 	sv_space /tmp "$ram_needed" 'временные файлы' || return 1
 	sv_space /usr "$flash_needed" 'установка и зависимости' || return 1
-	available="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
-	# Older kernels have no MemAvailable; df remains the available guard there.
-	if [ -n "$available" ] && [ "$available" -lt "$ram_needed" ]; then
-		echo "Недостаточно оперативной памяти: свободно ${available} KB, нужно ${ram_needed} KB." >&2
-		return 1
-	fi
+	sv_ram "$ram_needed"
 }
 
 # Also supplies architecture/resource/archive helpers to the panel updater.
@@ -211,10 +253,18 @@ rm -rf silent-vpn Silent-openwrt silent-vpn-openwrt.tgz
 STAGE="$(mktemp -d /tmp/sv-install.XXXXXX)"
 trap sv_remote_cleanup EXIT
 trap 'exit 1' HUP INT TERM
+if [ -z "$PKG" ]; then
+	echo "Проверяем место на роутере и оперативную память…"
+	sv_fetch "${RELEASES}?check=$(date +%s)" "$STAGE/releases.json"
+	sizes="$(sv_preview_sizes openwrt "$slot" "$STAGE/releases.json")" || {
+		echo "Не удалось определить размер пакета OpenWrt для $slot." >&2; exit 1
+	}
+	sv_preflight "${sizes% *}" "${sizes#* }"
+	echo "Памяти достаточно. Начинаем установку."
+fi
 sv_pkg_update
 sv_pkg_add wget ca-bundle jsonfilter
 if [ -z "$PKG" ]; then
-	sv_fetch "${RELEASES}?check=$(date +%s)" "$STAGE/releases.json"
 	VERSION="$(sv_json version)"
 	PKG="$(sv_json download_url)"
 	SIZE="$(sv_json size)"

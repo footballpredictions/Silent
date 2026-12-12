@@ -1,4 +1,5 @@
 """Architecture packages and installer resource guards through real tar/shell."""
+import json
 import os
 import subprocess
 import sys
@@ -79,6 +80,18 @@ class InstallerGuardTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Недостаточно места", result.stderr)
 
+    def test_sizes_for_every_published_router_architecture(self):
+        manifest = ROOT.parent / "landing/releases.json"
+        if not manifest.exists():
+            self.skipTest("Landing checkout unavailable")
+        feed = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        for platform in ("openwrt", "keenetic"):
+            for cpu, item in feed[platform]["arches"].items():
+                with self.subTest(platform=platform, cpu=cpu):
+                    result = self.shell(f'sv_preview_sizes {platform} {cpu} releases.json', cwd=manifest.parent)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), f"{item['size']} {item['unpacked_size']}")
+
     def test_invalid_sizes_fail_closed(self):
         for sizes in ('0 1', '12 nope', '"" 1', '1 -1'):
             self.assertNotEqual(self.shell("sv_preflight " + sizes).returncode, 0)
@@ -92,7 +105,7 @@ class InstallerGuardTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), expected)
 
-    def run_installer(self, base, arch, *, bad_hash=False, install_result=0, low_space=False):
+    def run_installer(self, base, arch, *, bad_hash=False, install_result=0, low_space=False, ram=99999999):
         source = base / "source"
         fixture(source)
         (source / "install.sh").write_text('#!/bin/sh\nset -e\n[ ! -f "$(dirname "$0")/../package.tgz" ]\n[ "$(cat "$(dirname "$0")/ARCH")" = "$EXPECTED_ARCH" ]\ntouch "$TEST_TMP/installed"\nexit ' + str(install_result) + '\n')
@@ -106,21 +119,22 @@ class InstallerGuardTests(unittest.TestCase):
         values = {"download_url": f"https://github.com/test/repo/releases/download/v1.0.169/only-{arch}.tar.gz",
                   "size": str(info["size"]), "unpacked_size": str(info["unpacked_size"]),
                   "sha256": "0" * 64 if bad_hash else info["sha256"]}
+        (base / "manifest").write_text(json.dumps({"openwrt": {"arches": {arch: info}}}))
         overrides = '''
 TEST_TMP="$(pwd)"
 id() { echo 0; }
 sv_slot() { echo "$EXPECTED_ARCH"; }
-sv_pkg_update() { :; }
-sv_pkg_add() { :; }
+sv_pkg_update() { touch packages; }
+sv_pkg_add() { touch packages; }
 sv_json() { case "$1" in
 ''' + '\n'.join(f'{key}) echo "{value}" ;;' for key, value in values.items()) + '''
 esac; }
 df() { echo "dev 99999999 0 ''' + ('1' if low_space else '99999999') + ''' 0% /"; }
-awk() { if [ "$2" = /proc/meminfo ]; then echo 99999999; else command awk "$@"; fi; }
+awk() { if [ "$2" = /proc/meminfo ]; then echo ''' + str(ram) + '''; else command awk "$@"; fi; }
 sv_fetch() {
   echo "$1" >> "$TEST_TMP/downloads"
   case "$1" in
-    *releases.json*) echo '{}' > "$2" ;;
+    *releases.json*) cp manifest "$2" ;;
     */only-"$EXPECTED_ARCH".tar.gz) cp "$TEST_TMP/source.tgz" "$2" ;;
     *) exit 97 ;;
   esac
@@ -157,8 +171,19 @@ sv_fetch() {
             result, downloads = self.run_installer(base, "arm", low_space=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(len(downloads), 1)
+            self.assertFalse((base / "packages").exists())
+            self.assertRegex(result.stderr, r"/tmp.*свободно .*МБ.*нужно .*МБ")
             self.assertFalse((base / "installed").exists())
             self.assertEqual(list(base.glob("sv-install.*")), [])
+
+    def test_low_ram_stops_before_package_manager(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            result, downloads = self.run_installer(base, "arm", ram=2048)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertRegex(result.stderr, r"оперативной памяти.*свободно 2.0 МБ.*нужно .*МБ")
+            self.assertFalse((base / "packages").exists())
+            self.assertEqual(len(downloads), 1)
 
     def test_failed_install_removes_unpacked_files(self):
         with tempfile.TemporaryDirectory() as directory:

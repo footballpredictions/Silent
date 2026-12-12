@@ -168,11 +168,16 @@ sv_update_info aarch64 "$SV_RUN/result.json"
             install = '''#!/bin/sh
 echo install >> "$SV_RUN/events"
 [ "$SILENT_OPENWRT_UPDATE" = 1 ] || exit 99
+[ ! -f "$(dirname "$0")/../rollback.tar" ] || exit 98
+mkdir -p "$SV_TEST_ROOT/usr/lib/silent-vpn"
 echo '1.0.171' > "$SV_TEST_ROOT/usr/lib/silent-vpn/VERSION"
 echo new-binary > "$SV_TEST_ROOT/usr/bin/spass"
 echo replaced-config > "$SV_TEST_ROOT/etc/config/silent-vpn"
 case "$TEST_MODE" in *install_failure) exit 1 ;; esac
 '''
+            for name in old_files:
+                if name not in ("usr/lib/silent-vpn/VERSION", "usr/bin/spass", "etc/config/silent-vpn"):
+                    install += f'mkdir -p "$SV_TEST_ROOT/{Path(name).parent}" && echo new > "$SV_TEST_ROOT/{name}"\n'
             payload = {"VERSION": b"1.0.171", "ARCH": arch.encode(), "install.sh": install.encode(),
                        f"files/usr/lib/silent-vpn/wdtt/wdtt-client.{arch}": b"fake transport"}
             if mode == "wrong_arch":
@@ -234,6 +239,7 @@ sv_update_run
             state = json.loads((run / "update-state.json").read_text(encoding="utf-8"))
             events = (run / "events").read_text().splitlines() if (run / "events").exists() else []
             snapshot = {name: (router / name).read_text() for name in old_files}
+            self.assertFalse(list((router / "usr/lib").glob(".sv-swap.*")))
             self.assertEqual(list(base.glob("sv-update.*")), [], result.stderr)
             self.assertFalse((run / "update.lock").exists())
             return result, state, events, snapshot
@@ -275,7 +281,7 @@ sv_update_run
                 self.assertNotIn("disconnect", events)
                 self.assertEqual(snapshot["usr/lib/silent-vpn/VERSION"], "1.0.170")
 
-    def test_install_failure_restores_real_backup_and_reconnects(self):
+    def test_install_failure_restores_original_files_and_reconnects(self):
         result, state, events, snapshot = self.worker(mode="install_failure")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(state["phase"], "error")

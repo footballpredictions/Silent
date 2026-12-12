@@ -196,12 +196,60 @@ sv_update_archive() {
 		[ -s "$stage/silent-vpn/files/usr/lib/silent-vpn/wdtt/wdtt-client.$slot" ]
 }
 
+# Only application paths are swapped. Keep credentials and the live UCI
+# configuration in place. Rename on the same filesystem instead of building
+# a second installation in RAM. The update lock serializes both entry points.
+sv_swap_begin() {
+	local path idx=0
+	SV_SWAP_PATHS="/usr/lib/silent-vpn /usr/bin/spass /usr/bin/svpass /usr/bin/svcloak /usr/bin/wdtt-client
+/usr/sbin/silent-vpn-ctl /usr/sbin/silent-vpn-policy /usr/sbin/silent-vpn-update /usr/sbin/silent-vpn-uninstall
+/www/silent-vpn /www/cgi-bin/silent-api /www/cgi-bin/silent-entry
+/etc/init.d/silent-vpn /etc/init.d/silent-vpn-policy /etc/init.d/silent-vpn-dns
+/etc/hotplug.d/iface/99-silent-vpn /etc/uci-defaults/99-silent-vpn"
+	SV_SWAP_READY=0
+	SV_SWAP_DIR="$(mktemp -d /usr/lib/.sv-swap.XXXXXX)" || return 1
+	if [ -f /etc/config/silent-vpn ]; then
+		cp -p /etc/config/silent-vpn "$SV_SWAP_DIR/config.tmp" &&
+			mv "$SV_SWAP_DIR/config.tmp" "$SV_SWAP_DIR/config" || return 1
+	fi
+	for path in $SV_SWAP_PATHS; do
+		idx=$((idx + 1))
+		[ -e "$path" ] || [ -L "$path" ] || continue
+		mv "$path" "$SV_SWAP_DIR/$idx" || return 1
+	done
+	SV_SWAP_READY=1
+}
+
+sv_swap_finish() {
+	local path idx=0 failed=0 dir="${SV_SWAP_DIR:-}"
+	[ -n "$dir" ] || return 0
+	case "$dir" in /usr/lib/.sv-swap.??????) ;; *) return 1 ;; esac
+	SV_SWAP_DIR=''
+	if [ "$1" != 0 ]; then
+		for path in $SV_SWAP_PATHS; do
+			idx=$((idx + 1))
+			if [ -e "$dir/$idx" ] || [ -L "$dir/$idx" ]; then
+				rm -rf "$path" && mv "$dir/$idx" "$path" || failed=1
+			elif [ "${SV_SWAP_READY:-0}" = 1 ]; then
+				rm -rf "$path" || failed=1
+			fi
+		done
+		if [ -f "$dir/config" ]; then cp -p "$dir/config" /etc/config/silent-vpn || failed=1; fi
+	fi
+	if [ "$failed" = 1 ]; then
+		echo "Не удалось восстановить все файлы. Сохранены в $dir" >&2
+		return 1
+	fi
+	rm -rf "$dir"
+}
+
 sv_update_release_payload() {
 	[ -z "${UPDATE_STAGE:-}" ] || rm -rf "$UPDATE_STAGE"
 	UPDATE_STAGE=""
 }
 
 sv_update_cleanup() {
+	sv_swap_finish 1 || UPDATE_RESUME=0
 	sv_update_release_payload
 	if [ "${UPDATE_RESUME:-0}" = 1 ]; then
 		/etc/init.d/silent-vpn-policy start >/dev/null 2>&1 || true
@@ -211,7 +259,9 @@ sv_update_cleanup() {
 }
 
 sv_update_run() {
-	local slot info version result was_connected backup_bytes size unpacked
+	local slot info version result was_connected size unpacked
+	SV_SWAP_DIR=""
+	SV_SPACE_ERROR=""
 	UPDATE_RESUME=0
 	echo "$$" > "$SV_RUN/update.lock/pid"
 	UPDATE_STAGE="$(mktemp -d /tmp/sv-update.XXXXXX)" || { sv_update_state error 'Не удалось создать временный каталог'; rm -rf "$SV_RUN/update.lock"; return 1; }
@@ -230,7 +280,7 @@ sv_update_run() {
 	unpacked="$(sv_json_get "$info" unpacked_size)"
 	# The active VPN only needs room for the compressed download, not two payloads.
 	sv_preflight "$size" 1 && sv_space /usr "$(( (unpacked + 1023) / 1024 + 8192 ))" 'установка' || {
-		sv_update_state error 'Недостаточно свободного места или памяти'; return 1;
+		sv_update_state error "${SV_SPACE_ERROR:-Недостаточно свободного места или памяти}"; return 1;
 	}
 	sv_update_state downloading 'Скачивание обновления' "$version"
 	sv_update_download "$info" "$UPDATE_STAGE/package.tgz" "$slot" || {
@@ -247,27 +297,18 @@ sv_update_run() {
 	sv_update_state verifying 'Подготовка установки' "$version"
 	silent-vpn-ctl disconnect >/dev/null 2>&1 || true
 	/etc/init.d/silent-vpn-policy stop >/dev/null 2>&1 || true
-	backup_bytes="$(du -sk /usr/lib/silent-vpn /usr/bin/spass /www/silent-vpn /usr/sbin/silent-vpn-* /etc/config/silent-vpn 2>/dev/null | awk '{sum+=$1} END {printf "%.0f", sum*1024+65536}')"
-	sv_preflight "$size" "$unpacked" "$backup_bytes" || {
-		sv_update_state error 'Недостаточно свободного места или памяти'; return 1;
+	sv_preflight 1 "$unpacked" || {
+		sv_update_state error "${SV_SPACE_ERROR:-Недостаточно свободного места или памяти}"; return 1;
 	}
 	sv_update_archive "$UPDATE_STAGE/package.tgz" "$UPDATE_STAGE" "$slot" "$version" || {
 		sv_update_state error 'Пакет не соответствует версии или процессору'; return 1;
 	}
 	rm -f "$UPDATE_STAGE/package.tgz"
-	# Preserve all existing configuration and executable files before touching VPN.
-	(cd / && tar -cf "$UPDATE_STAGE/rollback.tar" usr/lib/silent-vpn usr/bin/spass \
-		usr/sbin/silent-vpn-ctl usr/sbin/silent-vpn-policy usr/sbin/silent-vpn-update \
-		usr/sbin/silent-vpn-uninstall www/silent-vpn www/cgi-bin/silent-api www/cgi-bin/silent-entry \
-		etc/config/silent-vpn etc/init.d/silent-vpn etc/init.d/silent-vpn-policy \
-		etc/hotplug.d/iface/99-silent-vpn etc/uci-defaults/99-silent-vpn) || {
-		sv_update_state error 'Не удалось сохранить предыдущую сборку'; return 1;
-	}
 	sv_update_state installing 'Установка обновления' "$version"
-	cp /etc/config/silent-vpn "$UPDATE_STAGE/config.before" || { sv_update_state error 'Не удалось сохранить настройки'; return 1; }
-	if ! SILENT_OPENWRT_UPDATE=1 sh "$UPDATE_STAGE/silent-vpn/install.sh" --skip-deps >/dev/null 2>&1 ||
+	if ! sv_swap_begin ||
+		! SILENT_OPENWRT_UPDATE=1 sh "$UPDATE_STAGE/silent-vpn/install.sh" --skip-deps >/dev/null 2>&1 ||
 		[ "$(cat /usr/lib/silent-vpn/VERSION 2>/dev/null)" != "$version" ]; then
-		if ! tar -xf "$UPDATE_STAGE/rollback.tar" -C / >/dev/null 2>&1; then
+		if ! sv_swap_finish 1; then
 			UPDATE_RESUME=0
 			sv_update_state error 'Ошибка восстановления. Нужна переустановка по инструкции.'
 			return 1
@@ -279,9 +320,14 @@ sv_update_run() {
 		sv_update_state error 'Установка не завершена. Восстановлена предыдущая сборка.'
 		return 1
 	fi
-	cp "$UPDATE_STAGE/config.before" /etc/config/silent-vpn
-	uci -q set "silent-vpn.main.app_version=$version"
-	uci -q commit silent-vpn
+	if [ -f "$SV_SWAP_DIR/config" ]; then
+		cp -p "$SV_SWAP_DIR/config" /etc/config/silent-vpn || { sv_update_state error 'Не удалось сохранить настройки'; return 1; }
+	fi
+	if ! uci -q set "silent-vpn.main.app_version=$version" || ! uci -q commit silent-vpn; then
+		sv_update_state error 'Не удалось сохранить настройки'
+		return 1
+	fi
+	sv_swap_finish 0
 	/etc/init.d/silent-vpn-policy restart >/dev/null 2>&1 || true
 	UPDATE_RESUME=0
 	# Give the transport its RAM back before starting it, while retaining the lock.

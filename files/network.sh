@@ -156,9 +156,11 @@ case "$OP" in
         done
         ;;
     api-ready)
-        [ -f "$RUN/active" ] || exit 1
-        ip -o -4 addr show dev "$IF" | grep -q ' inet ' || exit 1
-        ip -4 route get 10.66.66.1 | grep -q "dev $IF" || exit 1
+        # prepare sets up the router's API route. up separately enables LAN forwarding.
+        [ -s "$RUN/address" ] || exit 1
+        address=$(cat "$RUN/address")
+        ip -o -4 addr show dev "$IF" | awk -v address="$address" '$3 == "inet" && $4 == address { found=1 } END { exit !found }' || exit 1
+        ip -4 route get 10.66.66.1 | grep -Eq "(^|[[:space:]])dev $IF([[:space:]]|$)" || exit 1
         ;;
     up)
         # Roll back a partially installed firewall if any required extension is missing.

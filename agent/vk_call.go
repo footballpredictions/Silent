@@ -113,9 +113,9 @@ func (a *Agent) policyReady() bool {
 
 func (a *Agent) startGate() map[string]any {
 	a.mu.RLock()
-	ready := a.connected || a.bootstrapHeld
+	connected, held := a.connected, a.bootstrapHeld
 	a.mu.RUnlock()
-	if ready {
+	if connected || (held && a.apiPathReady()) {
 		a.panelLog("временный канал уже включён")
 		return map[string]any{"ok": true, "ready": true, "line": "временный канал включён"}
 	}

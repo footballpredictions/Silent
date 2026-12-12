@@ -109,8 +109,11 @@ func (a *Agent) lanURL() string {
 }
 func (a *Agent) status() any {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return map[string]any{"version": version, "platform": "keenetic", "arch": packageArch, "build_id": packageBuildID, "device_id": a.cfg.DeviceID, "lan_ip": a.cfg.LANIP, "lan_url": panelURL(a.cfg), "router_name": "Keenetic " + a.model, "connected": a.connected, "connecting": a.connecting, "channel": a.connected || a.bootstrapHeld, "connect_error": a.connectErr, "session": a.cfg.Token != "", "cloak": true, "ru_direct": a.cfg.Direct, "dns_preset": a.cfg.DNSPreset, "dns_custom": a.cfg.DNSCustom, "email": a.cfg.Email}
+	connected, held := a.connected, a.bootstrapHeld
+	status := map[string]any{"version": version, "platform": "keenetic", "arch": packageArch, "build_id": packageBuildID, "device_id": a.cfg.DeviceID, "lan_ip": a.cfg.LANIP, "lan_url": panelURL(a.cfg), "router_name": "Keenetic " + a.model, "connected": connected, "connecting": a.connecting, "connect_error": a.connectErr, "session": a.cfg.Token != "", "cloak": true, "ru_direct": a.cfg.Direct, "dns_preset": a.cfg.DNSPreset, "dns_custom": a.cfg.DNSCustom, "email": a.cfg.Email}
+	a.mu.RUnlock()
+	status["channel"] = connected || (held && a.apiPathReady())
+	return status
 }
 func reply(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

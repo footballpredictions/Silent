@@ -37,7 +37,7 @@ exit 0
         stub = stub.replace("exit 0\n", '''if [ "$name" = ip ]; then
     case " $* " in
         *" -o -4 addr show dev svkeen "*) echo '7: svkeen inet 10.66.66.2/32 scope global svkeen' ;;
-        *" -4 route get 10.66.66.1 "*) echo '10.66.66.1 dev svkeen src 10.66.66.2' ;;
+        *" -4 route get 10.66.66.1 "*) echo "10.66.66.1 dev ${SVK_TEST_API_IF:-svkeen} src 10.66.66.2" ;;
     esac
 fi
 exit 0
@@ -111,10 +111,20 @@ exit 0
             result = self.invoke(op)
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.commands(), "")
-    def test_api_ready_requires_active_tunnel(self):
-        result=self.invoke("api-ready"); self.assertNotEqual(result.returncode,0)
-        (self.run/"active").touch()
-        result=self.invoke("api-ready"); self.assertEqual(result.returncode,0,result.stderr)
+    def test_api_ready_accepts_temporary_tunnel_without_lan_forwarding(self):
+        self.assertNotEqual(self.invoke("api-ready").returncode, 0)
+        # Network state created by prepare, before up enables LAN forwarding.
+        (self.run/"address").write_text("10.66.66.2/32\n")
+        self.assertFalse((self.run/"active").exists())
+        result = self.invoke("api-ready")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.env["SVK_TEST_API_IF"] = "svkeen-other"
+        self.assertNotEqual(self.invoke("api-ready").returncode, 0)
+        del self.env["SVK_TEST_API_IF"]
+        (self.run/"address").write_text("10.66.66.3/32\n")
+        self.assertNotEqual(self.invoke("api-ready").returncode, 0)
+        self.assertEqual(self.invoke("down").returncode, 0)
+        self.assertNotEqual(self.invoke("api-ready").returncode, 0)
     def test_ndm_hook_is_scoped_to_changed_table(self):
         (self.run/"active").touch()
         result = self.invoke("restore", "nat"); self.assertEqual(result.returncode, 0, result.stderr)

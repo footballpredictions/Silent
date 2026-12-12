@@ -68,9 +68,15 @@ func (a *Agent) prepareCancel() map[string]any {
 func (a *Agent) prepareFetch(ctx context.Context) error {
 	var raw json.RawMessage
 	var err error
-	if a.isConnected() && a.tunnelReady() {
+	a.mu.RLock()
+	connected, held := a.connected, a.bootstrapHeld
+	a.mu.RUnlock()
+	if (connected || held) && a.apiPathReady() {
 		raw, err = a.callBases(ctx, []string{tunnelAPI}, "POST", "/api/vpn/device/register", a.deviceBody())
 	} else {
+		if held && !connected {
+			a.stopBootstrap()
+		}
 		raw, err = a.registerViaBootstrap(ctx)
 	}
 	if err != nil {

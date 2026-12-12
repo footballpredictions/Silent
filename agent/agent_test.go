@@ -68,7 +68,7 @@ func TestNetworkFailureCanFailover(t *testing.T) {
 func TestLoginEscapesPasswordAndPersistsSession(t *testing.T) {
 	password := "quotes\"\\\n$()"
 	token := "one.two.three"
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/auth/login":
 			var b map[string]string
@@ -88,7 +88,8 @@ func TestLoginEscapesPasswordAndPersistsSession(t *testing.T) {
 	}))
 	defer s.Close()
 	a := testAgent(t)
-	a.bases = []string{s.URL}
+	a.client = s.Client()
+	a.bases = []string{"http://backup.invalid", s.URL}
 	_, err := a.login(context.Background(), map[string]any{"email": "me@example.com", "password": password})
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +97,81 @@ func TestLoginEscapesPasswordAndPersistsSession(t *testing.T) {
 	c, err := loadConfig(a.path)
 	if err != nil || c.Token != token || c.Email != "me@example.com" {
 		t.Fatalf("session not persisted: %v", err)
+	}
+}
+
+func TestPanelLoginUsesTemporaryTunnelBeforeLANIsEnabled(t *testing.T) {
+	a := testAgent(t)
+	a.bootstrapHeld = true
+	a.pathReady = func() bool { return true }
+	var visited []string
+	a.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "10.66.66.1:8000" {
+			t.Fatalf("login left the temporary tunnel: %s", r.URL.Host)
+		}
+		visited = append(visited, r.URL.Path)
+		w := httptest.NewRecorder()
+		switch r.URL.Path {
+		case "/api/auth/login":
+			_, _ = w.WriteString(`{"access_token":"one.two.three","refresh_token":"fixture"}`)
+		case "/api/users/me":
+			if r.Header.Get("Authorization") != "Bearer one.two.three" {
+				t.Fatal("profile request did not use the new session")
+			}
+			_, _ = w.WriteString(`{"email":"fixture@example.test"}`)
+		case "/api/vpn/device/register":
+			_, _ = w.WriteString(`{}`)
+		default:
+			t.Fatalf("unexpected request: %s", r.URL.Path)
+		}
+		return w.Result(), nil
+	})
+	if a.status().(map[string]any)["channel"] != true {
+		t.Fatal("live temporary channel not shown")
+	}
+	w := httptest.NewRecorder()
+	a.serveAPI(w, httptest.NewRequest("POST", "/cgi-bin/silent-api/login", strings.NewReader(`{"email":"fixture@example.test","password":"fixture-password"}`)))
+	if w.Code != 200 || a.cfg.Email != "fixture@example.test" || a.connected || len(visited) != 3 {
+		t.Fatalf("login HTTP %d: %s, calls %v", w.Code, w.Body, visited)
+	}
+	a.pathReady = func() bool { return false }
+	if a.status().(map[string]any)["channel"] != false {
+		t.Fatal("stale temporary channel reported ready")
+	}
+}
+
+func TestLoginDoesNotSendPasswordToPublicHTTP(t *testing.T) {
+	a := testAgent(t)
+	a.bases = []string{"http://backup.invalid"}
+	a.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Fatalf("login attempted public HTTP: %s", r.URL.Host)
+		return nil, nil
+	})
+	if _, err := a.login(t.Context(), map[string]any{"password": "fixture-password"}); err == nil {
+		t.Fatal("login succeeded without a secure API path")
+	}
+}
+
+func TestBootstrapProbeRequiresAccountAPIThroughTunnel(t *testing.T) {
+	for _, data := range []struct {
+		code int
+		body string
+		ok   bool
+	}{{401, `{"detail":"Not authenticated"}`, true}, {200, `{"status":"ok"}`, false}, {401, `<html>Denied</html>`, false}, {503, `{"detail":"unavailable"}`, false}} {
+		a := testAgent(t)
+		a.cfg.Token = "saved-fixture-token"
+		a.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method != "GET" || r.URL.String() != tunnelAPI+"/api/users/me" || r.Header.Get("Authorization") != "" {
+				t.Fatalf("unexpected unauthenticated account API probe: %s", r.URL)
+			}
+			w := httptest.NewRecorder()
+			w.WriteHeader(data.code)
+			_, _ = w.WriteString(data.body)
+			return w.Result(), nil
+		})
+		if err := a.probeBootstrapAPI(t.Context()); (err == nil) != data.ok {
+			t.Fatalf("probe HTTP %d body %s: %v", data.code, data.body, err)
+		}
 	}
 }
 
@@ -216,17 +292,18 @@ func TestPanelRootServesWithoutRedirectLoop(t *testing.T) {
 }
 
 func TestRejectedLoginClearsPriorSession(t *testing.T) {
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(401)
 		_, _ = w.Write([]byte(`{"detail":"denied"}`))
 	}))
 	defer s.Close()
 	a := testAgent(t)
+	a.client = s.Client()
 	a.cfg.Token = "old.token.value"
 	a.cfg.Email = "old@example.com"
 	a.bases = []string{s.URL}
 	_, err := a.login(context.Background(), map[string]any{"email": "new@example.com", "password": "wrong"})
-	if err == nil {
+	if failure, ok := err.(*apiError); !ok || failure.Code != http.StatusUnauthorized {
 		t.Fatal("accepted rejected login")
 	}
 	c, err := loadConfig(a.path)

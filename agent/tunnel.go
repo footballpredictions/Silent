@@ -51,6 +51,7 @@ func (a *Agent) disconnect() error {
 	}
 	a.mu.Lock()
 	a.connected = false
+	a.bootstrapHeld = false
 	a.upstream = nil
 	a.cfg.Reconnect = false
 	a.mu.Unlock()
@@ -382,13 +383,15 @@ func (a *Agent) tunnelReady() bool {
 // The caller already holds a.op.
 func (a *Agent) raiseBootstrap() {
 	a.mu.RLock()
-	if a.connected || a.bootstrapHeld {
-		a.mu.RUnlock()
+	connected, held, fp := a.connected, a.bootstrapHeld, a.cfg.Fingerprint
+	a.mu.RUnlock()
+	if connected || (held && a.apiPathReady()) {
 		a.panelLog("временный канал уже включён")
 		return
 	}
-	fp := a.cfg.Fingerprint
-	a.mu.RUnlock()
+	if held {
+		a.stopBootstrap()
+	}
 	a.panelLog("включается временный канал")
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
@@ -401,12 +404,36 @@ func (a *Agent) raiseBootstrap() {
 	}
 	if err = a.bringWG(ctx, wc, done); err != nil {
 		a.panelLog("временный канал не включился")
+		a.stopBootstrap()
+		return
+	}
+	probe, stop := context.WithTimeout(ctx, 8*time.Second)
+	err = a.probeBootstrapAPI(probe)
+	stop()
+	if err != nil {
+		a.panelLog("Временный канал поднят, API входа недоступен")
+		a.stopBootstrap()
 		return
 	}
 	a.mu.Lock()
 	a.bootstrapHeld = true
 	a.mu.Unlock()
 	a.panelLog("временный канал включён n=9")
+}
+
+// The caller holds a.op, and no main tunnel is active.
+func (a *Agent) stopBootstrap() {
+	a.mu.Lock()
+	a.bootstrapHeld = false
+	stop := a.stopTunnel
+	a.stopTunnel = nil
+	a.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_ = a.network(ctx, "down")
 }
 
 // raiseAccountChannel restarts the temporary channel after CALL IN changes the token.
@@ -421,22 +448,10 @@ func (a *Agent) raiseAccountChannel() {
 	defer a.op.Unlock()
 	a.mu.RLock()
 	busy = a.connected || a.connecting
-	stop := a.stopTunnel
 	a.mu.RUnlock()
 	if busy {
 		return
 	}
-	if stop != nil {
-		a.mu.Lock()
-		if a.stopTunnel != nil {
-			a.stopTunnel()
-			a.stopTunnel = nil
-		}
-		a.bootstrapHeld = false
-		a.mu.Unlock()
-	}
-	down, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	_ = a.network(down, "down")
-	cancel()
+	a.stopBootstrap()
 	a.raiseBootstrap()
 }

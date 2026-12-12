@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -57,15 +58,40 @@ func (a *Agent) apiBases() []string {
 	connected := a.connected
 	held := a.bootstrapHeld
 	a.mu.RUnlock()
-	bases := append([]string(nil), a.bases...)
-	ready := a.tunnelReady
-	if a.pathReady != nil {
-		ready = a.pathReady
-	}
-	if (connected || held) && ready() {
+	if (connected || held) && a.apiPathReady() {
 		return []string{tunnelAPI}
 	}
-	return bases
+	return append([]string(nil), a.bases...)
+}
+
+func (a *Agent) apiPathReady() bool {
+	if a.pathReady != nil {
+		return a.pathReady()
+	}
+	return a.tunnelReady()
+}
+
+func (a *Agent) probeBootstrapAPI(ctx context.Context) error {
+	// A standby cell can answer /api/health even when it cannot reach accounts.
+	// Probe the profile route without sending any account credentials.
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tunnelAPI+"/api/users/me", nil)
+	if err != nil {
+		return err
+	}
+	res, err := a.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	var response struct {
+		Detail string `json:"detail"`
+	}
+	if res.StatusCode != http.StatusUnauthorized ||
+		json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&response) != nil ||
+		response.Detail != "Not authenticated" {
+		return errors.New("API временного канала не подтвердил готовность")
+	}
+	return nil
 }
 
 func (a *Agent) callBases(ctx context.Context, bases []string, method, path string, body any) (json.RawMessage, error) {
@@ -138,8 +164,13 @@ func (a *Agent) login(ctx context.Context, body map[string]any) (any, error) {
 			_ = a.persist()
 		}
 	}()
-	raw, err := a.call(ctx, "POST", "/api/auth/login", body)
+	// Login credentials may leave the router only through WireGuard or verified HTTPS.
+	bases := slices.DeleteFunc(a.apiBases(), func(base string) bool {
+		return base != tunnelAPI && !strings.HasPrefix(base, "https://")
+	})
+	raw, err := a.callBases(ctx, bases, "POST", "/api/auth/login", body)
 	if err != nil {
+		a.logLoginFailure("авторизация", err)
 		return nil, err
 	}
 	var v struct {
@@ -152,13 +183,14 @@ func (a *Agent) login(ctx context.Context, body map[string]any) (any, error) {
 	a.mu.Lock()
 	a.cfg.Token, a.cfg.RefreshToken = v.Access, v.Refresh
 	a.mu.Unlock()
-	profile, err := a.call(ctx, "GET", "/api/users/me", nil)
+	profile, err := a.callBases(ctx, bases, "GET", "/api/users/me", nil)
 	if err != nil {
-		a.mu.Lock()
-		a.cfg.Token, a.cfg.RefreshToken, a.cfg.Email = "", "", ""
-		a.mu.Unlock()
-		_ = a.persist()
-		return nil, err
+		a.logLoginFailure("загрузка профиля", err)
+		var rejection *apiError
+		if errors.As(err, &rejection) {
+			return nil, err
+		}
+		return nil, errors.New("Вход подтверждён, но профиль недоступен. Повторите попытку")
 	}
 	var p struct {
 		Email string `json:"email"`
@@ -173,8 +205,17 @@ func (a *Agent) login(ctx context.Context, body map[string]any) (any, error) {
 		return nil, err
 	}
 	committed = true
-	_, _ = a.call(ctx, "POST", "/api/vpn/device/register", a.deviceBody())
+	_, _ = a.callBases(ctx, bases, "POST", "/api/vpn/device/register", a.deviceBody())
 	return map[string]any{"email": p.Email, "profile": profile, "lan_ip": a.cfg.LANIP, "lan_url": a.lanURL(), "router_name": "Keenetic " + a.model, "connected": a.isConnected()}, nil
+}
+
+func (a *Agent) logLoginFailure(stage string, err error) {
+	var rejection *apiError
+	if errors.As(err, &rejection) {
+		a.panelLog(fmt.Sprintf("Вход: %s, ответ API %d", stage, rejection.Code))
+		return
+	}
+	a.panelLog("Вход: " + stage + ", API недоступен")
 }
 
 func (a *Agent) callSession(ctx context.Context, method, path string, body any) (json.RawMessage, error) {

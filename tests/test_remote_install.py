@@ -5,11 +5,11 @@ import subprocess
 import tempfile
 import unittest
 
-from test_network import BASH, ROOT, posix
+from test_network import BASH, ROOT
 
 
 class RemoteInstallTests(unittest.TestCase):
-    def run_install(self, free=100000, memory="MemAvailable: 32768 kB", after=None):
+    def run_install(self, free=100000, memory="MemAvailable: 32768 kB", after=None, build_id="a" * 64):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             opt = base / "opt"
@@ -19,6 +19,7 @@ class RemoteInstallTests(unittest.TestCase):
             info = {"size": 1048576, "unpacked_size": 2097152}
             (base / "manifest").write_text(json.dumps({"keenetic": {"arches": {
                 "armv7": {"size": 100, "unpacked_size": 100}, "aarch64": info}}}, indent=2))
+            (base / "build-id").write_text(build_id)
             commands = {
                 "id": "echo 0",
                 "uname": "echo aarch64",
@@ -29,6 +30,8 @@ class RemoteInstallTests(unittest.TestCase):
                     *) echo archive >> actions; exit 42 ;;
                 esac''',
                 "jq": '''case "$*" in
+                    *'test('*|*'match('*|*'sub('*) echo 'jq was compiled without ONIGURUMA regex' >&2; exit 5 ;;
+                    *".build_id "*) cat build-id ;;
                     *".size "*) echo 1048576 ;;
                     *".unpacked_size "*) echo 2097152 ;;
                     *".version "*) echo 1.0.179 ;;
@@ -41,7 +44,7 @@ class RemoteInstallTests(unittest.TestCase):
                 target.write_text("#!/bin/sh\n" + body + "\n", newline="\n")
                 target.chmod(0o755)
             script = (ROOT / "remote-install.sh").read_text(encoding="utf-8")
-            script = script.replace("/opt", posix(opt)).replace("/proc/meminfo", "meminfo")
+            script = script.replace("/opt", "./opt").replace("/proc/meminfo", "meminfo")
             result = subprocess.run([BASH, "-c", script], cwd=base, capture_output=True,
                                     text=True, encoding="utf-8", timeout=10)
             self.assertFalse(list(opt.glob("share/silent-keenetic-install.*")))
@@ -67,6 +70,14 @@ class RemoteInstallTests(unittest.TestCase):
         self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
         self.assertIn("Памяти достаточно", result.stdout)
         self.assertEqual(actions, ["opkg", "opkg", "archive"])
+
+    def test_entware_without_regex_still_rejects_invalid_build_id(self):
+        for value in ("", "a" * 63, "b" * 65, "a" * 63 + "G", "a" * 31 + "\n" + "b" * 32):
+            with self.subTest(value=value):
+                result, actions = self.run_install(build_id=value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("build_id", result.stderr)
+                self.assertNotIn("archive", actions)
 
     def test_packages_can_reduce_available_space(self):
         result, actions = self.run_install(after=1024)

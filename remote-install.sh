@@ -93,7 +93,13 @@ size=$(jq -r '.size' "$STAGE/info.json")
 unpacked=$(jq -r '.unpacked_size' "$STAGE/info.json")
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || exit 1
 printf '%s\n' "$sha" | grep -Eq '^[0-9a-f]{64}$' || exit 1
-jq -e --arg arch "$slot" '.platform=="keenetic" and .arch==$arch and (.build_id|test("^[0-9a-f]{64}$")) and (.size|type)=="number" and .size>0 and .size<=67108864 and (.unpacked_size|type)=="number" and .unpacked_size>0 and .unpacked_size<=268435456' "$STAGE/info.json" >/dev/null
+# Entware jq may omit Oniguruma. Validate the hex alphabet in ash.
+build=$(jq -r '.build_id' "$STAGE/info.json")
+case "$build" in
+    *[!0123456789abcdef]*|'') echo 'Некорректный build_id пакета Keenetic.' >&2; exit 1 ;;
+esac
+[ "${#build}" -eq 64 ] || { echo 'Некорректная длина build_id пакета Keenetic.' >&2; exit 1; }
+jq -e --arg arch "$slot" --arg build "$build" '.platform=="keenetic" and .arch==$arch and .build_id==$build and (.size|type)=="number" and .size>0 and .size<=67108864 and (.unpacked_size|type)=="number" and .unpacked_size>0 and .unpacked_size<=268435456' "$STAGE/info.json" >/dev/null
 sv_preflight "$size" "$unpacked"
 url="https://github.com/silentvpn3/silentvpn3.github.io/releases/download/v$version/silent-vpn-keenetic-$version-$slot.tar.gz"
 echo "Keenetic: скачивание $slot, версия $version"
@@ -109,6 +115,6 @@ awk 'substr($0,1,1)!="-" {bad=1} END {exit bad}' "$STAGE/modes"
 tar -xzf "$STAGE/package.tar.gz" -C "$STAGE"
 work="$STAGE/$prefix"
 [ "$(cat "$work/ARCH")" = "$slot" ] && [ "$(cat "$work/VERSION")" = "$version" ] || { echo 'Неверный ARCH/VERSION'; exit 1; }
-jq -e --arg arch "$slot" --arg version "$version" --arg build "$(jq -r .build_id "$STAGE/info.json")" '.schema_version==1 and .platform=="keenetic" and .arch==$arch and .version==$version and .build_id==$build' "$work/PACKAGE.json" >/dev/null
+jq -e --arg arch "$slot" --arg version "$version" --arg build "$build" '.schema_version==1 and .platform=="keenetic" and .arch==$arch and .version==$version and .build_id==$build' "$work/PACKAGE.json" >/dev/null
 sh "$work/install.sh" --no-deps
 echo 'Готово. Временные файлы установки удаляются.'

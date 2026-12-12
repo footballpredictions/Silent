@@ -201,7 +201,7 @@ func TestUpdateTransactionPreservesVPNUntilVerificationAndCleansBeforeRestart(t 
 			}
 			a := testAgent(t)
 			a.root = t.TempDir()
-			_ = os.WriteFile(filepath.Join(a.root, "silent-keenetic"), []byte("old runtime"), 0600)
+			_ = os.WriteFile(filepath.Join(a.root, "silent-keenetic"), make([]byte, 2<<20), 0600)
 			a.cfg.Token = "private-token"
 			a.cfg.Reconnect = true
 			if err := a.persist(); err != nil {
@@ -236,7 +236,7 @@ func TestUpdateTransactionPreservesVPNUntilVerificationAndCleansBeforeRestart(t 
 				if scenario == "low_ram" && len(steps) > 1 {
 					return 0, nil
 				}
-				return 1 << 30, nil
+				return uint64(u.UnpackedSize + (8 << 20)), nil
 			}}
 			err := a.applyUpdate(context.Background(), u, env)
 			if (err == nil) != (scenario == "success") {

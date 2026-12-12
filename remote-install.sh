@@ -14,15 +14,78 @@ case "$(uname -m)" in
     i386|i486|i586|i686) slot=i386 ;;
     *) echo 'CPU не поддерживается'; exit 1 ;;
 esac
-/opt/bin/opkg update
-/opt/bin/opkg install jq ca-bundle wget-ssl ip-full ipset iptables
-for cmd in jq wget sha256sum tar; do command -v "$cmd" >/dev/null || { echo "Не найдена команда $cmd"; exit 1; }; done
+
+# Read only the size hints before installing a JSON tool. The download still
+# requires full metadata validation with the platform's JSON tool below.
+sv_preview_sizes() {
+	awk -v platform="$1" -v cpu="$2" '
+		{ gsub(/[[:space:]]/, ""); doc = doc $0 }
+		function enter(key,    marker, pos) {
+			marker = "\"" key "\":{"
+			pos = index(doc, marker)
+			if (!pos) exit 1
+			doc = substr(doc, pos + length(marker))
+		}
+		END {
+			enter(platform)
+			# The per-architecture records are flat objects. Stop at this
+			# platform before selecting the CPU shared with another platform.
+			sub(/}}.*/, "", doc)
+			enter("arches"); enter(cpu)
+			sub(/}.*/, "", doc)
+			n = split(doc, fields, ",")
+			for (i = 1; i <= n; i++) {
+				if (fields[i] ~ /^"size":[1-9][0-9]*$/) size = substr(fields[i], 8) + 0
+				if (fields[i] ~ /^"unpacked_size":[1-9][0-9]*$/) unpacked = substr(fields[i], 17) + 0
+			}
+			if (size <= 0 || size > 67108864 || unpacked <= 0 || unpacked > 268435456) exit 1
+			printf "%.0f %.0f\n", size, unpacked
+		}' "$3"
+}
+
+sv_require_memory() {
+	local label="$1" free="$2" needed="$3"
+	case "$free" in ''|*[!0-9]*) echo "Не удалось проверить объём памяти ($label). Установка остановлена." >&2; return 1 ;; esac
+	if [ "$free" -lt "$needed" ]; then
+		LC_ALL=C awk -v label="$label" -v free="$free" -v need="$needed" 'BEGIN {
+			printf "Недостаточно %s. Сейчас свободно %.1f МБ, нужно %.1f МБ. Установка остановлена.\n",
+				label, int(free * 10 / 1024) / 10, int((need * 10 + 1023) / 1024) / 10
+		}' >&2
+		return 1
+	fi
+}
+
+sv_ram() {
+	local available
+	available="$(awk '/^MemAvailable:/ {a=$2; found=1} /^MemFree:/ {f=$2} END {print found ? a : f}' /proc/meminfo)" || available=""
+	sv_require_memory 'оперативной памяти' "$available" "$1"
+}
+
+sv_preflight() {
+    local needed free
+    needed=$(( ($1 + $2 * 2 + 1023) / 1024 + 8192 ))
+    free=$(df -Pk "$STAGE" | awk 'END {print $4}')
+    sv_require_memory 'места на накопителе Entware (/opt)' "$free" "$needed" || return 1
+    sv_ram 32768
+}
+
+echo 'Проверяем место на накопителе Entware и оперативную память…'
 mkdir -p /opt/share
 STAGE=$(mktemp -d /opt/share/silent-keenetic-install.XXXXXX)
 cleanup() { [ -z "${STAGE:-}" ] || rm -rf "$STAGE"; }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-wget -q -O "$STAGE/releases.json" https://silentvpn3.github.io/releases.json
+wget -q -O "$STAGE/releases.json" https://silentvpn3.github.io/releases.json || {
+    echo 'Не удалось скачать список сборок. Проверьте интернет, дату и сертификаты Entware.' >&2; exit 1
+}
+sizes=$(sv_preview_sizes keenetic "$slot" "$STAGE/releases.json") || {
+    echo "Не удалось определить размер пакета Keenetic для $slot." >&2; exit 1
+}
+sv_preflight "${sizes% *}" "${sizes#* }"
+echo 'Памяти достаточно. Начинаем установку.'
+/opt/bin/opkg update
+/opt/bin/opkg install jq ca-bundle wget-ssl ip-full ipset iptables
+for cmd in jq wget sha256sum tar; do command -v "$cmd" >/dev/null || { echo "Не найдена команда $cmd"; exit 1; }; done
 jq -e --arg arch "$slot" '.keenetic.arches[$arch]' "$STAGE/releases.json" > "$STAGE/info.json"
 version=$(jq -r '.version' "$STAGE/info.json")
 sha=$(jq -r '.sha256' "$STAGE/info.json")
@@ -31,11 +94,7 @@ unpacked=$(jq -r '.unpacked_size' "$STAGE/info.json")
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || exit 1
 printf '%s\n' "$sha" | grep -Eq '^[0-9a-f]{64}$' || exit 1
 jq -e --arg arch "$slot" '.platform=="keenetic" and .arch==$arch and (.build_id|test("^[0-9a-f]{64}$")) and (.size|type)=="number" and .size>0 and .size<=67108864 and (.unpacked_size|type)=="number" and .unpacked_size>0 and .unpacked_size<=268435456' "$STAGE/info.json" >/dev/null
-needed=$(( (size+unpacked*2+1023)/1024+8192 ))
-free=$(df -Pk "$STAGE" | awk 'END {print $4}')
-[ "$free" -ge "$needed" ] || { echo "Недостаточно места на накопителе Entware: нужно ${needed} KB"; exit 1; }
-available=$(awk '/^MemAvailable:/ {a=$2} /^MemFree:/ {f=$2} END {print a ? a : f}' /proc/meminfo)
-[ "$available" -ge 32768 ] || { echo 'Для установки нужно от 32 МБ свободной RAM'; exit 1; }
+sv_preflight "$size" "$unpacked"
 url="https://github.com/silentvpn3/silentvpn3.github.io/releases/download/v$version/silent-vpn-keenetic-$version-$slot.tar.gz"
 echo "Keenetic: скачивание $slot, версия $version"
 wget -O "$STAGE/package.tar.gz" "$url"

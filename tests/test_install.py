@@ -51,7 +51,11 @@ class InstallTests(unittest.TestCase):
         return subprocess.run([BASH,'-c','export PATH="$SVK_TEST_PATH"\nexec /bin/bash "$@"','installer',posix(self.installer),*args],env={**self.env,**extra},capture_output=True,text=True,encoding='utf-8')
     def commands(self): return self.log.read_text() if self.log.exists() else ''
     def test_manual_upgrade_preserves_account_password_and_reconnect(self):
-        result=self.invoke('--no-deps');self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        (self.dest/'spass').write_bytes(b'x' * (2 << 20))
+        result=self.invoke('--no-deps', SVK_TEST_FREE='5120')
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertFalse((self.opt/'var/backups').exists())
+        self.assertFalse(list(self.dest.parent.glob('.svk-swap.*')))
         self.assertEqual((self.config/'config.json').read_bytes(),self.secret)
         self.assertEqual((self.dest/'spass').read_text(),'#!/bin/sh\n# new transport\n')
         self.assertIn('service stop',self.commands());self.assertIn('service start',self.commands())
@@ -63,14 +67,16 @@ class InstallTests(unittest.TestCase):
         self.assertEqual((self.dest/'spass').read_text(),'#!/bin/sh\n# old transport\n')
         self.assertEqual((self.config/'config.json').read_bytes(),self.secret)
         self.assertIn('service start',self.commands())
-    def test_ota_defers_restart_and_places_backup_with_payload(self):
+    def test_ota_defers_restart_and_drops_previous_files(self):
         result=self.invoke('--ota');self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertNotIn('service start',self.commands());self.assertNotIn('service stop',self.commands())
-        self.assertTrue((self.stage/'.rollback/runtime/spass').exists())
+        self.assertFalse((self.stage/'.rollback').exists())
+        self.assertFalse(list(self.dest.parent.glob('.svk-swap.*')))
         self.assertFalse((self.opt/'var/backups').exists())
     def test_space_failure_does_not_stop_or_modify_old_client(self):
         old=(self.dest/'silent-keenetic').read_bytes()
         result=self.invoke('--no-deps',SVK_TEST_FREE='1');self.assertNotEqual(result.returncode,0)
+        self.assertRegex(result.stderr, r'свободно 1 КБ, нужно \d+ КБ')
         self.assertEqual(self.commands(),'')
         self.assertEqual((self.dest/'silent-keenetic').read_bytes(),old)
         self.assertEqual((self.config/'config.json').read_bytes(),self.secret)

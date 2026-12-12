@@ -65,51 +65,51 @@ if [ ! -f "$CONFIG" ]; then
 fi
 for path in "$DEST" /opt/etc/silent-keenetic /opt/etc/init.d /opt/etc/ndm/netfilter.d; do mkdir -p "$path"; done
 needed=$(du -sk "$ROOT/bin/$SLOT" "$ROOT/files" | awk '{n+=$1} END {print n+4096}')
-old=$(du -sk "$DEST" /opt/etc/silent-keenetic | awk '{n+=$1} END {print n}')
 free=$(df -Pk "$DEST" | awk 'END {print $4}')
 required=$needed
-[ "$OTA" = 1 ] || required=$((needed+old))
-[ "$free" -ge "$required" ] || { echo 'Недостаточно места для установки и отката'; exit 1; }
-BACKUP=''
+case "$free" in ''|*[!0-9]*) echo 'Не удалось проверить место на накопителе Entware.' >&2; exit 1 ;; esac
+[ "$free" -ge "$required" ] || {
+    echo "Недостаточно места для установки. Сейчас свободно $free КБ, нужно $required КБ. Установка остановлена." >&2
+    exit 1
+}
+# Keep the original inodes only until the replacement passes --check.
+# Renaming within /opt/lib costs no extra copy, including for panel updates.
+SWAP=''
 STOPPED=0
 MODIFIED=0
 rollback() {
     code=$?
-    [ "$code" = 0 ] && return
-    trap - EXIT
+    trap - EXIT HUP INT TERM
     set +e
-    echo 'Установка не завершена; очищаю частичную установку.' >&2
-    if [ "$MODIFIED" = 1 ] && [ -d "$BACKUP/runtime" ]; then
-        [ ! -x "$DEST/silent-keenetic" ] || "$DEST/silent-keenetic" --cleanup
-        # Remove only new runtime files absent in the previous version.
-        for name in VERSION ARCH PACKAGE.json ru-vpn.domains; do
-            [ -e "$BACKUP/runtime/$name" ] || rm -f "$DEST/$name"
-        done
-        for file in "$BACKUP/runtime/"*; do
-            cp -a "$file" "$DEST/$(basename "$file").rollback" && mv -f "$DEST/$(basename "$file").rollback" "$DEST/$(basename "$file")"
-        done
-        # Config was never overwritten; shutdown may have refreshed the token.
-        [ ! -f "$BACKUP/S99silent-keenetic" ] || cp "$BACKUP/S99silent-keenetic" /opt/etc/init.d/
-        [ ! -f "$BACKUP/100-silent-keenetic.sh" ] || cp "$BACKUP/100-silent-keenetic.sh" /opt/etc/ndm/netfilter.d/
-        echo "Предыдущая версия восстановлена из $BACKUP" >&2
-    elif [ "$MODIFIED" = 1 ]; then
-        rm -f /opt/etc/init.d/S99silent-keenetic /opt/etc/ndm/netfilter.d/100-silent-keenetic.sh
-        rm -rf /opt/lib/silent-keenetic
-        echo "Конфигурация сохранена: $CONFIG" >&2
+    if [ "$code" != 0 ]; then
+        if [ "$MODIFIED" = 1 ]; then
+            [ ! -x "$DEST/silent-keenetic" ] || "$DEST/silent-keenetic" --cleanup
+            if [ -n "$SWAP" ] && [ -d "$SWAP/runtime" ]; then
+                if [ -d "$DEST" ]; then mv "$DEST" "$SWAP/failed" || exit 1; fi
+                mv "$SWAP/runtime" "$DEST" || { echo "Не удалось восстановить файлы из $SWAP" >&2; exit 1; }
+                [ ! -f "$SWAP/S99silent-keenetic" ] || cp "$SWAP/S99silent-keenetic" /opt/etc/init.d/
+                [ ! -f "$SWAP/100-silent-keenetic.sh" ] || cp "$SWAP/100-silent-keenetic.sh" /opt/etc/ndm/netfilter.d/
+                echo 'Предыдущая версия восстановлена.' >&2
+            elif [ -z "$SWAP" ]; then
+                rm -f /opt/etc/init.d/S99silent-keenetic /opt/etc/ndm/netfilter.d/100-silent-keenetic.sh
+                rm -rf /opt/lib/silent-keenetic
+            fi
+        fi
+        if [ "$STOPPED" = 1 ]; then /opt/etc/init.d/S99silent-keenetic start; fi
     fi
-    if [ "$OTA" = 0 ] && [ "$STOPPED" = 1 ] && [ -x /opt/etc/init.d/S99silent-keenetic ]; then /opt/etc/init.d/S99silent-keenetic start; fi
+    [ -z "$SWAP" ] || rm -rf "$SWAP"
     exit "$code"
 }
 trap rollback EXIT
 trap 'exit 1' HUP INT TERM
 if [ -f "$DEST/silent-keenetic" ]; then
+    SWAP=$(mktemp -d /opt/lib/.svk-swap.XXXXXX)
+    [ ! -f /opt/etc/init.d/S99silent-keenetic ] || cp /opt/etc/init.d/S99silent-keenetic "$SWAP/"
+    [ ! -f /opt/etc/ndm/netfilter.d/100-silent-keenetic.sh ] || cp /opt/etc/ndm/netfilter.d/100-silent-keenetic.sh "$SWAP/"
     if [ "$OTA" = 0 ]; then STOPPED=1; /opt/etc/init.d/S99silent-keenetic stop; fi
-    if [ "$OTA" = 1 ]; then BACKUP="$ROOT/.rollback"; else mkdir -p /opt/var/backups; BACKUP=$(mktemp -d /opt/var/backups/silent-keenetic-XXXXXX); fi
-    mkdir -p "$BACKUP"
-    cp -a "$DEST" "$BACKUP/runtime"
-    cp -a /opt/etc/silent-keenetic "$BACKUP/config"
-    [ ! -f /opt/etc/init.d/S99silent-keenetic ] || cp /opt/etc/init.d/S99silent-keenetic "$BACKUP/"
-    [ ! -f /opt/etc/ndm/netfilter.d/100-silent-keenetic.sh ] || cp /opt/etc/ndm/netfilter.d/100-silent-keenetic.sh "$BACKUP/"
+    MODIFIED=1
+    mv "$DEST" "$SWAP/runtime"
+    mkdir "$DEST"
 fi
 MODIFIED=1
 # Atomic replacement permits a detached old updater to keep running its inode.

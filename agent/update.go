@@ -326,38 +326,24 @@ func runUpdateWorker(path, root string) (err error) {
 	return a.applyUpdate(ctx, offer, updateEnvironment{TempBase: "/tmp", Service: "/opt/etc/init.d/S99silent-keenetic", DiskFree: diskFree, MemFree: memoryAvailable})
 }
 
-func treeSize(root string) (int64, error) {
-	var size int64
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("Ссылка в runtime")
-		}
-		if !d.IsDir() {
-			info, e := d.Info()
-			if e != nil {
-				return e
-			}
-			size += info.Size()
-		}
-		return nil
-	})
-	return size, err
-}
 func enoughSpace(env updateEnvironment, path string, bytes int64, ram bool) error {
 	if bytes < 0 {
 		return fmt.Errorf("Некорректный размер")
 	}
 	free, err := env.DiskFree(path)
-	if err != nil || free < uint64(bytes) {
-		return fmt.Errorf("Недостаточно места")
+	if err != nil {
+		return fmt.Errorf("Не удалось проверить свободное место")
+	}
+	if free < uint64(bytes) {
+		return fmt.Errorf("Недостаточно места. Свободно %.1f МБ, нужно %.1f МБ", float64(free)/(1<<20), float64(bytes)/(1<<20))
 	}
 	if ram {
 		free, err = env.MemFree()
-		if err != nil || free < uint64(bytes) {
-			return fmt.Errorf("Недостаточно памяти")
+		if err != nil {
+			return fmt.Errorf("Не удалось проверить оперативную память")
+		}
+		if free < uint64(bytes) {
+			return fmt.Errorf("Недостаточно оперативной памяти. Свободно %.1f МБ, нужно %.1f МБ", float64(free)/(1<<20), float64(bytes)/(1<<20))
 		}
 	}
 	return nil
@@ -425,15 +411,7 @@ func (a *Agent) applyUpdate(ctx context.Context, offer updateOffer, env updateEn
 	if err = scanPackage(payload, offer, ""); err != nil {
 		return err
 	}
-	backup, err := treeSize(a.root)
-	if err != nil {
-		return err
-	}
-	configSize, err := treeSize(filepath.Dir(a.path))
-	if err != nil {
-		return err
-	}
-	// Destination + rollback are checked before any running client is stopped.
+	// The installer swaps runtime directories on /opt without copying the old one.
 	if err = enoughSpace(env, a.root, offer.UnpackedSize+(4<<20), false); err != nil {
 		return err
 	}
@@ -443,13 +421,16 @@ func (a *Agent) applyUpdate(ctx context.Context, offer updateOffer, env updateEn
 		return err
 	}
 	// The compressed payload is already allocated in tmpfs; count it in RAM only.
-	need := offer.UnpackedSize + backup + configSize + (8 << 20)
+	need := offer.UnpackedSize + (8 << 20)
 	if err = enoughSpace(env, stage, need, false); err != nil {
 		return err
 	}
 	free, memErr := env.MemFree()
-	if memErr != nil || free < uint64(need) {
-		return fmt.Errorf("Недостаточно памяти после остановки VPN")
+	if memErr != nil {
+		return fmt.Errorf("Не удалось проверить оперативную память")
+	}
+	if free < uint64(need) {
+		return fmt.Errorf("Недостаточно оперативной памяти. Свободно %.1f МБ, нужно %.1f МБ", float64(free)/(1<<20), float64(need)/(1<<20))
 	}
 	if err = scanPackage(payload, offer, stage); err != nil {
 		return err

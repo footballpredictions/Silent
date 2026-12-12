@@ -141,7 +141,7 @@ cat "$response"
                 SV_API_OVERRIDE="",
                 SV_PUBLIC_API="https://89-125-188-100.nip.io",
                 SV_TUNNEL_API="http://10.66.66.1:8000",
-                SV_TEST_SUCCESS="http://87.58.213.193:9100/api/users/me",
+                SV_TEST_SUCCESS="https://89-125-188-100.nip.io/api/users/me",
             )
             script = r'''
 . "$SV_LIB/hive.sh"
@@ -157,6 +157,7 @@ wget() {
         esac
         shift
     done
+    printf '%s\n' "$url" >> "$SV_RUN/urls"
     [ "$url" = "$SV_TEST_SUCCESS" ] || return 1
     printf '{"ok":true}' > "$out"
 }
@@ -166,6 +167,7 @@ sv_hive_get /api/users/me >/dev/null
                 [SHELL, "-c", script], env=environment, text=True,
                 capture_output=True, timeout=10, check=True,
             )
+            self.assertEqual((run / "urls").read_text().splitlines(), [environment["SV_TEST_SUCCESS"]])
             headers = (run / "headers").read_text().splitlines()
             self.assertEqual(headers, ["--header=Authorization: Bearer abc.def.ghi"])
 

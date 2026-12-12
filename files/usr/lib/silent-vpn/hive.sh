@@ -10,9 +10,22 @@ sv_hive_post() {
 	printf '%s' "$json" > "$tmp"
 	out="$(mktemp "$SV_RUN/out.XXXXXX")"
 	code="000"
+	# Older tabs may submit while /gate is still setting up the route.
+	case "$path" in
+		/api/auth/*)
+			if [ -d "$SV_RUN/gate.lock" ]; then
+				sv_gate_wait || {
+					rm -f "$tmp"
+					echo 000 > "$SV_RUN/http.code"
+					echo '{"detail":"Канал ещё включается. Повторите попытку."}' > "$out"
+					echo "$out"
+					return
+				}
+			fi ;;
+	esac
 	for base in $(sv_api_bases); do
 		: > "$out"
-		to="$(sv_hive_timeout_for "$base")"
+		to="$(sv_hive_timeout_for "$base" "$path")"
 		if [ "$path" = /api/payments/init ] && [ "$base" != "$SV_TUNNEL_API" ]; then
 			code="$(sv_hive_wget POST "${base}/api/payments/preview" "$tmp" "$out" "$to")"
 			case "$code" in
@@ -30,6 +43,12 @@ sv_hive_post() {
 	rm -f "$tmp"
 	case "$code" in 000|5*) printf '%s\n' '{"detail":"Сервер временно недоступен. Повторите попытку."}' > "$out" ;; esac
 	echo "$code" > "$SV_RUN/http.code"
+	if [ "$path" = /api/auth/login ] && [ "$code" = 000 ] &&
+		[ "$base" = "$SV_TUNNEL_API" ] && [ -f "$SV_RUN/bootstrap" ] &&
+		[ ! -f "$SV_RUN/connected" ] && [ ! -f "$SV_RUN/connecting" ]; then
+		touch "$SV_RUN/gate.stale"
+		sv_log "gate failed login_api"
+	fi
 	if [ "$path" = /api/vpn/connect ]; then
 		case "$code" in 000|[1-5][0-9][0-9]) sv_log "connect api $code" ;; esac
 	fi
@@ -44,7 +63,7 @@ sv_hive_get() {
 	code="000"
 	for base in $(sv_api_bases); do
 		: > "$out"
-		to="$(sv_hive_timeout_for "$base")"
+		to="$(sv_hive_timeout_for "$base" "$path")"
 		code="$(sv_hive_wget GET "${base}${path}" "" "$out" "$to")"
 		case "$code" in
 			2*|4*) [ ! -s "$out" ] || break ;;
@@ -59,6 +78,7 @@ sv_hive_wget() {
 	local method="$1" url="$2" body="$3" out="$4" timeout="${5:-20}"
 	local token st errf err code
 	token="$(sv_token)"
+	sv_request_allowed "$url" "$token" || { echo 000; return; }
 	errf="$(mktemp "$SV_RUN/wget.XXXXXX")"
 	# One quoted header. `wget $args` splits "Bearer <token>" into extra words, so /me comes back unsigned.
 	# stderr is kept: uclient-fetch drops the body on HTTP 4xx, and the status is only in that line.
@@ -130,6 +150,7 @@ sv_hive_method() {
 	for base in $(sv_api_bases); do
 		: > "$out"
 		to="$(sv_hive_timeout_for "$base")"
+		sv_request_allowed "$base$path" "$token" || continue
 		errf="$(mktemp "$SV_RUN/wget.XXXXXX")"
 		if [ -n "$tmp" ]; then
 			wget -O "$out" --timeout="$to" --method="$method" \

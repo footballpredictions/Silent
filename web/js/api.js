@@ -29,6 +29,16 @@ async function send(path, options = {}) {
   return data;
 }
 
+async function channelRequest(path, options, timeout) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    return await send(path, { ...options, signal: controller.signal, cache: "no-store" });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function formatDetail(detail) {
   if (!detail) return "";
   if (typeof detail === "string") return detail;
@@ -40,14 +50,14 @@ export const api = {
   updateCheck: () => send("/update-check", { cache: "no-store" }),
   updateStatus: () => send("/update-status", { cache: "no-store" }),
   updateStart: () => send("/update-start", { method: "POST", body: "{}" }),
-  status: () => send("/status"),
+  status: () => channelRequest("/status", {}, 10000),
   theme: () => send("/theme"),
   login: (email, password) => send("/login", { method: "POST", body: JSON.stringify({ email, password }) }),
   register: (email, password, referral_or_promo) =>
     send("/register", { method: "POST", body: JSON.stringify({ email, password, referral_or_promo }) }),
   forgot: (email) => send("/forgot", { method: "POST", body: JSON.stringify({ email }) }),
   logout: () => send("/logout", { method: "POST", body: "{}" }),
-  gate: () => send("/gate", { method: "POST", body: "{}" }),
+  gate: () => channelRequest("/gate", { method: "POST", body: "{}" }, 65000),
   callIn: (token) => send("/call-in", { method: "POST", body: JSON.stringify({ token }) }),
   callInOff: () => send("/call-in", { method: "POST", body: JSON.stringify({ on: false }) }),
   callInStatus: () => send("/call-in", { cache: "no-store" }),

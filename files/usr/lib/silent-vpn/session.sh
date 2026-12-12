@@ -74,6 +74,7 @@ sv_fetch_config() {
 }
 
 sv_bootstrap_up() {
+	rm -f "$SV_RUN/gate.stale"
 	touch "$SV_RUN/bootstrap"
 	SV_CONNECT_STAGE=transport
 	sv_cloak_start_bootstrap || return 1
@@ -116,6 +117,9 @@ sv_main_cloak_alive() {
 # `ip route get` waits on the firewall lock and held the launch bar.
 sv_login_channel_ready() {
 	local pid
+	if [ -f "$SV_RUN/bootstrap" ] && [ -f "$SV_RUN/gate.stale" ] && [ ! -f "$SV_RUN/connected" ]; then
+		return 1
+	fi
 	[ -f "$SV_RUN/path.up" ] || return 1
 	pid="$(cat "$SV_RUN/cloak.pid" 2>/dev/null)"
 	case "$pid" in ''|*[!0-9]*|0) return 1 ;; esac
@@ -183,6 +187,10 @@ sv_gate_up() {
 		sv_gate_release "$owner_pid"
 		echo '{"ready":true,"line":"канал уже включён"}'
 		return 0
+	fi
+	if [ -f "$SV_RUN/gate.stale" ] && [ -f "$SV_RUN/bootstrap" ] && [ ! -f "$SV_RUN/connected" ]; then
+		sv_bootstrap_down
+		rm -f "$SV_RUN/gate.stale"
 	fi
 	sv_log "включается временный канал"
 	if sv_bootstrap_up; then

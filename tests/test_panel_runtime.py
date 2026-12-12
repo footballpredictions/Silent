@@ -143,6 +143,45 @@ assert.equal(rows.length,3);
 assert.equal(rows[2].time,'10:00:07');
 ''')
 
+    def test_early_login_is_blocked_and_gate_retries_without_reload(self):
+        self.run_panel(r'''
+let launches=0, logins=0;
+const p=panel({tab:storage(),api:{
+  status:async()=>({channel:false,connected:false,session:false}),
+  gate:async()=>({ready:++launches===2}),
+  login:async()=>{logins++;return {profile};}
+}});
+await p.boot();
+assert.match(p.app.innerHTML, /type="submit"[^>]*disabled/);
+p.state.email=profile.email;p.state.password='fixture-password';
+await p.login();
+assert.equal(logins,0);
+await new Promise(resolve=>setTimeout(resolve,4500));
+assert.equal(p.state.channelReady,true);
+assert.equal(launches,2);
+assert.equal(logins,0);
+await p.login();assert.equal(logins,1);
+''')
+
+    def test_login_network_failure_rechecks_channel_without_replaying_credentials(self):
+        self.run_panel(r'''
+let attempts=0,ready=true;
+const p=panel({tab:storage(),api:{
+  status:async()=>({channel:ready,connected:false,session:false}),
+  gate:async()=>({ready}),
+  login:async()=>{attempts++; ready=false;throw new Error("Failed to fetch");}
+}});
+await p.boot();
+p.state.email=profile.email;p.state.password='fixture-password';
+await p.login();
+assert.equal(p.state.channelReady,false);
+ready=true;
+await new Promise(resolve=>setTimeout(resolve,2300));
+assert.equal(p.state.channelReady,true);
+assert.equal(attempts,1);
+assert.equal(p.state.password,'fixture-password');
+''')
+
     def run_panel(self, scenario):
         result = subprocess.run([NODE, "--input-type=module", "-e", HARNESS + scenario,
                                  ROOT.as_posix()], capture_output=True, text=True,

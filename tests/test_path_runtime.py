@@ -305,6 +305,58 @@ if sv_path_fw_seen; then echo ready; else echo incomplete; fi
 ''')
         self.assertEqual(verdict, ["ready"])
 
+    def test_authentication_waits_for_gate_and_never_uses_public_http(self):
+        events = self.run_shell(r'''
+SV_API_OVERRIDE=http://public.invalid
+sv_bootstrap_up() {
+    touch "$SV_RUN/start"
+    sleep 1
+    echo $$ > "$SV_RUN/cloak.pid"
+    touch "$SV_RUN/path.up"
+}
+wget() {
+    for arg in "$@"; do
+        case "$arg" in
+            http://*|https://*) echo "$arg" >> "$SV_RUN/attempts";;
+        esac
+    done
+    return 1
+}
+sv_gate_up >/dev/null &
+worker=$!
+while [ ! -e "$SV_RUN/start" ]; do sleep 0.05; done
+sv_hive_post /api/auth/login '{}' >/dev/null
+wait "$worker"
+rm -f "$SV_RUN/path.up"
+sv_hive_post /api/auth/register '{}' >/dev/null
+sv_hive_post /api/auth/refresh '{}' >/dev/null
+echo fixture > "$SV_VAR/access_token"
+sv_hive_get /api/users/me >/dev/null
+sv_hive_method DELETE /api/users/devices/id >/dev/null
+cat "$SV_RUN/attempts"
+''', library='session.sh')
+        self.assertEqual(events, ['http://10.66.66.1:8000/api/auth/login'])
+
+    def test_login_timeout_replaces_only_a_stale_temporary_channel(self):
+        events = self.run_shell(r'''
+echo $$ > "$SV_RUN/cloak.pid"
+touch "$SV_RUN/bootstrap" "$SV_RUN/path.up"
+sv_hive_wget() { echo 000; }
+sv_bootstrap_down() { echo stopped; rm -f "$SV_RUN/path.up"; }
+sv_bootstrap_up() { echo started; touch "$SV_RUN/path.up"; }
+sv_hive_post /api/auth/login '{}' >/dev/null
+sv_login_channel_ready && echo stale
+sv_gate_up
+sv_login_channel_ready || exit 1
+rm -f "$SV_RUN/bootstrap"
+touch "$SV_RUN/connected"
+sv_hive_post /api/auth/login '{}' >/dev/null
+sv_gate_up
+''', library="session.sh")
+        self.assertNotIn("stale", events)
+        self.assertEqual(events.count("stopped"), 1)
+        self.assertEqual(events.count("started"), 1)
+
     def test_simultaneous_login_gates_share_one_transport(self):
         events = self.run_shell(r'''
 . "$SV_LIB/common.sh"

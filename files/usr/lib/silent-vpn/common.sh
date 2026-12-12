@@ -32,6 +32,7 @@ sv_mkdir() {
 # Only known codes reach the status JSON and visible log, never raw command output.
 sv_connect_description() {
 	case "$1" in
+		login_api) echo "API входа не ответил. Повторный запуск канала" ;;
 		busy) echo "Временный канал ещё запускается" ;;
 		bootstrap) echo "Не удалось запустить временный канал" ;;
 		config) echo "Сервер не вернул настройки туннеля" ;;
@@ -245,7 +246,19 @@ sv_api_base() {
 	sv_api_bases | head -n1
 }
 
+# Never send passwords or session headers to a public cleartext endpoint.
+sv_request_allowed() {
+	case "$1" in
+		"$SV_TUNNEL_API"/*|https://*) return 0 ;;
+		*/api/auth/*) return 1 ;;
+	esac
+	[ -z "$2" ]
+}
+
 sv_hive_timeout_for() {
+	case "$1${2:-}" in
+		"$SV_TUNNEL_API"/api/auth/*|"$SV_TUNNEL_API"/api/users/me) echo 8; return ;;
+	esac
 	case "$1" in
 		*:9100*) echo 8 ;;
 		*10.66.66.1*) echo 3 ;;
@@ -458,6 +471,7 @@ sv_http() {
 	hdr="$(mktemp "$SV_RUN/hdr.XXXXXX")"
 	token="$(sv_token)"
 	for base in $(sv_api_bases); do
+		sv_request_allowed "$base$path" "$token" || continue
 		: > "$out"
 		url="${base}${path}"
 		to="$(sv_hive_timeout_for "$base")"

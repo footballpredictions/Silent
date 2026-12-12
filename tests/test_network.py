@@ -36,6 +36,9 @@ exit 0
 '''
         stub = stub.replace("exit 0\n", '''if [ "$name" = ip ]; then
     case " $* " in
+        *" -4 addr show dev br0 "*) echo 'inet 192.168.1.1/24' ;;
+        *" route show table 20513 "*) echo "${SVK_FIRST_ROUTE:-}" ;;
+        *" rule show "*) echo "${SVK_TEST_RULES:-}" ;;
         *" -o -4 addr show dev svkeen "*) echo '7: svkeen inet 10.66.66.2/32 scope global svkeen' ;;
         *" -4 route get 10.66.66.1 "*) echo "10.66.66.1 dev ${SVK_TEST_API_IF:-svkeen} src 10.66.66.2" ;;
     esac
@@ -49,8 +52,56 @@ exit 0
     def tearDown(self): self.tmp.cleanup()
     def invoke(self, op, *args, fail=False):
         env = dict(self.env); env["SVK_FAIL_DNAT"] = "1" if fail else "0"
-        return subprocess.run([BASH, posix(ROOT/"files/network.sh"), op, "br0", "192.168.1.1", "192.168.1.0/24", "8787", *args], env=env, capture_output=True, text=True, encoding="utf-8")
+        return subprocess.run([BASH, posix(getattr(self, "shell", ROOT/"files/network.sh")), op, "br0", "192.168.1.1", "192.168.1.0/24", "8787", *args], env=env, capture_output=True, text=True, encoding="utf-8")
     def commands(self): return self.log.read_text() if self.log.exists() else ""
+    def router_shell(self):
+        # Substitute only hardware prerequisites. ip, firewall and routes use the normal doubles.
+        script = (ROOT/"files/network.sh").read_text(encoding="utf-8")
+        for path in ("/dev/net/tun", "/proc/sys/net/ipv4/ip_forward", "/proc/sys/net/ipv4/conf/$IF/rp_filter"):
+            script = script.replace(path, posix(self.base / Path(path).name))
+        script = script.replace('[ -c ', '[ -f ').replace('$(id -u)', '0')
+        (self.base/"tun").touch()
+        (self.base/"ip_forward").write_text("1\n")
+        self.shell = self.base/"network.sh"
+        self.shell.write_text(script, encoding="utf-8", newline="\n")
+
+    def test_reconnect_with_previous_lan_route(self):
+        self.router_shell()
+        self.env['SVK_FIRST_ROUTE'] = '192.168.1.0/24 dev br0 scope link'
+        r = self.invoke('check')
+        self.assertEqual(r.returncode, 0, r.stdout+r.stderr)
+        r = self.invoke('prepare', '10.66.66.2/32')
+        self.assertEqual(r.returncode, 0, r.stdout+r.stderr)
+        self.assertEqual(self.invoke('up').returncode, 0)
+        self.assertEqual(self.invoke('ensure').returncode, 0)
+        self.assertEqual(self.invoke('down').returncode, 0)
+        log = self.commands()
+        self.assertIn("ip rule add pref 51 fwmark 0x53000000/0xff000000 table 20514", log)
+        self.assertIn("ip route del 192.168.1.0/24 dev br0 table 20514", log)
+        self.assertNotIn("table 20513", "\n".join(x for x in log.splitlines() if 'route show' not in x))
+        self.assertFalse((self.run/"table").exists())
+
+    def test_busy_table_and_referenced_table_are_untouched(self):
+        self.router_shell()
+        self.env['SVK_FIRST_ROUTE'] = 'default via 10.0.0.1 dev eth1'
+        self.env['SVK_TEST_RULES'] = '100: from all lookup 20514'
+        for op in ['check', 'down', 'prepare']:
+            r = self.invoke(op, '10.66.66.2/32')
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.run/"table").read_text().strip(), '20515')
+        self.assertEqual(self.invoke('down').returncode, 0)
+        for cmd in self.commands().splitlines():
+            if 'route show' not in cmd:
+                self.assertNotRegex(cmd, r'table 2051[34]\b')
+
+    def test_no_free_table_or_foreign_priority_fails_before_writes(self):
+        self.router_shell()
+        for rules in ['51: from all lookup 100', '\n'.join(f'100: from all lookup {t}' for t in range(20513,20529))]:
+            self.env['SVK_TEST_RULES'] = rules
+            self.assertNotEqual(self.invoke('prepare', '10.66.66.2/32').returncode, 0)
+            self.assertFalse((self.run/"table").exists())
+            self.assertNotIn("ip addr add", self.commands())
+
     def test_lan_only_policy_and_ipv6_guard(self):
         result = self.invoke("up"); self.assertEqual(result.returncode, 0, result.stderr)
         log = self.commands()
@@ -82,7 +133,7 @@ exit 0
         result = self.invoke("down"); self.assertEqual(result.returncode, 0, result.stderr)
         log = self.commands()
         self.assertIn("ip rule del pref 52 from 10.66.66.2/32 table 20513", log)
-        self.assertIn("ip route flush table 20513 dev svkeen", log)
+        self.assertIn("ip route del default dev svkeen table 20513", log)
         self.assertNotIn("iptables -F", log)
         self.assertNotIn("ip rule flush", log)
         self.assertNotIn("killall", log)
@@ -92,7 +143,7 @@ exit 0
         (self.run/"address").write_text("10.66.66.2/32\n")
         result=self.invoke("ensure"); self.assertEqual(result.returncode,0,result.stderr)
         log=self.commands()
-        self.assertIn("route replace default dev svkeen table 20513",log)
+        self.assertIn("route add default dev svkeen table 20513",log)
         self.assertIn("route replace 10.66.66.1/32 dev svkeen",log)
         self.assertIn("rule add pref 51",log)
         self.assertIn("rule add pref 52 from 10.66.66.2/32",log)

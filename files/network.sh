@@ -21,6 +21,42 @@ if [ "$OP" != check ]; then
     trap release EXIT
 fi
 
+# Persist only a validated number for this connection. Earlier builds used 20513.
+if [ -f "$RUN/table" ]; then
+    TABLE=$(cat "$RUN/table")
+    case "$TABLE" in 2051[3-9]|2052[0-8]) ;; *) echo 'Некорректный номер таблицы Silent VPN'; exit 1 ;; esac
+fi
+check_priorities() {
+    saved=$(cat "$RUN/address" 2>/dev/null || true)
+    if printf '%s\n' "$current" | awk -v t="$TABLE" -v src="${saved%/*}" '
+        $1 == "51:" || $1 == "52:" {
+            if ($NF != t || $(NF-1) != "lookup") bad=1
+            if ($1 == "51:" && $0 !~ /fwmark 0x53000000\/0xff000000 /) bad=1
+            if ($1 == "52:" && (src == "" || ($3 != src && $3 != src "/32"))) bad=1
+        } END {exit !bad}'; then
+        echo 'Приоритеты ip rule 51/52 заняты другим ПО'; return 1
+    fi
+}
+select_table() {
+    current=$(ip rule show) || return 1
+    check_priorities || return 1
+    candidate=20513
+    while [ "$candidate" -le 20528 ]; do
+        if ! printf '%s\n' "$current" | grep -Eq "(lookup|table)[[:space:]]+$candidate([[:space:]]|$)"; then
+            if routes=$(LC_ALL=C ip route show table "$candidate" 2>&1); then
+                if [ -z "$routes" ]; then TABLE=$candidate; return 0; fi
+            else
+                case "$routes" in
+                    *"FIB table does not exist"*) TABLE=$candidate; return 0 ;;
+                    *) echo "Не удалось проверить таблицу маршрутизации $candidate"; return 1 ;;
+                esac
+            fi
+        fi
+        candidate=$((candidate+1))
+    done
+    echo 'Нет свободной таблицы маршрутизации 20513–20528'; return 1
+}
+
 chain() {
     bin=$1; table=$2; name=$3
     "$bin" -w 2 -t "$table" -N "$name" 2>/dev/null || "$bin" -w 2 -t "$table" -S "$name" >/dev/null
@@ -91,7 +127,9 @@ rules() {
 cleanup() {
     failed=0
     # Detach LAN policy first. No broad ip rule/table/firewall flushes.
-    ip rule del pref 51 fwmark "$MARK" table "$TABLE" 2>/dev/null || true
+    if [ "$OP" = up ] || [ -f "$RUN/table" ] || [ -f "$RUN/active" ] || [ -f "$RUN/address" ]; then
+        ip rule del pref 51 fwmark "$MARK" table "$TABLE" 2>/dev/null || true
+    fi
     if [ -r "$RUN/address" ]; then
         old=$(cat "$RUN/address"); old=${old%/*}
         ip rule del pref 52 from "$old/32" table "$TABLE" 2>/dev/null || true
@@ -104,7 +142,14 @@ cleanup() {
     drop_chain iptables filter INPUT SVK_I || failed=1
     drop_chain ip6tables filter FORWARD SVK_V6 || failed=1
     ip route del 10.66.66.1/32 dev "$IF" 2>/dev/null || true
-    ip route flush table "$TABLE" dev "$IF" 2>/dev/null || true
+    if [ -f "$RUN/table" ] && [ -s "$RUN/lan-route" ]; then
+        read -r old_prefix old_lan < "$RUN/lan-route"
+        ip route del "$old_prefix" dev "$old_lan" table "$TABLE" 2>/dev/null || true
+    fi
+    if [ -f "$RUN/table" ] || [ -f "$RUN/address" ]; then
+        ip route del default dev "$IF" table "$TABLE" 2>/dev/null || true
+    fi
+    rm -f "$RUN/lan-route" "$RUN/table"
     ipset destroy svk_direct 2>/dev/null || true
     ipset destroy svk_vpn 2>/dev/null || true
     rm -f "$RUN/address" "$RUN/sets-reset"
@@ -115,12 +160,7 @@ check() {
     [ -c /dev/net/tun ] || { echo 'Нужен компонент TUN (например OpenVPN/IPsec) и /dev/net/tun'; return 1; }
     for bin in ip iptables ip6tables ipset ping; do command -v "$bin" >/dev/null || { echo "Нет $bin; установите зависимости Entware"; return 1; }; done
     ip -4 addr show dev "$LAN" | grep -F "inet $LAN_IP/" >/dev/null || { echo 'LAN IPv4 не принадлежит выбранному интерфейсу'; return 1; }
-    ip rule show >/dev/null
-    if ip rule show | awk '($1 == "51:" || $1 == "52:") && $0 !~ /lookup 20513/ {bad=1} END {exit !bad}'; then
-        echo 'Приоритеты ip rule 51/52 заняты другим ПО'; return 1
-    fi
-    foreign=$(ip route show table "$TABLE" 2>/dev/null | grep -v "dev $IF" || true)
-    [ -z "$foreign" ] || { echo 'Таблица маршрутизации 20513 занята'; return 1; }
+    select_table || return 1
     # iptables extension probes are read-only and detect missing modules early.
     iptables -w 2 -t mangle -S >/dev/null
     iptables -w 2 -t nat -S >/dev/null
@@ -130,13 +170,16 @@ check() {
 case "$OP" in
     check) check ;;
     prepare)
+        select_table || exit 1
+        printf '%s\n' "$TABLE" > "$RUN/table"
         printf '%s\n' "$ADDR" > "$RUN/address"
         ip addr add "$ADDR" dev "$IF"
         ip link set dev "$IF" mtu "$MTU" up
         # Only our new interface sysctl, no all/default/WAN mutation.
         echo 2 > "/proc/sys/net/ipv4/conf/$IF/rp_filter"
-        ip route replace default dev "$IF" table "$TABLE"
-        ip route replace "$PREFIX" dev "$LAN" table "$TABLE"
+        ip route add default dev "$IF" table "$TABLE"
+        ip route add "$PREFIX" dev "$LAN" table "$TABLE"
+        printf '%s %s\n' "$PREFIX" "$LAN" > "$RUN/lan-route"
         ip route add 10.66.66.1/32 dev "$IF"
         ip rule add pref 52 from "${ADDR%/*}/32" table "$TABLE"
         # DNS resolver sockets bind to WG's address + interface.
@@ -182,15 +225,21 @@ case "$OP" in
         ip -o -4 addr show dev "$IF" | grep -q ' inet ' || exit 1
         [ -r "$RUN/address" ] || exit 1
         address=$(cat "$RUN/address"); address=${address%/*}
-        ip route replace default dev "$IF" table "$TABLE"
-        ip route replace "$PREFIX" dev "$LAN" table "$TABLE"
-        ip route replace 10.66.66.1/32 dev "$IF"
         current=$(ip rule show)
-        if printf '%s\n' "$current" | awk '($1 == "51:" || $1 == "52:") && $0 !~ /lookup 20513/ {bad=1} END {exit !bad}'; then
-            echo 'Приоритеты ip rule 51/52 заняты другим ПО'; exit 1
-        fi
-        printf '%s\n' "$current" | grep -q '^51:.*fwmark.*lookup 20513' || ip rule add pref 51 fwmark "$MARK" table "$TABLE"
-        printf '%s\n' "$current" | grep -q "^52:.*from $address.*lookup 20513" || ip rule add pref 52 from "$address/32" table "$TABLE"
+        check_priorities || exit 1
+        # NDM may remove our routes. Never replace a route installed by a different service.
+        existing=$(LC_ALL=C ip route show table "$TABLE" 2>&1) || case "$existing" in
+            *"FIB table does not exist"*) existing='' ;;
+            *) exit 1 ;;
+        esac
+        printf '%s\n' "$existing" | awk -v d="$IF" -v l="$LAN" -v p="$PREFIX" '
+            !NF || ($1=="default" && $2=="dev" && $3==d) || ($1==p && $2=="dev" && $3==l) {next}
+            {exit 1}' || { echo "В таблице $TABLE появились посторонние маршруты"; exit 1; }
+        printf '%s\n' "$existing" | grep -q '^default ' || ip route add default dev "$IF" table "$TABLE"
+        printf '%s\n' "$existing" | grep -Fq "$PREFIX dev $LAN" || ip route add "$PREFIX" dev "$LAN" table "$TABLE"
+        ip route replace 10.66.66.1/32 dev "$IF"
+        printf '%s\n' "$current" | grep -Eq "^51:.*fwmark.*lookup $TABLE([[:space:]]|$)" || ip rule add pref 51 fwmark "$MARK" table "$TABLE"
+        printf '%s\n' "$current" | grep -Eq "^52:.*from $address.*lookup $TABLE([[:space:]]|$)" || ip rule add pref 52 from "$address/32" table "$TABLE"
         ensure_sets
         if ! iptables -w 2 -t mangle -C PREROUTING -j SVK_M 2>/dev/null ||
            ! iptables -w 2 -t nat -C PREROUTING -j SVK_N 2>/dev/null ||

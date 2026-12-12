@@ -278,6 +278,7 @@ func (a *Agent) startTransport(ctx context.Context, peer, hashes, password, devi
 }
 
 func (a *Agent) bringWG(ctx context.Context, wc wgConfig, done <-chan error) error {
+	a.client.CloseIdleConnections()
 	native, err := tun.CreateTUN(iface, wc.MTU)
 	if err != nil {
 		return a.connectionFailure("Создание интерфейса TUN", err)
@@ -446,6 +447,7 @@ func (a *Agent) raiseBootstrap() {
 		return
 	}
 	a.mu.Lock()
+	a.bootstrapStale = false
 	a.bootstrapHeld = true
 	a.mu.Unlock()
 	a.panelLog("временный канал включён n=9")

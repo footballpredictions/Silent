@@ -58,6 +58,8 @@ type Agent struct {
 	prepareView       map[string]any
 	prepareStop       context.CancelFunc
 	bootstrapHeld     bool
+	bootstrapStale    bool
+	gateStarting      bool
 	vk                *vkSession
 	logMu             sync.Mutex
 	logLines          []string
@@ -169,6 +171,7 @@ func (a *Agent) handler() http.Handler {
 		if r.URL.Path != "/" {
 			r.URL.Path = strings.TrimPrefix(r.URL.Path, "/silent-vpn")
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		files.ServeHTTP(w, r)
 	})
 }

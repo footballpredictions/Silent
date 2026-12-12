@@ -44,12 +44,12 @@ func TestAccessFailureDoesNotFailover(t *testing.T) {
 }
 
 func TestNetworkFailureCanFailover(t *testing.T) {
-	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	first := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(503)
 		_, _ = w.Write([]byte(`{"detail":"busy"}`))
 	}))
 	defer first.Close()
-	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	second := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer secret" || r.Header.Get("X-App-Version") != version {
 			t.Error("missing headers")
 		}
@@ -57,6 +57,7 @@ func TestNetworkFailureCanFailover(t *testing.T) {
 	}))
 	defer second.Close()
 	a := testAgent(t)
+	a.client = first.Client()
 	a.cfg.Token = "secret"
 	a.bases = []string{first.URL, second.URL}
 	b, err := a.call(context.Background(), "GET", "/x", nil)
@@ -140,6 +141,23 @@ func TestPanelLoginUsesTemporaryTunnelBeforeLANIsEnabled(t *testing.T) {
 	}
 }
 
+func TestLoginTimeoutInvalidatesOnlyTemporaryChannel(t *testing.T) {
+	for _, main := range []bool{true, false} {
+		a := testAgent(t)
+		a.connected, a.bootstrapHeld = main, !main
+		a.pathReady = func() bool { return true }
+		a.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return nil, context.DeadlineExceeded
+		})
+		if _, err := a.login(t.Context(), map[string]any{}); err == nil {
+			t.Fatal("expected login failure")
+		}
+		if a.status().(map[string]any)["channel"] != main {
+			t.Fatal("only a failed temporary channel should require a new gate")
+		}
+	}
+}
+
 func TestLoginDoesNotSendPasswordToPublicHTTP(t *testing.T) {
 	a := testAgent(t)
 	a.bases = []string{"http://backup.invalid"}
@@ -149,6 +167,23 @@ func TestLoginDoesNotSendPasswordToPublicHTTP(t *testing.T) {
 	})
 	if _, err := a.login(t.Context(), map[string]any{"password": "fixture-password"}); err == nil {
 		t.Fatal("login succeeded without a secure API path")
+	}
+}
+
+func TestNoCredentialFailoverToPublicHTTP(t *testing.T) {
+	a := testAgent(t)
+	a.bases = []string{"http://backup.invalid"}
+	a.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Fatal("sensitive request reached public HTTP")
+		return nil, nil
+	})
+	for _, path := range []string{"/api/auth/register", "/api/auth/refresh", "/api/users/me"} {
+		if path == "/api/users/me" {
+			a.cfg.Token = "fixture"
+		}
+		if _, err := a.call(t.Context(), "POST", path, nil); err == nil {
+			t.Fatalf("unexpected success on %s", path)
+		}
 	}
 }
 

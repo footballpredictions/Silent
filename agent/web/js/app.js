@@ -1,4 +1,4 @@
-import { api, openPaymentUrl } from "./api.js?v=1.0.179-auto";
+import { api, openPaymentUrl } from "./api.js?v=1.0.179-r3";
 import { displayVpnServers, normalizeSlot, selectedTitle } from "./servers.js";
 import { promotionalPriceLabel } from "./promo-pricing.js";
 import { applyPalette, palette } from "./theme.js?v=1.0.179-auto";
@@ -402,7 +402,7 @@ function loginView(p) {
         : `<p class="label">Email</p>
            <input class="field" type="email" data-bind="forgotEmail" value="${esc(state.forgotEmail || state.email)}" placeholder="you@example.com">
            ${state.error ? `<p class="err">${esc(state.error)}</p>` : ""}
-           <button class="primary" data-act="forgot" ${state.loading ? "disabled" : ""}>${state.loading ? "…" : "Отправить письмо"}</button>`}
+           <button class="primary" data-act="forgot" ${state.loading || !authReady() ? "disabled" : ""}>${state.loading ? "…" : "Отправить письмо"}</button>`}
     `;
   } else if (state.regDone) {
     body = `
@@ -448,7 +448,7 @@ function loginView(p) {
           <button type="button" class="linkish" data-act="forgot-open">${esc(forgot)}</button>
         </div>
         ${state.error ? `<p class="login-alert">${esc(state.error)}</p>` : ""}
-        <button class="primary" type="submit" ${state.loading ? "disabled" : ""}>
+        <button class="primary" type="submit" ${state.loading || !authReady() ? "disabled" : ""}>
           ${state.loading ? "…" : label}
         </button>
       </form>`;
@@ -957,7 +957,31 @@ async function handle(act, el) {
   }
 }
 
+function authReady() {
+  return state.preview || state.channelReady;
+}
+
+async function checkAuthChannel() {
+  if (authReady()) return true;
+  const version = sessionVersion;
+  try {
+    const status = await api.status();
+    if (version !== sessionVersion) return false;
+    noteChannel(status, null);
+  } catch { return false; }
+  return authReady();
+}
+
+function recoverAuthChannel(error) {
+  if (state.preview || state.session || state.connected) return;
+  if (!fetchDropped(error) && !(error.status >= 500) &&
+      !/недоступен|Канал ещё включается|время ожидания|тайм.?аут/i.test(error.message || "")) return;
+  state.channelReady = false;
+  watchChannel(sessionVersion);
+}
+
 async function login() {
+  if (!await checkAuthChannel()) return;
   if (!state.email.includes("@") || state.password.length < 8) {
     state.error = "Укажите email и пароль от 8 символов";
     render();
@@ -992,6 +1016,7 @@ async function login() {
     void hydrateAfterAuth();
   } catch (e) {
     if (version !== sessionVersion) return;
+    recoverAuthChannel(e);
     state.error = e.message || "Неверный email или пароль";
     state.session = null;
     state.profile = null;
@@ -1011,6 +1036,7 @@ function skipEmailConfirmation(themeSkip, requiredFlag) {
 }
 
 async function register() {
+  if (!await checkAuthChannel()) return;
   state.loading = true;
   state.error = "";
   render();
@@ -1022,6 +1048,7 @@ async function register() {
     }
     state.regDone = true;
   } catch (e) {
+    recoverAuthChannel(e);
     state.error = e.message || "Не удалось зарегистрироваться";
   } finally {
     state.loading = false;
@@ -1030,6 +1057,7 @@ async function register() {
 }
 
 async function forgot() {
+  if (!await checkAuthChannel()) return;
   state.loading = true;
   state.error = "";
   render();
@@ -1037,6 +1065,7 @@ async function forgot() {
     await api.forgot(state.forgotEmail || state.email);
     state.forgotSent = true;
   } catch (e) {
+    recoverAuthChannel(e);
     state.error = e.message || "Не удалось отправить письмо";
   } finally {
     state.loading = false;
@@ -1566,20 +1595,47 @@ function noteChannel(status, gate) {
   if (status && typeof status.connected === "boolean") state.connected = !!status.connected;
 }
 
-function watchChannel(version) {
-  if (state.channelReady || state.session || version !== sessionVersion) return;
-  const timer = setTimeout(async () => {
-    if (version !== sessionVersion || state.channelReady || state.session) return;
-    try { noteChannel(await api.status(), null); } catch { /* the next look retries */ }
-    if (version !== sessionVersion) return;
-    if (state.channelReady) render();
-    else watchChannel(version);
+let channelTimer;
+let gatePending = null;
+
+// A failed launch needs a new /gate request. A slow launch only needs status polls.
+function requestGate() {
+  if (!gatePending) {
+    gatePending = Promise.resolve().then(() => api.gate?.())
+      .catch(err => ({ ready: false, line: err.message }))
+      .finally(() => { gatePending = null; });
+  }
+  return gatePending;
+}
+
+function watchChannel(version, polls = 2, interval = 2) {
+  const active = () => version === sessionVersion && !authReady() && !state.session;
+  if (!active()) return;
+  clearTimeout(channelTimer);
+  channelTimer = setTimeout(async () => {
+    if (!active()) return;
+    let status;
+    try { status = await api.status(); } catch { /* router may be restarting */ }
+    if (!active()) return;
+    noteChannel(status, null);
+    if (state.channelReady) { render(); return; }
+    if (--polls <= 0 && !gatePending && !status?.connecting) {
+      interval = Math.min(interval * 2, 16);
+      polls = interval;
+      void requestGate().then(gate => {
+        if (!active()) return;
+        noteChannel(null, gate);
+        if (state.channelReady) render();
+      });
+    }
+    watchChannel(version, polls, interval);
   }, 2000);
-  if (timer && typeof timer.unref === "function") timer.unref();
+  channelTimer?.unref?.();
 }
 
 async function boot() {
   const version = ++sessionVersion;
+  state.channelReady = false;
   state.loading = true;
   state.error = "";
   state.splash = true;
@@ -1594,8 +1650,7 @@ async function boot() {
   let status = null;
   let statusDone = false;
   (async () => {
-    try { gate = api.gate ? await api.gate() : { ready: false }; }
-    catch (err) { gate = { ready: false, line: err.message || "временный канал не включился" }; }
+    gate = await requestGate();
     gateDone = true;
     if (version !== sessionVersion) return;
     state.gateLine = gate?.line || (gate?.ready ? "временный канал включён" : "временный канал не включился");

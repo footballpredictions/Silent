@@ -25,6 +25,25 @@ func TestConnectDiagnosticsNetworkFailure(t *testing.T) {
 		t.Fatal(log)
 	}
 }
+func TestConfirmationUsesFreshConnection(t *testing.T) {
+	first := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/vpn/device/register" {
+			first <- r.RemoteAddr
+		} else if r.RemoteAddr == <-first {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer server.Close()
+	a := testAgent(t)
+	for _, path := range []string{"/api/vpn/device/register", "/api/vpn/connect"} {
+		if _, err := a.callBases(t.Context(), []string{server.URL}, "POST", path, nil); err != nil {
+			t.Fatalf("%s shared a connection with the previous tunnel: %v", path, err)
+		}
+	}
+}
+
 func TestConnectAPIDiagnostics(t *testing.T) {
 	for _, status := range []int{401, 403, 503, 200} {
 		t.Run(http.StatusText(status), func(t *testing.T) {

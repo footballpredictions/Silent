@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 )
@@ -65,6 +64,12 @@ func (a *Agent) apiBases() []string {
 }
 
 func (a *Agent) apiPathReady() bool {
+	a.mu.RLock()
+	stale := a.bootstrapHeld && a.bootstrapStale && !a.connected
+	a.mu.RUnlock()
+	if stale {
+		return false
+	}
 	if a.pathReady != nil {
 		return a.pathReady()
 	}
@@ -106,8 +111,32 @@ func (a *Agent) callBases(ctx context.Context, bases []string, method, path stri
 			return nil, err
 		}
 	}
+	// Confirmation follows replacement of the temporary interface. An idle
+	// connection to the same API address can still belong to the old tunnel.
+	// Use a fresh pool for this POST and never replay it on a timeout.
+	client := a.client
+	if method == http.MethodPost && path == "/api/vpn/connect" {
+		fresh := *client
+		transport := client.Transport
+		if transport == nil {
+			transport = http.DefaultTransport
+		}
+		if tr, ok := transport.(*http.Transport); ok {
+			isolated := tr.Clone()
+			isolated.DisableKeepAlives = true
+			fresh.Transport = isolated
+		}
+		if fresh.Timeout == 8*time.Second {
+			fresh.Timeout = 20 * time.Second
+		}
+		client = &fresh
+	}
 	var last unavailableAPI
 	for _, base := range bases {
+		// Use the same token snapshot as the outgoing headers, including on failover.
+		if (token != "" || strings.HasPrefix(path, "/api/auth/")) && base != tunnelAPI && !strings.HasPrefix(base, "https://") {
+			continue
+		}
 		req, err := http.NewRequestWithContext(ctx, method, base+path, bytes.NewReader(payload))
 		if err != nil {
 			return nil, err
@@ -118,7 +147,7 @@ func (a *Agent) callBases(ctx context.Context, bases []string, method, path stri
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
-		res, err := a.client.Do(req)
+		res, err := client.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -168,9 +197,7 @@ func (a *Agent) login(ctx context.Context, body map[string]any) (any, error) {
 		}
 	}()
 	// Login credentials may leave the router only through WireGuard or verified HTTPS.
-	bases := slices.DeleteFunc(a.apiBases(), func(base string) bool {
-		return base != tunnelAPI && !strings.HasPrefix(base, "https://")
-	})
+	bases := a.apiBases()
 	raw, err := a.callBases(ctx, bases, "POST", "/api/auth/login", body)
 	if err != nil {
 		a.logLoginFailure("авторизация", err)
@@ -217,6 +244,14 @@ func (a *Agent) logLoginFailure(stage string, err error) {
 	if errors.As(err, &rejection) {
 		a.panelLog(fmt.Sprintf("Вход: %s, ответ API %d", stage, rejection.Code))
 		return
+	}
+	var unavailable *unavailableAPI
+	if errors.As(err, &unavailable) && unavailable.status == 0 {
+		a.mu.Lock()
+		if a.bootstrapHeld && !a.connected {
+			a.bootstrapStale = true
+		}
+		a.mu.Unlock()
 	}
 	a.panelLog("Вход: " + stage + ", API недоступен")
 }

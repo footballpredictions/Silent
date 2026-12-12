@@ -119,12 +119,23 @@ func (a *Agent) startGate() map[string]any {
 		a.panelLog("временный канал уже включён")
 		return map[string]any{"ok": true, "ready": true, "line": "временный канал включён"}
 	}
+	pending := map[string]any{"ok": true, "ready": false, "line": "включается временный канал"}
+	a.mu.Lock()
+	if a.gateStarting || a.connecting {
+		a.mu.Unlock()
+		return pending
+	}
+	a.gateStarting = true
+	a.mu.Unlock()
 	go func() {
 		a.op.Lock()
 		a.raiseBootstrap()
 		a.op.Unlock()
+		a.mu.Lock()
+		a.gateStarting = false
+		a.mu.Unlock()
 	}()
-	return map[string]any{"ok": true, "ready": false, "line": "включается временный канал"}
+	return pending
 }
 
 func (a *Agent) panelLog(msg string) {

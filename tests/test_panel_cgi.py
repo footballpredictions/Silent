@@ -114,11 +114,15 @@ sv_session_active() { return 0; }
 sv_session_connected() { return 1; }
 sv_panel_logout() { :; }
 jsonfilter() { cat >/dev/null; echo true; }
-silent-vpn-ctl() { return 1; }
+# ash rejects function names with hyphens. Mock the executable on PATH.
+printf '#!/bin/sh\necho "$*" > "$SV_RUN/ctl-call"\nexit 1\n' > "$SV_RUN/silent-vpn-ctl"
+chmod +x "$SV_RUN/silent-vpn-ctl"
+export PATH="$SV_RUN:$PATH"
 uci() { echo 1; }
 PATH_INFO=/exclusions
 REQUEST_METHOD=POST
 ''' + source)
+            self.assertEqual((Path(directory) / "ctl-call").read_text().strip(), "ru-direct 1")
             self.assertIn('Status: 503', output)
             self.assertNotIn('Status: 200', output)
 

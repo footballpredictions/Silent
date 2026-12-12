@@ -207,8 +207,9 @@ case "$OP" in
         ;;
     up)
         # Roll back a partially installed firewall if any required extension is missing.
-        trap 'cleanup; release' EXIT HUP INT TERM
+        trap 'echo "SVK_STAGE=${name:-firewall}" >&2; cleanup; release' EXIT HUP INT TERM
         rules all
+        name=rule51
         ip rule add pref 51 fwmark "$MARK" table "$TABLE"
         touch "$RUN/active"
         trap release EXIT

@@ -114,6 +114,7 @@ exit 0
         self.assertLess(log.index("--match-set svk_vpn dst"), log.index("--match-set svk_direct dst"))
     def test_start_failure_rolls_back_partial_dns_policy(self):
         result = self.invoke("up", fail=True); self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SVK_N", result.stderr)
         log = self.commands()
         self.assertIn("ip rule del pref 51 fwmark 0x53000000/0xff000000 table 20513", log)
         self.assertIn("-t nat -F SVK_N", log)

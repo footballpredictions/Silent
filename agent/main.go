@@ -179,7 +179,7 @@ func (a *Agent) serveAPI(w http.ResponseWriter, r *http.Request) {
 		a.serveVK(w, r)
 		return
 	}
-	methods := map[string]string{"status": "GET", "theme": "GET", "login": "POST", "register": "POST", "forgot": "POST", "profile": "GET", "referral": "GET", "servers": "GET", "server": "POST", "pay": "POST", "pay-preview": "POST", "pay-status": "POST", "promo": "POST", "connect": "POST", "disconnect": "POST", "logout": "POST", "log": "GET", "update-check": "GET", "update-status": "GET", "update-start": "POST", "prepare": "POST", "prepare-status": "GET", "prepare-cancel": "POST", "gate": "POST", "vk-wait": "GET"}
+	methods := map[string]string{"status": "GET", "theme": "GET", "login": "POST", "register": "POST", "forgot": "POST", "profile": "GET", "referral": "GET", "servers": "GET", "server": "POST", "pay": "POST", "pay-preview": "POST", "pay-status": "POST", "promo": "POST", "connect": "POST", "disconnect": "POST", "logout": "POST", "log": "GET", "log-clear": "POST", "update-check": "GET", "update-status": "GET", "update-start": "POST", "prepare": "POST", "prepare-status": "GET", "prepare-cancel": "POST", "gate": "POST", "vk-wait": "GET"}
 	method, exists := methods[op]
 	if op == "device-rename" || op == "device-delete" {
 		method, exists = "POST", true
@@ -255,6 +255,11 @@ func (a *Agent) serveAPI(w http.ResponseWriter, r *http.Request) {
 		v, err = a.startUpdate()
 	case "status":
 		v = a.status()
+	case "log-clear":
+		a.logMu.Lock()
+		a.logLines = nil
+		a.logMu.Unlock()
+		v = map[string]bool{"ok": true}
 	case "log":
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")

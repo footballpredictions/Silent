@@ -129,12 +129,31 @@ func (a *Agent) network(ctx context.Context, op string, args ...string) error {
 	a.mu.RUnlock()
 	if op == "up" && c.Direct {
 		if err := a.restoreLearned(ctx); err != nil {
-			return fmt.Errorf("Восстановление обхода: %w", err)
+			return a.connectionFailure("Восстановление исключений ipset", err)
 		}
 	}
 	argv := []string{filepath.Join(a.root, "network.sh"), op, c.LANInterface, c.LANIP, c.LANPrefix, fmt.Sprint(c.Port)}
 	argv = append(argv, args...)
-	return a.run(ctx, "/bin/sh", argv...)
+	err := a.run(ctx, "/bin/sh", argv...)
+	if err != nil && op == "up" {
+		stage := "Применение правил LAN и DNS"
+		for _, item := range [][2]string{
+			{"SVK_M", "Маркировка трафика LAN (SVK_M)"},
+			{"SVK_N", "Перенаправление DNS (SVK_N)"},
+			{"SVK_S", "Маскарадинг VPN (SVK_S)"},
+			{"SVK_F", "Пересылка трафика LAN (SVK_F)"},
+			{"SVK_I", "Входящие подключения (SVK_I)"},
+			{"SVK_V6", "Фильтрация IPv6 (SVK_V6)"},
+			{"rule51", "Добавление правила маршрутизации 51"},
+		} {
+			if strings.Contains(err.Error(), "SVK_STAGE="+item[0]) {
+				stage = item[1]
+				break
+			}
+		}
+		return a.connectionFailure(stage, err)
+	}
+	return err
 }
 
 func handshakeReady(s string) bool {

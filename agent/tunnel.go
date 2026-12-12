@@ -68,6 +68,8 @@ func (a *Agent) connect(parent context.Context) (err error) {
 	if updateBusy(a.path) {
 		return fmt.Errorf("Дождитесь завершения обновления")
 	}
+	stage := "Проверка настроек сети"
+	a.panelLog("Начало подключения, Keenetic " + version)
 	ctx, cancel := context.WithTimeout(parent, 180*time.Second)
 	a.mu.Lock()
 	a.cancel = cancel
@@ -78,15 +80,20 @@ func (a *Agent) connect(parent context.Context) (err error) {
 		a.cancel = nil
 		a.mu.Unlock()
 		if err != nil {
-			a.disconnect()
+			err = a.connectionFailure(stage, err)
+			if cleanupErr := a.disconnect(); cleanupErr != nil {
+				a.panelLog("Ошибка очистки сети — " + diagnosticReason(cleanupErr))
+			}
 		}
 	}()
 	if err = a.network(ctx, "check"); err != nil {
 		return err
 	}
+	stage = "Очистка прежних правил"
 	if err = a.network(ctx, "down"); err != nil {
 		return err
 	}
+	stage = "Регистрация устройства"
 	a.refreshPolicy(ctx)
 	// One short public try. If the hive does not answer, the temporary tunnel
 	// carries register. Do not walk every cell at 8s each.
@@ -117,6 +124,7 @@ func (a *Agent) connect(parent context.Context) (err error) {
 			if _, ok := err.(*apiError); ok {
 				return err
 			}
+			stage = "Регистрация через временный канал"
 			raw, err = a.registerViaBootstrap(ctx)
 			if err != nil {
 				return err
@@ -133,6 +141,7 @@ func (a *Agent) connect(parent context.Context) (err error) {
 		DNS      string   `json:"wg_dns"`
 		MTU      int      `json:"wg_mtu"`
 	}
+	stage = "Проверка настроек от сервера"
 	if err = json.Unmarshal(raw, &cfg); err != nil {
 		return err
 	}
@@ -154,10 +163,12 @@ func (a *Agent) connect(parent context.Context) (err error) {
 	token, calls := a.storedAccount()
 	hashes, mode, extra := accountPlan(token, calls, true)
 	a.panelLog(fmt.Sprintf("основной канал workers=%d hashes=%d", mainWorkers, strings.Count(hashes, ",")+1))
+	stage = "Запуск основного транспорта"
 	wc, done, err := a.startTransport(ctx, net.JoinHostPort(cfg.IP, fmt.Sprint(cfg.Port)), hashes, cfg.Password, cfg.ID, mainWorkers, cfg.MTU, mode, extra)
 	if err != nil {
 		return err
 	}
+	stage = "Настройка основного туннеля"
 	if err = a.bringWG(ctx, wc, done); err != nil {
 		return err
 	}
@@ -175,6 +186,7 @@ func (a *Agent) connect(parent context.Context) (err error) {
 	if preset == "custom" {
 		dnsText = custom
 	}
+	stage = "Проверка адресов DNS"
 	upstream, err := dnsAddresses(dnsText)
 	if err != nil {
 		return err
@@ -183,12 +195,24 @@ func (a *Agent) connect(parent context.Context) (err error) {
 	a.upstream = upstream
 	a.wgAddress = strings.Split(wc.Address, "/")[0]
 	a.mu.Unlock()
+	stage = "Запуск DNS на порту 15353"
+	a.panelLog(stage)
 	if err = a.startDNS(); err != nil {
+		if strings.HasPrefix(err.Error(), "DNS UDP:") {
+			stage = "Запуск DNS UDP на порту 15353"
+		}
+		if strings.HasPrefix(err.Error(), "DNS TCP:") {
+			stage = "Запуск DNS TCP на порту 15353"
+		}
 		return err
 	}
+	stage = "Подтверждение сессии через API"
+	a.panelLog(stage)
 	if _, err = a.callBases(ctx, []string{tunnelAPI}, "POST", "/api/vpn/connect", map[string]string{"device_fingerprint": a.cfg.Fingerprint, "device_type": "pc"}); err != nil {
 		return err
 	}
+	stage = "Применение правил LAN и DNS"
+	a.panelLog(stage)
 	if err = a.network(ctx, "up"); err != nil {
 		return err
 	}
@@ -199,6 +223,8 @@ func (a *Agent) connect(parent context.Context) (err error) {
 	a.connected = true
 	a.cfg.Reconnect = true
 	a.mu.Unlock()
+	stage = "Сохранение настроек подключения"
+	a.panelLog(stage)
 	if err = a.persist(); err != nil {
 		return err
 	}
@@ -254,19 +280,19 @@ func (a *Agent) startTransport(ctx context.Context, peer, hashes, password, devi
 func (a *Agent) bringWG(ctx context.Context, wc wgConfig, done <-chan error) error {
 	native, err := tun.CreateTUN(iface, wc.MTU)
 	if err != nil {
-		return fmt.Errorf("TUN: %w", err)
+		return a.connectionFailure("Создание интерфейса TUN", err)
 	}
 	wg := device.NewDevice(native, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
 	stopTransport := a.stopTunnel
 	a.stopTunnel = func() { wg.Close(); stopTransport() }
 	if err = wg.IpcSet(wc.IPC); err != nil {
-		return err
+		return a.connectionFailure("Применение настроек туннеля", err)
 	}
 	if err = wg.Up(); err != nil {
-		return err
+		return a.connectionFailure("Запуск интерфейса", err)
 	}
 	if err = a.network(ctx, "prepare", wc.Address, fmt.Sprint(wc.MTU)); err != nil {
-		return err
+		return a.connectionFailure("Настройка интерфейса и маршрутов", err)
 	}
 	for {
 		state, e := wg.IpcGet()
@@ -280,12 +306,12 @@ func (a *Agent) bringWG(ctx context.Context, wc wgConfig, done <-chan error) err
 		case e := <-done:
 			return fmt.Errorf("Транспорт завершился: %v", e)
 		case <-ctx.Done():
-			return ctx.Err()
+			return a.connectionFailure("Ожидание ответа туннеля", ctx.Err())
 		case <-time.After(time.Second):
 		}
 	}
 	if err = a.network(ctx, "ready"); err != nil {
-		return fmt.Errorf("Шлюз туннеля недоступен: %w", err)
+		return a.connectionFailure("Проверка шлюза туннеля", fmt.Errorf("Шлюз туннеля недоступен: %w", err))
 	}
 	return nil
 }
@@ -337,6 +363,7 @@ func (a *Agent) watch(ctx context.Context) {
 				continue
 			}
 			restore, cancel := context.WithTimeout(ctx, 15*time.Second)
+			stage := "Восстановление правил сети"
 			err := a.network(restore, "ensure")
 			reset := filepath.Join("/opt/var/run/silent-keenetic", "sets-reset")
 			if _, statErr := os.Stat(reset); err == nil && statErr == nil {
@@ -348,6 +375,7 @@ func (a *Agent) watch(ctx context.Context) {
 			cancel()
 			if err == nil {
 				probe, stop := context.WithTimeout(ctx, 8*time.Second)
+				stage = "Проверка API через туннель"
 				// Management may fall back to WAN; tunnel health must test the tunnel itself.
 				_, err = a.callBases(probe, []string{tunnelAPI}, "GET", "/api/vpn/theme", nil)
 				stop()
@@ -361,10 +389,12 @@ func (a *Agent) watch(ctx context.Context) {
 				continue
 			}
 			failures++
+			a.panelLog(fmt.Sprintf("Ошибка проверки %d/3. %s — %s", failures, stage, diagnosticReason(err)))
 			if failures < 3 {
 				a.op.Unlock()
 				continue
 			}
+			a.panelLog("Отключение после трёх неудачных проверок")
 			a.interrupt()
 			a.disconnect()
 			a.op.Unlock()
@@ -399,11 +429,11 @@ func (a *Agent) raiseBootstrap() {
 	hashes, mode, extra := accountPlan(token, calls, false)
 	wc, done, err := a.startTransport(ctx, bootstrapPeer, hashes, bootstrapPassword, "boot:"+fp, bootstrapWorkers, 1280, mode, extra)
 	if err != nil {
-		a.panelLog("временный канал не включился")
+		a.connectionFailure("Запуск временного канала", err)
 		return
 	}
 	if err = a.bringWG(ctx, wc, done); err != nil {
-		a.panelLog("временный канал не включился")
+		a.connectionFailure("Подключение временного канала", err)
 		a.stopBootstrap()
 		return
 	}
@@ -411,7 +441,7 @@ func (a *Agent) raiseBootstrap() {
 	err = a.probeBootstrapAPI(probe)
 	stop()
 	if err != nil {
-		a.panelLog("Временный канал поднят, API входа недоступен")
+		a.connectionFailure("Доступ к API входа через временный канал", err)
 		a.stopBootstrap()
 		return
 	}

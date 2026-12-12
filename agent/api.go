@@ -106,6 +106,7 @@ func (a *Agent) callBases(ctx context.Context, bases []string, method, path stri
 			return nil, err
 		}
 	}
+	var last unavailableAPI
 	for _, base := range bases {
 		req, err := http.NewRequestWithContext(ctx, method, base+path, bytes.NewReader(payload))
 		if err != nil {
@@ -122,6 +123,7 @@ func (a *Agent) callBases(ctx context.Context, bases []string, method, path stri
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			last = unavailableAPI{cause: err}
 			continue
 		}
 		b, readErr := io.ReadAll(io.LimitReader(res.Body, 2<<20))
@@ -134,11 +136,12 @@ func (a *Agent) callBases(ctx context.Context, bases []string, method, path stri
 			return nil, &apiError{res.StatusCode, b}
 		}
 		if readErr != nil || !json.Valid(b) || res.StatusCode < 200 || res.StatusCode >= 300 {
+			last = unavailableAPI{status: res.StatusCode, cause: readErr}
 			continue
 		}
 		return b, nil
 	}
-	return nil, fmt.Errorf("Сервер недоступен. Повторите попытку")
+	return nil, &last
 }
 
 func (a *Agent) deviceBody() map[string]string {

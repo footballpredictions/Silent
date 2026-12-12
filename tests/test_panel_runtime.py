@@ -46,7 +46,7 @@ function panel({local = storage(), tab = storage(new Map([['sv-panel-session','1
       logout:async()=>({ok:true}), renameDevice:async()=>({}), deleteDevice:async()=>({}),
       ...api},
   });
-  vm.runInContext(source + '\nglobalThis.panel={state,boot,login,logout,handle,toggleVpn};', context);
+  vm.runInContext(source + '\nglobalThis.panel={state,boot,login,logout,handle,toggleVpn,logEntries,clock:Date};', context);
   return {...context.panel, app, timers, listeners, api:context.api, document};
 }
 '''
@@ -118,6 +118,25 @@ assert.ok(!p.app.innerHTML.includes('WireGuard-туннель через VK TURN
 assert.ok(!p.app.innerHTML.includes('Версия 1.0.170'));
 assert.ok(!p.app.innerHTML.includes('WDTT'));
 assert.ok(!p.app.innerHTML.includes('только панель'));
+''')
+
+    def test_connect_diagnostics_after_slow_tunnel(self):
+        self.run_panel(r'''
+const p=panel({api:{connect:async()=>({started:true})}});
+await p.boot();
+p.state.profile={...profile,subscription:{is_active:true}};
+p.state.connected=false;
+let now=0;
+p.clock.now=()=>now;
+p.api.status=async()=>{
+  if (!now) {now=47000;return {connecting:true};}
+  return {connected:false,connecting:false,connect_error:'Ошибка подключения. DNS TCP 15353 занят'};
+};
+await p.toggleVpn();
+assert.equal(p.state.error,'Ошибка подключения. DNS TCP 15353 занят');
+const rows=p.logEntries('10:00:01 DNS\n10:00:03 Ошибка\n10:00:07 DNS');
+assert.equal(rows.length,3);
+assert.equal(rows[2].time,'10:00:07');
 ''')
 
     def run_panel(self, scenario):

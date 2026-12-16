@@ -1794,6 +1794,9 @@ async function beginWdttSession(config, { switching = false } = {}) {
     streamCount: rawN,
   })
   sessionDnsOverride = String(config.dns_override || '').trim() || null
+  if (!config.is_bootstrap) {
+    sendLog(`[VPN] DNS режим: ${sessionDnsOverride ? 'Свой DNS' : 'Как на сервере'}`)
+  }
   if (sessionDnsOverride) {
     sendLog(`[WG] DNS из меню: ${sessionDnsOverride}`)
   }

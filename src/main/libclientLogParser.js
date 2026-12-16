@@ -79,7 +79,14 @@ function parseLibclientLine(lineTrim) {
     const text = (lineTrim.split('[TURN]')[1] || '').trim()
     return { key: `turn_${text.slice(0, 24)}`, message: `[TURN] ${text}`, priority: 2, isError: isError }
   }
-  // DTLS/READY на каждый воркер — шум (x36); в UI не шлём, статус есть в [СТАТИСТИКА]
+  // Краткие агрегируемые статусы сессии без адресов и сведений о соединении.
+  if (lineTrim.includes('[DTLS]') && /Рукопожатие \(Handshake\)/.test(lineTrim)) {
+    return { key: 'dtls_start', message: '[DTLS] Рукопожатие…', priority: 2, isError: false }
+  }
+  if (lineTrim.includes('[DTLS]') && lineTrim.includes('Соединение установлено ✓')) {
+    return { key: 'dtls_connected', message: '[DTLS] Соединение установлено ✓', priority: 2, isError: false }
+  }
+  // Остальные повторы на каждый воркер — шум.
   if (lineTrim.includes('Relay:') || lineTrim.includes('[DTLS] Рукопожатие')) {
     return null
   }

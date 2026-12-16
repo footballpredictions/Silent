@@ -2,15 +2,32 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { publicVpnLog } from '../src/renderer/publicVpnLog.mjs'
 import { maskLog } from '../src/renderer/slangLog.mjs'
+import { createRequire } from 'node:module'
+const require = createRequire(import.meta.url)
+const { parseLibclientLine } = require('../src/main/libclientLogParser.js')
 
 describe('visible VPN journal', () => {
   it('keeps transport progress and all known retry counts without claiming internet works', () => {
     const raw = '[Workers] Готово=46/63; соединений=46; TURN=3; DTLS=1; GETCONF=2; повторы=6; остановлены=1; ещё не стартовали=4; причины: TURN 403=2, DTLS таймаут=3, передача данных=1'
     const msg = publicVpnLog(raw).message
     for (const fragment of ['Готово=46/63', 'соединений=46', 'TURN=3', 'DTLS=1', 'GETCONF=2', 'повторы=6', 'остановлены=1', 'ещё не стартовали=4', 'TURN 403=2', 'DTLS таймаут=3']) assert.ok(msg.includes(fragment), fragment)
-    assert.match(publicVpnLog('[VPN] tunnel ready (WG + 57/63 workers)').message, /Транспорт готов: 57\/63/)
-    assert.match(publicVpnLog('[READY] Канал готов ✓').message, /Транспорт готов/)
+    assert.match(maskLog(publicVpnLog('[VPN] tunnel ready (WG + 57/63 workers)').message), /\[релей\] Набор · готово при запуске 57\/63/)
+    assert.match(publicVpnLog('[READY] Канал готов ✓').message, /Поток готов/)
     assert.equal(publicVpnLog('[СТАТИСТИКА] Активных: 63 | Трафик: 0.63 МБ').message, '[СТАТИСТИКА] Активных: 63 | Трафик: 0.63 МБ')
+  })
+
+  it('shows the DNS mode and actual session events without exposing addresses', () => {
+    assert.equal(publicVpnLog('[VPN] DNS режим: Как на сервере').message, 'DNS: Как на сервере')
+    assert.equal(publicVpnLog('[VPN] DNS режим: Свой DNS').message, 'DNS: Свой DNS')
+    assert.equal(publicVpnLog('[WG] DNS из меню: 1.1.1.1'), null)
+    for (const [raw, expected] of [
+      ['[ВОРКЕР #3] [DTLS] Рукопожатие (Handshake)...', '[хендшейк] установка сессии…'],
+      ['[ВОРКЕР #3] [DTLS] Соединение установлено ✓', '[хендшейк] Соединение установлено ✓'],
+    ]) {
+      const parsed = parseLibclientLine(raw)
+      assert.equal(maskLog(publicVpnLog(parsed.message).message), expected)
+    }
+    assert.equal(maskLog(publicVpnLog('[КОНФИГ] Сохранён в wg-turn.conf').message), '[КОНФИГ] Сохранён в оверлей.conf')
   })
 
   it('preserves actual gateway, API, route, stall and probe outcomes', () => {

@@ -1645,9 +1645,18 @@ async function applyWireGuardConfig(confPath, isDev, dirname, send, excludeIPs =
       // Адаптер уже есть, а маршрут до 10.66.66.1 — ещё нет. Не отдавать «готов»,
       // пока первый TCP в шлюз не проходит, иначе профиль и connect ловят EHOSTUNREACH.
       const routeDeadline = Date.now() + 8000
+      let routeResponded = false
       while (Date.now() < routeDeadline && !options.isCancelled?.()) {
-        if (await probeTunnelGateway(800)) break
+        if (await probeTunnelGateway(800)) {
+          routeResponded = true
+          break
+        }
         await sleep(300)
+      }
+      if (routeResponded || Date.now() >= routeDeadline) {
+        try {
+          if (!options.isCancelled?.()) send(routeResponded ? '[WG] Проверка шлюза: ответил' : '[WG] Проверка шлюза: нет ответа')
+        } catch { /* диагностика не влияет на запуск */ }
       }
       return true
     } catch (error) {

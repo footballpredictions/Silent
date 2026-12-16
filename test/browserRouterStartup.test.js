@@ -4,6 +4,51 @@ const fs = require('node:fs')
 const vm = require('node:vm')
 const dns = require('node:dns').promises
 
+test('Windows browser routing reports the existing gateway probe without changing retries or cancellation', async () => {
+  const source = fs.readFileSync(require.resolve('../src/main/vpn/wireguard.js'), 'utf8')
+  const start = source.indexOf('      const routeDeadline = Date.now() + 8000')
+  const end = source.indexOf('      return true', start)
+  assert.ok(start !== -1 && end !== -1)
+  const actualLoop = source.slice(start, end) + 'return true'
+
+  async function run(probeResults, cancelAt = Infinity) {
+    let time = 0, calls = 0, cancelled = false
+    const logs = []
+    const execute = vm.runInNewContext(`(async () => { ${actualLoop} })`, {
+      Date: { now: () => time },
+      options: { isCancelled: () => cancelled },
+      probeTunnelGateway: async timeout => {
+        assert.equal(timeout, 800)
+        calls++
+        return probeResults[calls - 1] ?? false
+      },
+      sleep: async ms => { assert.equal(ms, 300); time += ms; cancelled = time >= cancelAt },
+      send: message => logs.push(message),
+    })
+    return { result: await execute(), calls, logs }
+  }
+
+  const success = await run([false, true])
+  assert.equal(success.result, true)
+  assert.equal(success.calls, 2)
+  assert.deepEqual(success.logs, ['[WG] Проверка шлюза: ответил'])
+
+  const timeout = await run([])
+  assert.equal(timeout.result, true)
+  assert.equal(timeout.calls, 27)
+  assert.deepEqual(timeout.logs, ['[WG] Проверка шлюза: нет ответа'])
+
+  const cancelled = await run([], 300)
+  assert.equal(cancelled.result, true)
+  assert.equal(cancelled.calls, 1)
+  assert.deepEqual(cancelled.logs, [])
+
+  const cancelledAtDeadline = await run([], 8000)
+  assert.equal(cancelledAtDeadline.result, true)
+  assert.equal(cancelledAtDeadline.calls, 27)
+  assert.deepEqual(cancelledAtDeadline.logs, [])
+})
+
 test('real main startup prepares browser rules even when pre-VPN DNS never responds', async () => {
   const sites = require('../src/main/apps/siteBypass')
   const source = fs.readFileSync(require.resolve('../src/main/main.js'), 'utf8')

@@ -1,4 +1,5 @@
 /** Живой лог VPN — как WdttTunnelManager.logs / LogEntry на Android. */
+import { publicVpnLog } from './publicVpnLog.mjs'
 
 export interface LogEntry {
   key: string
@@ -39,6 +40,11 @@ function sortEntries(list: LogEntry[]): LogEntry[] {
 }
 
 function applyUpdate(key: string, message: string, priority: number, isError: boolean, hits = 1) {
+  const safe = publicVpnLog(message, isError, priority === 50)
+  if (!safe) return
+  key = safe.key
+  message = safe.message
+  isError = !!safe.isError
   const idx = entries.findIndex(e => e.key === key)
   if (idx !== -1) {
     const cur = entries[idx]

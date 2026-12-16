@@ -35,6 +35,9 @@ python3 "$ROOT/scripts/test-wireguard-resume.py"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+xcrun swiftc -parse-as-library "$ROOT/Shared/SlangLog.swift" \
+  "$ROOT/scripts/test-slang-log.swift" -o "$TMP/silent-slang-log"
+"$TMP/silent-slang-log"
 xcrun swiftc -parse-as-library "$ROOT/Silent/Services/PublicApiFailover.swift" \
   "$ROOT/Silent/Services/BootstrapHTTPResponse.swift" \
   "$ROOT/Silent/Services/BootstrapLaunch.swift" \

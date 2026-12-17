@@ -5,15 +5,19 @@ import io
 import ipaddress
 import json
 import logging
+import os
+import re
 import secrets
 import shlex
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
 from app.config import settings
-from app.services.cell_hardening import baseline_setup_block
+from app.services.cell_hardening import SSH_GUARD_STATE, baseline_setup_block, ssh_guard_script
+from app.services.hive_tunnel_acl import allow_cell_tunnel, remove_cell_tunnel, resolve_cell_ipv4
 
 logger = logging.getLogger(__name__)
 
@@ -241,6 +245,63 @@ def _read_wg_public_key(client, *, wait_sec: int = 40) -> str:
     )
 
 
+def _confirm_cell_ssh_policy(host: str, password: str, output: str) -> None:
+    lines = output.splitlines()
+    if "SSH_FAIL2BAN=ready" not in lines:
+        raise RuntimeError("Сота не подтвердила запуск защиты Fail2ban для SSH")
+    for line in lines:
+        if not line.startswith("SSH_POLICY_PENDING="):
+            continue
+        state = line.partition("=")[2]
+        if not re.fullmatch(SSH_GUARD_STATE, state):
+            raise RuntimeError("Настройка SSH вернула неверный путь таймера отката")
+        # A fresh authentication from Hive must work before disarming rollback.
+        check = _ssh_connect(host, password, timeout=12)
+        try:
+            action = f"test ! -e {state}/rolled_back && touch {state}/accepted"
+            command = f"flock {state}/lock sh -c {shlex.quote(action)}"
+            code, _, _ = _run(check, command, timeout=15)
+            if code:
+                raise RuntimeError("Сота не подтвердила новый вход SSH, таймер выполнит откат")
+        finally:
+            check.close()
+        return
+    if "SSH_POLICY=ready" not in lines:
+        raise RuntimeError("Сота не подтвердила применение политики SSH")
+
+
+def _cell_access_script(hive_ip: str) -> str:
+    config = BACKEND_ROOT / "app" / ".hive-cell-access.json"
+    try:
+        policy = json.loads(config.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        policy = {}
+    return ssh_guard_script(
+        (hive_ip, *policy.get("management_ips", [])),
+        restrict_password=True,
+        operator_public_key=policy.get("operator_public_key", ""),
+        operator_ips=tuple(policy.get("operator_ips", [])),
+    )
+
+
+def _lock_cell_provision(cell_ip: str):
+    lock = (Path(tempfile.gettempdir()) / f"silent-cell-provision-{cell_ip}.lock").open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        lock.close()
+        raise RuntimeError("На этом IP уже выполняется автоподключение соты") from exc
+    return lock
+
+
 def provision_cell_via_ssh(
     host: str,
     ssh_password: str,
@@ -253,6 +314,7 @@ def provision_cell_via_ssh(
     link_capacity_mbps: float | None = None,
 ) -> dict[str, Any]:
     host = _validate_host(host)
+    cell_ip = resolve_cell_ipv4(host)
     if not ssh_password or len(ssh_password) < 4:
         raise ValueError("Укажите SSH-пароль root на соте")
     if not wdtt_master_password:
@@ -273,10 +335,24 @@ def provision_cell_via_ssh(
     hive_meta = json.dumps({"hive_api_url": hive_api, "hive_cell_id": cell_id})
     # Гигиена идёт до правил nat: ufw при включении перезаливает свои цепочки.
     hardening = baseline_setup_block(agent_port=agent_port)
+    work = f"/tmp/silent-cell-provision-{secrets.token_hex(12)}"
+    guard = (
+        "#!/bin/bash\n"
+        "if systemctl is-active --quiet wdtt || systemctl is-active --quiet silent-cell-agent; then\n"
+        '  echo "На VPS уже работает VPN или cell-agent. Используйте обновление агента." >&2\n'
+        "  exit 1\nfi\n"
+        + _cell_access_script(hive_ip)
+    )
 
     remote_script = f"""#!/bin/bash
+exec 8>/run/lock/silent-cell-provision.lock
+flock -n 8 || exit 1
+if systemctl is-active --quiet wdtt || systemctl is-active --quiet silent-cell-agent; then
+  echo "На VPS уже работает VPN или cell-agent. Используйте обновление агента." >&2
+  exit 1
+fi
 export DEBIAN_FRONTEND=noninteractive
-export NEEDRESTART_MODE=a
+export NEEDRESTART_MODE=l
 echo "[hive] apt..."
 apt-get update -qq || true
 apt-get install -y -qq -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \\
@@ -284,14 +360,14 @@ apt-get install -y -qq -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="
     apt-get install -y -qq curl ca-certificates wireguard-tools python3 python3-venv ufw iptables 2>&1 || true
 
 echo "[hive] wdtt binary (from Улей)..."
-if [ ! -f /tmp/hive_wdtt_server_bin ] || [ $(stat -c%s /tmp/hive_wdtt_server_bin 2>/dev/null || echo 0) -lt {MIN_WDTT_BYTES} ]; then
+if [ ! -f {work}/hive_wdtt_server_bin ] || [ $(stat -c%s {work}/hive_wdtt_server_bin 2>/dev/null || echo 0) -lt {MIN_WDTT_BYTES} ]; then
   echo "FAIL: бинарник wdtt не передан с Улья"
   exit 1
 fi
-install -m 755 /tmp/hive_wdtt_server_bin /usr/local/bin/wdtt-server
+install -m 755 {work}/hive_wdtt_server_bin /usr/local/bin/wdtt-server
 mkdir -p /etc/wdtt /opt/silent-vpn/cell-agent
-install -m 600 /tmp/hive_wdtt_passwords.json /etc/wdtt/passwords.json
-install -m 600 /tmp/hive_meta.json /etc/wdtt/hive.json
+install -m 600 {work}/hive_wdtt_passwords.json /etc/wdtt/passwords.json
+install -m 600 {work}/hive_meta.json /etc/wdtt/hive.json
 WDTT_PASS=$(python3 -c "import json; print(json.load(open('/etc/wdtt/passwords.json'))['master'])")
 
 cat > /etc/systemd/system/wdtt.service << SVCEOF
@@ -348,8 +424,7 @@ TPEOF
 fi
 
 systemctl daemon-reload
-systemctl enable wdtt
-systemctl restart wdtt
+systemctl enable --now wdtt || exit 1
 
 echo "[hive] wait wg key..."
 WG_PUB=""
@@ -370,7 +445,7 @@ echo "[hive] cell-agent..."
 python3 -m venv /opt/silent-vpn/cell-agent/venv
 /opt/silent-vpn/cell-agent/venv/bin/pip install -q fastapi 'uvicorn[standard]' psutil httpx 'cryptography>=41' 'bcrypt>=4'
 
-AGENT_SECRET=$(cat /tmp/hive_agent_secret.txt)
+AGENT_SECRET=$(cat {work}/hive_agent_secret.txt)
 cat > /etc/systemd/system/silent-cell-agent.service << AGEOF
 [Unit]
 Description=Silent VPN Cell Agent
@@ -398,28 +473,49 @@ WantedBy=multi-user.target
 AGEOF
 
 systemctl daemon-reload
-systemctl enable silent-cell-agent
-systemctl restart silent-cell-agent
-sleep 2
-rm -f /tmp/hive_wdtt_passwords.json /tmp/hive_agent_secret.txt /tmp/hive_meta.json /tmp/hive_wdtt_server_bin
-curl -sf http://127.0.0.1:{agent_port}/health && echo " agent_ok"
-systemctl is-active wdtt && echo " wdtt_ok"
+systemctl enable --now silent-cell-agent || exit 1
+for attempt in $(seq 1 10); do
+  if curl -sf --max-time 2 http://127.0.0.1:{agent_port}/health; then break; fi
+  sleep 1
+done
+curl -sf --max-time 2 -o /dev/null http://127.0.0.1:{agent_port}/health || exit 1
+systemctl is-active --quiet wdtt || exit 1
 echo "WG_PUB=$WG_PUB"
 """
 
-    client = _ssh_connect(host, ssh_password)
+    lock = _lock_cell_provision(cell_ip)
+    client = None
+    created_workdir = False
+    added_tunnel_ip = False
     try:
-        _ensure_remote_dir(client, "/opt/silent-vpn/cell-agent")
+        client = _ssh_connect(cell_ip, ssh_password)
         sftp = client.open_sftp()
-        _upload_cell_agent_bundle(sftp, agent_bundle)
-        sftp.putfo(io.BytesIO(wdtt_binary), "/tmp/hive_wdtt_server_bin")
-        sftp.putfo(io.BytesIO(passwords_json.encode()), "/tmp/hive_wdtt_passwords.json")
-        sftp.putfo(io.BytesIO(hive_meta.encode()), "/tmp/hive_meta.json")
-        sftp.putfo(io.BytesIO(cell_agent_secret.encode()), "/tmp/hive_agent_secret.txt")
-        sftp.putfo(io.BytesIO(remote_script.encode()), "/tmp/hive_provision.sh")
-        sftp.close()
+        try:
+            sftp.mkdir(work, mode=0o700)
+            created_workdir = True
+            sftp.putfo(io.BytesIO(guard.encode()), f"{work}/hive_ssh_guard.sh")
+            code, out, err = _run(client, f"bash {work}/hive_ssh_guard.sh 2>&1", timeout=240)
+            if code:
+                raise RuntimeError(f"Защита SSH на соте не настроена:\n{(out + err)[-900:]}")
+            _confirm_cell_ssh_policy(cell_ip, ssh_password, out)
+            added_tunnel_ip = allow_cell_tunnel(cell_id, cell_ip)
+            probe = shlex.quote(f"http://{hive_ip}:80/api/health")
+            code, _, _ = _run(
+                client, f"curl -fsS --max-time 4 --retry 2 -o /dev/null {probe}", timeout=15,
+            )
+            if code:
+                raise RuntimeError("Новая сота не получила доступ к туннельному API Улья")
+            _ensure_remote_dir(client, "/opt/silent-vpn/cell-agent")
+            _upload_cell_agent_bundle(sftp, agent_bundle)
+            sftp.putfo(io.BytesIO(wdtt_binary), f"{work}/hive_wdtt_server_bin")
+            sftp.putfo(io.BytesIO(passwords_json.encode()), f"{work}/hive_wdtt_passwords.json")
+            sftp.putfo(io.BytesIO(hive_meta.encode()), f"{work}/hive_meta.json")
+            sftp.putfo(io.BytesIO(cell_agent_secret.encode()), f"{work}/hive_agent_secret.txt")
+            sftp.putfo(io.BytesIO(remote_script.encode()), f"{work}/hive_provision.sh")
+        finally:
+            sftp.close()
 
-        code, out, err = _run(client, "bash /tmp/hive_provision.sh 2>&1", timeout=600)
+        code, out, err = _run(client, f"bash {work}/hive_provision.sh 2>&1", timeout=600)
         log_tail = (out + err)[-4000:]
         logger.info("Hive provision %s: exit=%s\n%s", host, code, log_tail)
         if code != 0:
@@ -442,8 +538,30 @@ echo "WG_PUB=$WG_PUB"
             "api_url": f"http://{host}:{agent_port}",
             "provision_log_tail": log_tail[-1200:],
         }
+    except Exception:
+        if added_tunnel_ip:
+            try:
+                remove_cell_tunnel(cell_id)
+            except Exception:
+                logger.exception("Не удалось убрать разрешение туннельного API для %s", cell_ip)
+        raise
     finally:
-        client.close()
+        if created_workdir:
+            try:
+                files = " ".join(
+                    f"{work}/{name}" for name in (
+                        "hive_ssh_guard.sh", "hive_provision.sh", "hive_wdtt_server_bin",
+                        "hive_wdtt_passwords.json", "hive_meta.json", "hive_agent_secret.txt",
+                    )
+                )
+                _run(client, f"rm -f -- {files}; rmdir -- {work}", timeout=15)
+            except Exception:
+                logger.warning("Не удалось удалить временный каталог провижининга соты %s", host)
+        try:
+            if client is not None:
+                client.close()
+        finally:
+            lock.close()
 
 
 def upgrade_cell_agent_via_ssh(

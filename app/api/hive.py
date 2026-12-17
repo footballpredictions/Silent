@@ -77,6 +77,7 @@ async def _provision_cell_background(
         cell = await hive_service.get_cell_by_id(db, cell_id)
         if not cell or cell.status != "provisioning":
             return
+        provisioned = False
         try:
             result = await asyncio.to_thread(
                 hive_provision_service.provision_cell_via_ssh,
@@ -89,8 +90,10 @@ async def _provision_cell_background(
                 cell_id=str(cell_id),
                 link_capacity_mbps=float(cell.link_capacity_mbps or settings.HIVE_CELL_DEFAULT_LINK_CAPACITY_MBPS),
             )
+            provisioned = True
             cell = await hive_service.get_cell_by_id(db, cell_id)
             if not cell:
+                await asyncio.to_thread(hive_provision_service.remove_cell_tunnel, str(cell_id))
                 return
             cell.public_ip = result["public_ip"]
             cell.wg_public_key = result["wg_public_key"]
@@ -105,6 +108,12 @@ async def _provision_cell_background(
             await db.commit()
             logger.info("Hive: сота %s (%s) active", cell.name, host)
         except Exception as e:
+            await db.rollback()
+            if provisioned:
+                try:
+                    await asyncio.to_thread(hive_provision_service.remove_cell_tunnel, str(cell_id))
+                except Exception:
+                    logger.exception("Hive: could not revoke access after provisioning failed for %s", cell_id)
             cell = await hive_service.get_cell_by_id(db, cell_id)
             if cell:
                 cell.status = "error"
@@ -432,11 +441,13 @@ async def update_cell(
 @router.delete("/cells/{cell_id}")
 async def delete_cell(
     cell_id: uuid.UUID,
-    force: bool = Query(False, description="Удалить соту в настройке/ошибке без проверок"),
+    force: bool = Query(False, description="Удалить незавершённую или недоступную соту"),
     _: bool = Depends(get_admin_credentials),
     db: AsyncSession = Depends(get_db),
 ):
-    cell = await hive_service.get_cell_by_id(db, cell_id)
+    cell = (await db.execute(
+        select(HiveCell).where(HiveCell.id == cell_id).with_for_update()
+    )).scalar_one_or_none()
     if not cell:
         raise HTTPException(status_code=404, detail="Сота не найдена")
     if cell.is_queen:
@@ -446,20 +457,36 @@ async def delete_cell(
     if (await get_profile(db, cell))["state"] == "running":
         raise HTTPException(409, "Дождитесь завершения настройки профилей сервера")
 
-    skip_checks = force or cell.status in _FORCE_DELETE_STATUSES
-    if not skip_checks:
-        assigned = await hive_service.count_assigned_on_cell(db, cell.id)
-        if assigned > 0:
-            raise HTTPException(
-                status_code=409,
-                detail=f"На соте {assigned} устройств — сначала включите draining",
-            )
-        online = await hive_service.count_online_on_cell(db, cell.id)
-        if online > 0:
-            raise HTTPException(status_code=409, detail="На соте есть активные VPN-подключения")
+    if force and cell.status not in _FORCE_DELETE_STATUSES:
+        raise HTTPException(409, "Принудительное удаление доступно только для соты в настройке или с ошибкой")
+    assigned = await hive_service.count_assigned_on_cell(db, cell.id)
+    if assigned > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=f"На соте {assigned} устройств — сначала включите draining",
+        )
+    online = await hive_service.count_online_on_cell(db, cell.id)
+    if online > 0:
+        raise HTTPException(status_code=409, detail="На соте есть активные VPN-подключения")
 
-    await db.delete(cell)
-    await db.commit()
+    try:
+        removed = await asyncio.to_thread(hive_provision_service.remove_cell_tunnel, str(cell_id))
+    except Exception as exc:
+        logger.warning("Hive: could not revoke tunnel access for %s: %s", cell_id, exc)
+        raise HTTPException(503, "Не удалось отозвать доступ соты к Улью. Повторите удаление.") from exc
+    try:
+        await db.delete(cell)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        if removed:
+            try:
+                # A lost commit acknowledgement can mean the row was deleted.
+                if await db.get(HiveCell, cell_id, populate_existing=True) is not None:
+                    await asyncio.to_thread(hive_provision_service.allow_cell_tunnel, str(cell_id), removed)
+            except Exception:
+                logger.exception("Hive: could not restore tunnel access for %s after delete failure", cell_id)
+        raise
     return {"ok": True, "message": "Сота удалена"}
 
 

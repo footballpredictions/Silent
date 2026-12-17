@@ -67,6 +67,26 @@ class SelectionTests(unittest.TestCase):
         client.open_sftp.assert_not_called()
         restart.assert_not_called()
 
+    def test_rolling_deploy_restores_sources_if_worker_rotation_fails(self):
+        client = MagicMock()
+        sftp = client.open_sftp.return_value.__enter__.return_value
+        path = 'app/services/cell_hardening.py'
+        remote = deploy_stable.REMOTE + '/' + path
+        with patch.object(deploy_stable, '_preflight'), \
+             patch.object(deploy_stable, 'connect', return_value=client), \
+             patch.object(deploy_stable, '_verify_deploy_sources', return_value={}), \
+             patch.object(deploy_stable, '_roll_api_workers', side_effect=[RuntimeError('worker failed'), None]) as roll, \
+             patch.object(deploy_stable, '_restart_and_verify') as restart, \
+             patch.object(deploy_stable, '_record_deploy_manifest') as record, \
+             self.assertRaisesRegex(RuntimeError, 'worker failed'):
+            deploy_stable._deploy_selected_python([path], rolling_api=True)
+        backup, target = sftp.posix_rename.call_args.args
+        self.assertTrue(backup.startswith(remote + '.before-'))
+        self.assertEqual(target, remote)
+        self.assertEqual(roll.call_count, 2)
+        restart.assert_not_called()
+        record.assert_not_called()
+
     def test_admin_ui_only_never_restarts_or_uploads_backend(self):
         client=MagicMock()
         with patch.object(sys,'argv',['deploy_stable.py','--admin-ui-only']), patch.object(deploy_stable,'connect',return_value=client), patch.object(deploy_stable,'_upload_admin_ui') as upload, patch.object(deploy_stable,'_verify_admin_ui') as verify, patch.object(deploy_stable,'_restart_and_verify') as restart, patch.object(deploy_stable,'_upload_py_tree') as tree, patch.object(deploy_stable,'_verify_deploy_sources',return_value={}) as sources, patch.object(deploy_stable,'_record_deploy_manifest'):

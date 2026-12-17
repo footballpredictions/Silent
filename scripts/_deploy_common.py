@@ -99,6 +99,34 @@ def _as_int_env(name: str, default: int) -> int:
         return default
 
 
+def _trusted_host_keys():
+    import paramiko
+
+    path = os.environ.get("DEPLOY_SSH_KNOWN_HOSTS", "").strip()
+    if not path:
+        return None
+    return paramiko.HostKeys(str(Path(path).expanduser()))
+
+
+def _ssh_client(host: str, trusted_keys, *, identity: str | None = None):
+    import paramiko
+
+    client = paramiko.SSHClient()
+    if trusted_keys is None:
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        return client
+
+    # The tunnel gateway is an address shared by multiple VPN slots.
+    # Authenticate it as the intended node, regardless of the current route.
+    expected_host = identity or host
+    expected_keys = trusted_keys.lookup(expected_host)
+    if not expected_keys:
+        raise paramiko.SSHException(f"Missing SSH host key for {expected_host}")
+    for algorithm, key in expected_keys.items():
+        client.get_host_keys().add(host, algorithm, key)
+    return client
+
+
 def connect(timeout: int = 30, attempts: int | None = None, pause: float | None = None):
     """SSH к Улью: оба хоста и несколько попыток.
 
@@ -116,14 +144,14 @@ def connect(timeout: int = 30, attempts: int | None = None, pause: float | None 
 
     hosts = ssh_hosts()
     _, user, password = ssh_config()
+    trusted_keys = _trusted_host_keys()
     # Плавающий блок иногда закрывает окно на минуты: DEPLOY_SSH_ATTEMPTS=60 ждёт его.
     attempts = int(attempts) if attempts is not None else _as_int_env("DEPLOY_SSH_ATTEMPTS", 4)
     pause = float(pause) if pause is not None else float(_as_int_env("DEPLOY_SSH_PAUSE_SEC", 6))
     last_err: BaseException | None = None
     for attempt in range(1, max(1, attempts) + 1):
         for host in hosts:
-            client = paramiko.SSHClient()
-            client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            client = _ssh_client(host, trusted_keys, identity=hosts[0])
             try:
                 client.connect(
                     host,
@@ -145,7 +173,7 @@ def connect(timeout: int = 30, attempts: int | None = None, pause: float | None 
                     client.close()
                 except Exception:
                     pass
-        jumped = _connect_via_cell_jump(user, password, timeout)
+        jumped = _connect_via_cell_jump(user, password, timeout, trusted_keys=trusted_keys)
         if jumped is not None:
             if attempt > 1:
                 print(f"SSH поднялся с попытки {attempt}")
@@ -157,7 +185,7 @@ def connect(timeout: int = 30, attempts: int | None = None, pause: float | None 
     raise SystemExit("SSH: no hosts")
 
 
-def _connect_via_cell_jump(hive_user: str, hive_password: str, timeout: int):
+def _connect_via_cell_jump(hive_user: str, hive_password: str, timeout: int, *, trusted_keys=None):
     """ПК → сота:22 → Улей:22. С соты вход Улья не в ТСПУ РФ."""
     import paramiko
 
@@ -170,9 +198,9 @@ def _connect_via_cell_jump(hive_user: str, hive_password: str, timeout: int):
         hive_ip = (os.environ.get("DEPLOY_HOST") or "89.125.188.100").strip()
     last: BaseException | None = None
     for jump_ip in jump_hosts():
-        jump = paramiko.SSHClient()
-        jump.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        jump = None
         try:
+            jump = _ssh_client(jump_ip, trusted_keys)
             jump.connect(
                 jump_ip,
                 username=jump_user,
@@ -190,8 +218,7 @@ def _connect_via_cell_jump(hive_user: str, hive_password: str, timeout: int):
                 (hive_ip, 22),
                 ("127.0.0.1", 0),
             )
-            hive = paramiko.SSHClient()
-            hive.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            hive = _ssh_client(hive_ip, trusted_keys)
             hive.connect(
                 hive_ip,
                 username=hive_user,
@@ -207,10 +234,8 @@ def _connect_via_cell_jump(hive_user: str, hive_password: str, timeout: int):
         except (TimeoutError, OSError, paramiko.SSHException) as e:
             last = e
             print(f"SSH jump {jump_ip}:22 -> {hive_ip}:22 failed: {type(e).__name__}")
-            try:
+            if jump is not None:
                 jump.close()
-            except Exception:
-                pass
     if last:
         print(f"SSH jump exhausted: {type(last).__name__}")
     return None

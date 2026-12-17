@@ -36,6 +36,7 @@ PREFLIGHT_TESTS = (
     "scripts/test_vpn_kick_storm_unit.py",
     "scripts/test_deleted_user_vpn_unit.py",
     "scripts/test_cell_agent_build_id_unit.py",
+    "scripts/test_hive_cell_delete_unit.py",
     "scripts/test_availability_refresh_unit.py",
     "scripts/test_availability_polling_unit.py",
     "scripts/test_availability_unit.py",
@@ -85,7 +86,8 @@ CRITICAL_PYTHON = (
     'app/core/deps.py', 'app/api/auth.py', 'app/services/standby_auth_grants.py',
     'app/services/standby_snapshot.py', 'app/services/hive_standby.py',
     'app/services/hive_cell_sync.py', 'app/services/hive_cell_agent_auto.py',
-    'app/services/hive_provision_service.py',
+    'app/services/hive_provision_service.py', 'app/services/cell_hardening.py',
+    'app/services/hive_tunnel_acl.py',
     'app/models/payment.py',
     'app/services/dashboard_node_stats.py',
     'app/services/vps_cleanup_settings.py', 'app/services/inactive_user_cleanup.py',
@@ -218,14 +220,18 @@ def _upload_cell_agent_source(sftp, client) -> None:
         print('cell-agent source', path.name)
 
 
-def _deploy_selected_python(paths: list[str], *, admin_ui: Path | None = None, cell_agent_source: bool = False, nginx_config: bool = False, vps_cleanup: bool = False) -> None:
+def _deploy_selected_python(paths: list[str], *, admin_ui: Path | None = None, cell_agent_source: bool = False, nginx_config: bool = False, vps_cleanup: bool = False, rolling_api: bool = False, tunnel_acl: bool = False) -> None:
     paths = _selected_python_paths(paths)
     if not paths:
         raise SystemExit("No Python files selected")
     _preflight()
     client = connect()
+    backups: dict[str, str] = {}
+    rotated = False
     try:
         _verify_deploy_sources(client, pending_paths=paths)
+        if tunnel_acl:
+            _enable_tunnel_acl(client)
         with client.open_sftp() as sftp:
             stamp = str(time.time_ns())
             for rel in paths:
@@ -244,6 +250,8 @@ def _deploy_selected_python(paths: list[str], *, admin_ui: Path | None = None, c
                 sftp.put(str(BACKEND_ROOT / rel), temporary)
                 sftp.chmod(temporary, existing.st_mode & 0o777 if existing else 0o644)
                 sftp.posix_rename(temporary, remote)
+                if rolling_api:
+                    backups[remote] = f"{remote}.before-{stamp}" if existing else ""
                 print("selected Python", rel)
             if admin_ui is not None:
                 _upload_admin_ui(sftp, client, admin_ui)
@@ -255,12 +263,32 @@ def _deploy_selected_python(paths: list[str], *, admin_ui: Path | None = None, c
                     backup.write(source.read())
                 sftp.put(str(BACKEND_ROOT / 'docker/nginx.conf'), remote)
                 print('selected nginx config')
-        _restart_and_verify(client, expected_admin_index=admin_ui / 'index.html' if admin_ui else None)
+        if rolling_api:
+            _verify_deploy_sources(client, verify_paths=paths)
+            rotated = True
+            _roll_api_workers(client)
+            _verify_admin_ui(client)
+            _verify_registered_cell_allowlist(client)
+        else:
+            _restart_and_verify(client, expected_admin_index=admin_ui / 'index.html' if admin_ui else None)
         manifest = _verify_deploy_sources(client, verify_paths=paths)
         if vps_cleanup:
             from deploy_vps_cleanup import install
             manifest.update(install(client))
         _record_deploy_manifest(client, manifest)
+    except (Exception, SystemExit, KeyboardInterrupt):
+        if backups:
+            with client.open_sftp() as sftp:
+                # Restore dependents before their dependencies.
+                for remote, backup in reversed(tuple(backups.items())):
+                    if backup:
+                        sftp.posix_rename(backup, remote)
+                    else:
+                        sftp.remove(remote)
+            if rotated:
+                _roll_api_workers(client)
+            print("Rolled back Python files and verified API availability")
+        raise
     finally:
         client.close()
 
@@ -273,10 +301,19 @@ def main() -> None:
     parser.add_argument("--cell-agent-source-only", action="store_true", help="Publish agent bundle only; requires an active controlled-rollout lease")
     parser.add_argument("--with-cell-agent-source", action="store_true", help="Publish the SHIPPED agent source bundle with --python-only")
     parser.add_argument("--with-nginx", action="store_true", help="Publish docker/nginx.conf with --python-only")
+    parser.add_argument("--rolling-api", action="store_true", help="Replace API workers one at a time for Python-only changes")
+    parser.add_argument("--enable-tunnel-acl", action="store_true", help="Enable per-cell Nginx includes before rolling API deployment")
     parser.add_argument("--with-vps-cleanup", action="store_true", help="Install the safe host cleaner after backend verification")
     args = parser.parse_args()
     if args.with_vps_cleanup and not args.python_only:
         parser.error('--with-vps-cleanup requires --python-only')
+    if args.rolling_api and (
+        not args.python_only or args.with_admin_ui or args.with_cell_agent_source
+        or args.with_nginx or args.with_vps_cleanup
+    ):
+        parser.error("--rolling-api accepts only --python-only without other rollout options")
+    if args.enable_tunnel_acl and not args.rolling_api:
+        parser.error("--enable-tunnel-acl requires --rolling-api")
     dist = BACKEND_ROOT / "admin-ui" / "dist"
     if args.cell_agent_source_only:
         if args.python_only or args.admin_ui_only or args.with_admin_ui or args.with_cell_agent_source or args.with_nginx:
@@ -315,7 +352,7 @@ def main() -> None:
     if (not args.python_only or args.with_admin_ui) and not (dist / 'index.html').is_file():
         raise SystemExit("Сначала: cd admin-ui && npm run build")
     if args.python_only:
-        _deploy_selected_python(args.python_only, admin_ui=dist if args.with_admin_ui else None, cell_agent_source=args.with_cell_agent_source, nginx_config=args.with_nginx, vps_cleanup=args.with_vps_cleanup)
+        _deploy_selected_python(args.python_only, admin_ui=dist if args.with_admin_ui else None, cell_agent_source=args.with_cell_agent_source, nginx_config=args.with_nginx, vps_cleanup=args.with_vps_cleanup, rolling_api=args.rolling_api, tunnel_acl=args.enable_tunnel_acl)
         return
     if args.with_admin_ui:
         parser.error("--with-admin-ui requires --python-only")
@@ -436,6 +473,7 @@ def _verify_registered_cell_allowlist(client) -> None:
     import ipaddress
     import json
     import re
+    import socket
 
     program = '''import asyncio,json
 from sqlalchemy import select
@@ -462,12 +500,123 @@ asyncio.run(main())
     match = re.search(r'server\s*\{\s*listen\s+80\s+default_server;(.*?)\blocation\b', conf, re.S)
     if not match:
         raise SystemExit('Missing default HTTP tunnel server')
-    networks = [ipaddress.ip_network(address.strip(), strict=False)
-                for address in re.findall(r'\ballow\s+([^;]+);', match.group(1))]
-    missing = [address for address in ips if not any(ipaddress.ip_address(address) in network for network in networks)]
+    addresses = re.findall(r'\ballow\s+([^;]+);', match.group(1))
+    include = 'include /etc/ssl/silent/hive-cell-*.allow;'
+    if include in match.group(1):
+        addresses += re.findall(
+            r'^# configuration file /etc/ssl/silent/hive-cell-(?:[0-9a-f]{32}|[\d.]+)\.allow:\s*\nallow ([\d.]+);',
+            conf, re.M,
+        )
+    networks = [ipaddress.ip_network(address.strip(), strict=False) for address in addresses]
+    resolved = {host: ipaddress.ip_address(socket.gethostbyname(host)) for host in ips}
+    missing = [host for host, address in resolved.items() if not any(address in network for network in networks)]
     if missing:
         raise SystemExit('Registered cell tunnel/bootstrap denied by nginx: ' + ', '.join(missing))
     print(f'PASS nginx tunnel allowlist: all {len(ips)} registered active cells')
+
+
+def _enable_tunnel_acl(client) -> None:
+    import runpy
+
+    program = runpy.run_path(str(BACKEND_ROOT / 'app/services/hive_tunnel_acl.py'))['_HOST_APPLY']
+    stdin, stdout, stderr = client.exec_command("python3 - enable - -", timeout=60)
+    stdin.write(program)
+    stdin.flush()
+    stdin.channel.shutdown_write()
+    output = stdout.read().decode(errors="replace")
+    if stdout.channel.recv_exit_status() or output.strip() != "enabled":
+        raise SystemExit("Nginx cell access include failed: " + stderr.read().decode(errors="replace")[-800:])
+    print("PASS Nginx cell access include")
+
+
+def _roll_api_workers(client) -> None:
+    """Wait for each new Uvicorn worker before retiring the next one."""
+    worker_probe = """
+import json, os, pathlib, signal, sys
+root = pathlib.Path("/proc")
+cmd = (root / "1/cmdline").read_bytes().split(bytes([0]))
+if not any(x.endswith(b"/uvicorn") for x in cmd) or b"app.main:app" not in cmd:
+    raise SystemExit("Expected the Uvicorn supervisor as PID 1")
+jobs = {}
+for entry in (root / "1/task/1/children").read_text().split():
+    proc = root / entry
+    try:
+        if b"multiprocessing.spawn" in (proc / "cmdline").read_bytes():
+            jobs[entry] = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
+    except FileNotFoundError:
+        continue
+if len(sys.argv) > 1:
+    pid, started = sys.argv[1:]
+    if jobs.get(pid) != started or len(jobs) < 2:
+        raise SystemExit("API worker no longer matches the verified process")
+    os.kill(int(pid), signal.SIGTERM)
+print(json.dumps(jobs))
+"""
+    source = f"""
+import datetime, json, re, subprocess, threading, time, urllib.request
+container = {CONTAINER!r}
+worker_probe = {worker_probe!r}
+def workers(*args):
+    output = subprocess.check_output(
+        ["docker", "exec", container, "python", "-c", worker_probe, *args], timeout=10)
+    return json.loads(output)
+def health():
+    with urllib.request.urlopen("http://127.0.0.1:8000/api/health", timeout=1.5) as response:
+        if response.status != 200: raise RuntimeError("API health is not 200")
+        response.read()
+errors = []
+def monitor():
+    while not finished.is_set():
+        try: health()
+        except Exception as exc: errors.append(type(exc).__name__)
+        finished.wait(.2)
+original = workers()
+if len(original) != 2:
+    raise RuntimeError("Rolling deploy expects exactly two healthy API workers")
+health()
+finished = threading.Event()
+watcher = threading.Thread(target=monitor, daemon=True)
+watcher.start()
+try:
+    current = original
+    for pid, started in original.items():
+        since = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        workers(pid, started)
+        deadline = time.monotonic() + 42
+        while time.monotonic() < deadline:
+            if errors: raise RuntimeError("API health failed during worker rotation")
+            observed = workers()
+            remaining = {{p: start for p, start in current.items() if p != pid}}
+            if any(observed.get(p) != start for p, start in remaining.items()):
+                raise RuntimeError("Another API worker exited during rotation")
+            new = observed.keys() - current.keys()
+            if pid not in observed and len(new) == 1 and len(observed) == 2:
+                new_pid = next(iter(new))
+                logs = subprocess.check_output(
+                    ["docker", "logs", "--since", since, "--tail", "800", container],
+                    stderr=subprocess.STDOUT, text=True, timeout=10)
+                marker = re.search(r"Started server process \[" + new_pid + r"\]", logs)
+                if marker and "Application startup complete." in logs[marker.end():]:
+                    health()
+                    print(f"API worker {{pid}} → {{new_pid}}; health OK", flush=True)
+                    current = observed
+                    break
+            time.sleep(.5)
+        else:
+            raise RuntimeError("Replacement API worker did not become ready")
+finally:
+    finished.set()
+    watcher.join()
+if errors:
+    raise RuntimeError("API health failed during worker rotation")
+print("API health passed throughout worker rotation", flush=True)
+"""
+    _, stdout, stderr = client.exec_command("python3 -c " + shlex.quote(source), timeout=125)
+    output = stdout.read().decode("utf-8", errors="replace")
+    diagnostic = stderr.read().decode("utf-8", errors="replace")
+    print(output, end="")
+    if stdout.channel.recv_exit_status():
+        raise RuntimeError(diagnostic.strip() or "Rolling API worker rotation failed")
 
 
 def _restart_and_verify(client, *, expected_admin_index: Path | None = None) -> None:

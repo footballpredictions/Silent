@@ -22,16 +22,19 @@ def _cell_build_id(folder: Path) -> str:
     return namespace["agent_build_id"](folder)
 
 
-def _fake_ssh(folder: Path):
+def _fake_ssh(folder: Path, *, scripts: dict[str, str] | None = None):
     client = Mock()
     sftp = client.open_sftp.return_value
     uploaded: set[str] = set()
 
     def putfo(stream, remote):
+        body = stream.read()
         if remote.startswith("/opt/silent-vpn/cell-agent/"):
             name = remote.rsplit("/", 1)[-1]
-            (folder / name).write_bytes(stream.read())
+            (folder / name).write_bytes(body)
             uploaded.add(name)
+        if scripts is not None and remote.endswith(".sh"):
+            scripts[remote.rsplit("/", 1)[-1]] = body.decode("utf-8")
 
     sftp.putfo.side_effect = putfo
     return client, uploaded
@@ -73,12 +76,19 @@ def test_upgrade_replaces_old_build_formula_and_missing_modules() -> None:
 def test_provision_ships_complete_agent_for_first_start() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        client, uploaded = _fake_ssh(folder)
+        scripts = {}
+        client, uploaded = _fake_ssh(folder, scripts=scripts)
         with ExitStack() as stack:
             stack.enter_context(patch.object(provision, "_ssh_connect", return_value=client))
             stack.enter_context(patch.object(provision, "_ensure_remote_dir"))
             stack.enter_context(patch.object(provision, "_load_wdtt_binary", return_value=b"test-binary"))
-            stack.enter_context(patch.object(provision, "_run", return_value=(0, "WG_PUB=" + "a" * 43 + "=\n", "")))
+            allow = stack.enter_context(patch.object(provision, "allow_cell_tunnel", create=True))
+            stack.enter_context(patch.object(provision, "_run", side_effect=[
+                (0, "SSH_FAIL2BAN=ready\nSSH_POLICY=ready\n", ""),
+                (0, "", ""),
+                (0, "WG_PUB=" + "a" * 43 + "=\n", ""),
+                (0, "", ""),
+            ]))
             provision.provision_cell_via_ssh(
                 "93.184.216.34", "test-password", cell_agent_secret="test-secret",
                 hive_public_ip="93.184.216.35", hive_api_base="http://93.184.216.35:8000",
@@ -86,6 +96,14 @@ def test_provision_ships_complete_agent_for_first_start() -> None:
             )
         assert {"agent_http.py", "build_id.py", "main.py", "standby_online.py", "standby_runtime.py", "status_cache.py"} <= uploaded
         assert _cell_build_id(folder) == cell_agent_build_id()
+        guard = scripts["hive_ssh_guard.sh"]
+        assert "action = iptables-multiport[name=sshd, port=22, protocol=tcp, chain=INPUT]" in guard
+        assert "backend = systemd" in guard
+        assert "93.184.216.35" in guard
+        assert "PasswordAuthentication no" in guard
+        assert "systemctl restart wdtt" not in guard
+        assert "iptables -F" not in guard
+        allow.assert_called_once_with("test-cell", "93.184.216.34")
 
 
 def test_missing_source_aborts_before_ssh_or_restart() -> None:
@@ -106,6 +124,61 @@ def test_missing_source_aborts_before_ssh_or_restart() -> None:
         ssh.assert_not_called()
 
 
+def test_failed_new_ssh_policy_does_not_install_vpn() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        scripts = {}
+        client, uploaded = _fake_ssh(Path(tmp), scripts=scripts)
+        with patch.object(provision, "_ssh_connect", return_value=client) as ssh, \
+             patch.object(provision, "_load_wdtt_binary", return_value=b"test-binary"), \
+             patch.object(provision, "_run") as remote:
+            remote.side_effect = [(1, "configuration rejected", ""), (0, "", "")]
+            try:
+                provision.provision_cell_via_ssh(
+                    "93.184.216.34", "test-password", cell_agent_secret="test-secret",
+                    hive_public_ip="93.184.216.35", hive_api_base="http://93.184.216.35:8000",
+                    wdtt_master_password="test-master", cell_id="test-cell",
+                )
+            except RuntimeError as error:
+                assert "Защита SSH" in str(error)
+            else:
+                raise AssertionError("a failed security setup must abort provisioning")
+        assert not uploaded
+        assert set(scripts) == {"hive_ssh_guard.sh"}
+        ssh.assert_called_once()
+
+
+def test_tunnel_health_failure_removes_only_new_registration() -> None:
+    for new_registration in (True, False):
+        with tempfile.TemporaryDirectory() as tmp:
+            client, uploaded = _fake_ssh(Path(tmp))
+            with patch.object(provision, "_ssh_connect", return_value=client), \
+                 patch.object(provision, "_ensure_remote_dir"), \
+                 patch.object(provision, "_load_wdtt_binary", return_value=b"test-binary"), \
+                 patch.object(provision, "allow_cell_tunnel", return_value=new_registration), \
+                 patch.object(provision, "remove_cell_tunnel") as remove, \
+                 patch.object(provision, "_run") as remote:
+                remote.side_effect = [
+                    (0, "SSH_FAIL2BAN=ready\nSSH_POLICY=ready\n", ""),
+                    (22, "", "Access denied"),
+                    (0, "", ""),
+                ]
+                try:
+                    provision.provision_cell_via_ssh(
+                        "93.184.216.34", "test-password", cell_agent_secret="test-secret",
+                        hive_public_ip="93.184.216.35", hive_api_base="http://93.184.216.35:8000",
+                        wdtt_master_password="test-master", cell_id="test-cell",
+                    )
+                except RuntimeError as error:
+                    assert "туннельному API" in str(error)
+                else:
+                    raise AssertionError("an unreachable Hive must fail provisioning")
+            assert not uploaded
+            if new_registration:
+                remove.assert_called_once_with("test-cell")
+            else:
+                remove.assert_not_called()
+
+
 def test_same_id_on_hive_and_cell() -> None:
     cell_path = ROOT / "cell-agent" / "build_id.py"
     spec = importlib.util.spec_from_file_location("silent_cell_build_id_test", cell_path)
@@ -123,4 +196,6 @@ if __name__ == "__main__":
     test_upgrade_replaces_old_build_formula_and_missing_modules()
     test_provision_ships_complete_agent_for_first_start()
     test_missing_source_aborts_before_ssh_or_restart()
+    test_failed_new_ssh_policy_does_not_install_vpn()
+    test_tunnel_health_failure_removes_only_new_registration()
     print("ok")

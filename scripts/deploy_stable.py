@@ -545,11 +545,19 @@ for entry in (root / "1/task/1/children").read_text().split():
             jobs[entry] = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
     except FileNotFoundError:
         continue
-if len(sys.argv) > 1:
-    pid, started = sys.argv[1:]
-    if jobs.get(pid) != started or len(jobs) < 2:
+action, *arguments = sys.argv[1:] or ["inspect"]
+if action == "add":
+    if len(jobs) != 2:
+        raise SystemExit("Expected two workers before starting the spare")
+    os.kill(1, signal.SIGTTIN)
+elif action in ("replace", "remove"):
+    pid, started = arguments
+    if jobs.get(pid) != started or len(jobs) != 3:
         raise SystemExit("API worker no longer matches the verified process")
-    os.kill(int(pid), signal.SIGTERM)
+    if action == "replace":
+        os.kill(int(pid), signal.SIGTERM)
+    else:
+        os.kill(1, signal.SIGTTOU)
 print(json.dumps(jobs))
 """
     source = f"""
@@ -564,6 +572,45 @@ def health():
     with urllib.request.urlopen("http://127.0.0.1:8000/api/health", timeout=1.5) as response:
         if response.status != 200: raise RuntimeError("API health is not 200")
         response.read()
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+def wait_ready(since, remaining, known, forbidden=None):
+    deadline = time.monotonic() + 42
+    while time.monotonic() < deadline:
+        if errors: raise RuntimeError("API health failed during worker rotation: " + errors[0])
+        observed = workers()
+        if any(observed.get(p) != start for p, start in remaining.items()):
+            raise RuntimeError("Another API worker exited during rotation")
+        new = observed.keys() - known.keys()
+        if forbidden not in observed and len(new) == 1 and len(observed) == 3:
+            new_pid = next(iter(new))
+            logs = subprocess.check_output(
+                ["docker", "logs", "--since", since, "--tail", "800", container],
+                stderr=subprocess.STDOUT, text=True, timeout=10)
+            marker = re.search(r"Started server process \[" + new_pid + r"\]", logs)
+            if marker and "Application startup complete." in logs[marker.end():]:
+                health()
+                return observed, new_pid
+        time.sleep(.5)
+    raise RuntimeError("New API worker did not become ready")
+def remove_spare(spare):
+    current = workers()
+    if len(current) == 2:
+        return
+    if len(current) != 3 or spare not in current:
+        raise RuntimeError("Could not identify the spare API worker")
+    remaining = {{p: start for p, start in current.items() if p != spare}}
+    workers("remove", spare, current[spare])
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        observed = workers()
+        if observed == remaining:
+            health()
+            return
+        if any(observed.get(p) != start for p, start in remaining.items()):
+            raise RuntimeError("API supervisor retired an unexpected worker")
+        time.sleep(.3)
+    raise RuntimeError("Spare API worker did not exit")
 errors = []
 def monitor():
     while not finished.is_set():
@@ -577,41 +624,35 @@ health()
 finished = threading.Event()
 watcher = threading.Thread(target=monitor, daemon=True)
 watcher.start()
+spare = None
 try:
-    current = original
+    since = now()
+    workers("add")
+    current, spare = wait_ready(since, original, original)
+    print(f"Spare API worker {{spare}} ready", flush=True)
     for pid, started in original.items():
-        since = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        workers(pid, started)
-        deadline = time.monotonic() + 42
-        while time.monotonic() < deadline:
-            if errors: raise RuntimeError("API health failed during worker rotation")
-            observed = workers()
-            remaining = {{p: start for p, start in current.items() if p != pid}}
-            if any(observed.get(p) != start for p, start in remaining.items()):
-                raise RuntimeError("Another API worker exited during rotation")
-            new = observed.keys() - current.keys()
-            if pid not in observed and len(new) == 1 and len(observed) == 2:
-                new_pid = next(iter(new))
-                logs = subprocess.check_output(
-                    ["docker", "logs", "--since", since, "--tail", "800", container],
-                    stderr=subprocess.STDOUT, text=True, timeout=10)
-                marker = re.search(r"Started server process \[" + new_pid + r"\]", logs)
-                if marker and "Application startup complete." in logs[marker.end():]:
-                    health()
-                    print(f"API worker {{pid}} → {{new_pid}}; health OK", flush=True)
-                    current = observed
-                    break
-            time.sleep(.5)
-        else:
-            raise RuntimeError("Replacement API worker did not become ready")
+        since = now()
+        workers("replace", pid, started)
+        remaining = {{p: start for p, start in current.items() if p != pid}}
+        current, new = wait_ready(since, remaining, current, pid)
+        print(f"API worker {{pid}} → {{new}}; health OK", flush=True)
 finally:
-    finished.set()
-    watcher.join()
+    try:
+        if spare is None:
+            current = workers()
+            extra = current.keys() - original.keys()
+            if len(current) == 3 and len(extra) == 1 and all(current.get(p) == start for p, start in original.items()):
+                spare = extra.pop()
+        if spare is not None:
+            remove_spare(spare)
+    finally:
+        finished.set()
+        watcher.join()
 if errors:
     raise RuntimeError("API health failed during worker rotation")
 print("API health passed throughout worker rotation", flush=True)
 """
-    _, stdout, stderr = client.exec_command("python3 -c " + shlex.quote(source), timeout=125)
+    _, stdout, stderr = client.exec_command("python3 -c " + shlex.quote(source), timeout=170)
     output = stdout.read().decode("utf-8", errors="replace")
     diagnostic = stderr.read().decode("utf-8", errors="replace")
     print(output, end="")

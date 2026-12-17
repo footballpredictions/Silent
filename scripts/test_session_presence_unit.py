@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 spec = importlib.util.spec_from_file_location("presence_under_test", ROOT / "app/services/session_presence.py")
 presence = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(presence)

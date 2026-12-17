@@ -17,6 +17,7 @@ import shlex
 from pathlib import Path, PurePosixPath
 
 from _deploy_common import BACKEND_ROOT, CONTAINER, REMOTE, connect, run
+from deploy_hive_tunnel_broker import ACL_SOURCE, PRESENCE_SOURCE, install as install_tunnel_broker
 from fix_tunnel_dnat import FIX_SH
 
 PREFLIGHT_TESTS = (
@@ -37,6 +38,7 @@ PREFLIGHT_TESTS = (
     "scripts/test_deleted_user_vpn_unit.py",
     "scripts/test_cell_agent_build_id_unit.py",
     "scripts/test_hive_cell_delete_unit.py",
+    "scripts/test_hive_tunnel_broker_unit.py",
     "scripts/test_availability_refresh_unit.py",
     "scripts/test_availability_polling_unit.py",
     "scripts/test_availability_unit.py",
@@ -230,8 +232,11 @@ def _deploy_selected_python(paths: list[str], *, admin_ui: Path | None = None, c
     rotated = False
     try:
         _verify_deploy_sources(client, pending_paths=paths)
+        if 'app/services/hive_provision_service.py' in paths:
+            _verify_provision_binary(client)
         if tunnel_acl:
             _enable_tunnel_acl(client)
+        broker_manifest = install_tunnel_broker(client) if {ACL_SOURCE, PRESENCE_SOURCE}.intersection(paths) else {}
         with client.open_sftp() as sftp:
             stamp = str(time.time_ns())
             for rel in paths:
@@ -272,6 +277,7 @@ def _deploy_selected_python(paths: list[str], *, admin_ui: Path | None = None, c
         else:
             _restart_and_verify(client, expected_admin_index=admin_ui / 'index.html' if admin_ui else None)
         manifest = _verify_deploy_sources(client, verify_paths=paths)
+        manifest.update(broker_manifest)
         if vps_cleanup:
             from deploy_vps_cleanup import install
             manifest.update(install(client))
@@ -364,6 +370,8 @@ def main() -> None:
 
     client = connect()
     _verify_deploy_sources(client, pending_paths=CRITICAL_PYTHON)
+    _verify_provision_binary(client)
+    broker_manifest = install_tunnel_broker(client)
     sftp = client.open_sftp()
 
     _upload_py_tree(sftp, client, "app")
@@ -403,7 +411,9 @@ def main() -> None:
 
     sftp.close()
     _restart_and_verify(client, expected_admin_index=dist / 'index.html')
-    _record_deploy_manifest(client, _verify_deploy_sources(client))
+    manifest = _verify_deploy_sources(client)
+    manifest.update(broker_manifest)
+    _record_deploy_manifest(client, manifest)
     client.close()
 
 
@@ -527,6 +537,26 @@ def _enable_tunnel_acl(client) -> None:
     if stdout.channel.recv_exit_status() or output.strip() != "enabled":
         raise SystemExit("Nginx cell access include failed: " + stderr.read().decode(errors="replace")[-800:])
     print("PASS Nginx cell access include")
+
+
+def _verify_provision_binary(client) -> None:
+    probe = """
+import os
+from pathlib import Path
+configured = os.environ.get('HIVE_WDTT_BINARY_PATH', '').strip()
+custom = Path(configured) if configured else None
+def usable(path):
+    return path.is_file() and path.stat().st_size >= 500_000 and os.access(path, os.R_OK)
+defaults = (Path('/app/wdtt/wdtt-server'), Path('/usr/local/bin/wdtt-server'))
+assert usable(custom) if custom is not None and custom.is_file() else any(map(usable, defaults))
+"""
+    _, stdout, stderr = client.exec_command(
+        f"docker exec {shlex.quote(CONTAINER)} python -I -c {shlex.quote(probe)}", timeout=12,
+    )
+    stdout.read()
+    if stdout.channel.recv_exit_status():
+        raise RuntimeError("The WDTT binary is unavailable inside the API container: " + stderr.read().decode(errors="replace")[-400:])
+    print("PASS WDTT binary readable inside the API container")
 
 
 def _roll_api_workers(client) -> None:

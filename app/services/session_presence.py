@@ -8,8 +8,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import subprocess
+import socket
 import time
+
+from app.services.hive_tunnel_acl import BROKER
 
 logger = logging.getLogger(__name__)
 _KEY = "hive:session_presence:v1"
@@ -63,26 +65,20 @@ def online_flags(devices, snapshot: dict) -> dict[str, bool]:
 
 
 def queen_presence() -> dict:
-    # Return only live public keys and exact references, never GETCONF secrets.
-    program = """import json,time,subprocess
-from pathlib import Path
-now=time.time()
-rows=subprocess.run(['wg','show','wdtt0','latest-handshakes'],capture_output=True,text=True,timeout=3,check=True).stdout.splitlines()
-pubs={a[0] for line in rows if len(a:=line.split())==2 and 0<int(a[1]) and 0<=now-int(a[1])<180}
-try: devices=json.loads(Path('/etc/wdtt/passwords.json').read_text()).get('devices',{})
-except (OSError,ValueError): devices={}
-refs=[str(ref) for ref,d in devices.items() if isinstance(d,dict) and d.get('pub_key') in pubs and not str(ref).startswith('boot:')]
-print(json.dumps({'pubs':list(pubs),'refs':refs}))
-"""
     try:
-        result = subprocess.run(
-            ["docker", "exec", "silent-nsenter", "nsenter", "-t", "1", "-m", "-n", "--", "python3", "-c", program],
-            capture_output=True, text=True, timeout=5, check=True,
-        )
-        return json.loads(result.stdout)
-    except Exception:
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(5)
+            connection.connect(str(BROKER))
+            connection.sendall(b"presence\n")
+            with connection.makefile("rb") as reply:
+                response = reply.readline(4 * 1024 * 1024)
+        if response.startswith(b"OK ") and response.endswith(b"\n"):
+            data = json.loads(response[3:])
+            if isinstance(data, dict) and all(isinstance(data.get(key), list) for key in ("pubs", "refs")):
+                return data
+    except (AttributeError, OSError, ValueError):
         logger.debug("Queen session presence unavailable", exc_info=True)
-        return {"pubs": [], "refs": []}
+    return {"pubs": [], "refs": []}
 
 
 async def collect_presence() -> dict:

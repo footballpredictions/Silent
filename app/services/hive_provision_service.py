@@ -9,7 +9,6 @@ import os
 import re
 import secrets
 import shlex
-import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -22,29 +21,7 @@ from app.services.hive_tunnel_acl import allow_cell_tunnel, remove_cell_tunnel, 
 logger = logging.getLogger(__name__)
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent.parent
-CELL_AGENT_MAIN = BACKEND_ROOT / "cell-agent" / "main.py"
 MIN_WDTT_BYTES = 500_000
-MIN_CELL_AGENT_BYTES = 500
-
-
-def _read_file_from_docker_host(host_path: str, inner_path: str = "/f") -> bytes | None:
-    """Читает файл с хоста Улья через docker.sock (из API-контейнера)."""
-    try:
-        r = subprocess.run(
-            [
-                "docker", "run", "--rm",
-                "-v", f"{host_path}:{inner_path}:ro",
-                "alpine:3.19",
-                "cat", inner_path,
-            ],
-            capture_output=True,
-            timeout=60,
-        )
-        if r.returncode == 0 and len(r.stdout) >= MIN_CELL_AGENT_BYTES:
-            return r.stdout
-    except Exception as e:
-        logger.debug("docker read %s: %s", host_path, e)
-    return None
 
 
 def _load_cell_agent_file(name: str) -> str:
@@ -93,28 +70,8 @@ def _validate_wdtt_blob(data: bytes, source: str) -> bytes:
     return data
 
 
-def _read_wdtt_from_docker_host(host_path: str, inner_path: str) -> bytes | None:
-    """Читает бинарник с хоста Улья через docker.sock (API-контейнер)."""
-    try:
-        r = subprocess.run(
-            [
-                "docker", "run", "--rm",
-                "-v", f"{host_path}:{inner_path}:ro",
-                "alpine:3.19",
-                "cat", inner_path,
-            ],
-            capture_output=True,
-            timeout=90,
-        )
-        if r.returncode == 0 and len(r.stdout) >= MIN_WDTT_BYTES:
-            return r.stdout
-    except Exception as e:
-        logger.debug("docker read %s: %s", host_path, e)
-    return None
-
-
 def _load_wdtt_binary() -> bytes:
-    """Бинарник wdtt-server с Улья — GitHub release больше не используем (404)."""
+    """Read the provisioned WDTT binary through the API's read-only mount."""
     custom = (settings.HIVE_WDTT_BINARY_PATH or "").strip()
     if custom:
         p = Path(custom)
@@ -133,37 +90,9 @@ def _load_wdtt_binary() -> bytes:
                 logger.info("Hive wdtt: local %s (%s bytes)", p, len(data))
                 return data
 
-    docker_candidates = [
-        ("/usr/local/bin/wdtt-server", "/wdtt-server"),
-        ("/opt/silent-vpn/backend/wdtt/wdtt-server", "/wdtt-server"),
-        ("/opt/silent-vpn/backend/wdtt", "/wdtt"),
-    ]
-    for host_path, inner in docker_candidates:
-        data = _read_wdtt_from_docker_host(host_path, inner)
-        if data:
-            logger.info("Hive wdtt: docker host %s (%s bytes)", host_path, len(data))
-            return _validate_wdtt_blob(data, host_path)
-
-    # shell glob via docker for wdtt dir
-    try:
-        r = subprocess.run(
-            [
-                "docker", "run", "--rm",
-                "-v", "/opt/silent-vpn/backend/wdtt:/wdtt:ro",
-                "alpine:3.19",
-                "sh", "-c", "cat /wdtt/wdtt-server 2>/dev/null || ls -la /wdtt/",
-            ],
-            capture_output=True,
-            timeout=60,
-        )
-        if r.returncode == 0 and len(r.stdout) >= MIN_WDTT_BYTES:
-            return _validate_wdtt_blob(r.stdout, "/opt/silent-vpn/backend/wdtt")
-    except Exception as e:
-        logger.debug("docker wdtt dir: %s", e)
-
     raise RuntimeError(
-        "wdtt-server не найден на Улье. Проверьте /usr/local/bin/wdtt-server "
-        "(systemctl status wdtt) или /opt/silent-vpn/backend/wdtt/wdtt-server"
+        "wdtt-server не найден на Улье. Проверьте монтирование /app/wdtt/wdtt-server "
+        "или настройку HIVE_WDTT_BINARY_PATH"
     )
 
 

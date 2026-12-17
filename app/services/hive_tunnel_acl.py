@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-import subprocess
 import uuid
+from pathlib import Path
 
 
 INCLUDE = "/etc/ssl/silent/hive-cell-*.allow"
+BROKER = Path(__file__).resolve().parents[1] / ".hive-host" / "tunnel-acl.sock"
 
 _HOST_APPLY = r"""
 import fcntl
@@ -186,16 +187,21 @@ def resolve_cell_ipv4(host: str) -> str:
 
 
 def _update(action: str, cell_id: str, address: str = "-") -> str:
-    command = [
-        "docker", "exec", "-i", "silent-nsenter",
-        "nsenter", "-t", "1", "-m", "-n", "--", "python3", "-", action, uuid.UUID(cell_id).hex, address,
-    ]
-    result = subprocess.run(command, input=_HOST_APPLY, capture_output=True, text=True, timeout=55)
-    if result.returncode:
-        message = result.stderr.strip().splitlines()
-        reason = message[-1] if message else "не удалось обновить список адресов Nginx"
-        raise RuntimeError(f"Туннельный API соты: {reason[:240]}")
-    return result.stdout.strip()
+    request = f"{action} {uuid.UUID(cell_id).hex} {address}\n".encode("ascii")
+    try:
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(85)
+            connection.connect(str(BROKER))
+            connection.sendall(request)
+            with connection.makefile("rb") as reply:
+                response = reply.readline(64)
+    except OSError as exc:
+        raise RuntimeError("Туннельный API соты: недоступен сервис списка адресов Nginx") from exc
+    if response == b"OK\n":
+        return ""
+    if response.startswith(b"OK ") and response.endswith(b"\n"):
+        return response[3:-1].decode("ascii")
+    raise RuntimeError("Туннельный API соты: не удалось обновить список адресов Nginx")
 
 
 def allow_cell_tunnel(cell_id: str, host: str) -> bool:

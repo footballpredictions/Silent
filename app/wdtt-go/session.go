@@ -92,8 +92,7 @@ func RunSession(
 	peer *net.UDPAddr,
 	d *Dispatcher,
 	localPort string,
-	getConfig bool,
-	configCh chan<- string,
+	config *configRequest,
 	sessionID int,
 	creds *Credentials,
 	deviceID, password string,
@@ -107,7 +106,7 @@ func RunSession(
 		return false, err
 	}
 	run := func(endpoint udpEndpoint, waitQuota bool) (bool, error) {
-		return runSessionOnTurnEndpoint(ctx, tp, peer, d, localPort, getConfig, configCh,
+		return runSessionOnTurnEndpoint(ctx, tp, peer, d, localPort, config,
 			sessionID, creds, deviceID, password, stats, endpoint, waitQuota)
 	}
 	renew := func(current []udpEndpoint) ([]udpEndpoint, bool) {
@@ -180,8 +179,7 @@ func runSessionOnTurnEndpoint(
 	peer *net.UDPAddr,
 	d *Dispatcher,
 	localPort string,
-	getConfig bool,
-	configCh chan<- string,
+	config *configRequest,
 	sessionID int,
 	creds *Credentials,
 	deviceID, password string,
@@ -492,26 +490,11 @@ func runSessionOnTurnEndpoint(
 	}
 	log.Printf("[ВОРКЕР #%d] [DTLS] Соединение установлено ✓", sessionID)
 
-	// Запрос конфига
-	if getConfig && configCh != nil {
-		conf, confErr := RequestConfig(dtlsConn, localPort, deviceID, password)
-		if confErr != nil {
-			errStr := confErr.Error()
-			if strings.Contains(errStr, "FATAL_AUTH") {
-				return false, confErr
-			}
-			log.Printf("[ВОРКЕР #%d] Ошибка конфига: %v", sessionID, confErr)
-		} else if conf != "" {
-			select {
-			case configCh <- conf:
-				configDelivered = true
-				log.Printf("[ВОРКЕР #%d] Конфиг получен", sessionID)
-			default:
-				configDelivered = true
-				log.Printf("[ВОРКЕР #%d] Конфиг уже был доставлен другим воркером", sessionID)
-			}
-		} else {
-			log.Printf("[ВОРКЕР #%d] Сервер ещё не выдал WireGuard-конфиг, повторим позже", sessionID)
+	var getConfig bool
+	if config != nil {
+		getConfig, configDelivered, err = config.fetch(sessCtx, dtlsConn, localPort, deviceID, password, sessionID)
+		if err != nil {
+			return false, err
 		}
 	}
 
@@ -614,6 +597,16 @@ func runSessionOnTurnEndpoint(
 
 			kind, ctrlErr := ClassifyControlPayload(pkt[:n])
 			if kind != "data" {
+				// Ответ на первый GETCONF может прийти уже после передачи
+				// очереди следующей сессии. Принимаем его только один раз.
+				if getConfig && config.bootstrap {
+					switch kind {
+					case "config":
+						config.deliver(string(pkt[:n]), sessionID)
+					case "denied":
+						config.done.Store(true)
+					}
+				}
 				putPktBuf(pkt)
 				if kind == "denied" {
 					log.Printf("[ВОРКЕР #%d] %v", sessionID, ctrlErr)

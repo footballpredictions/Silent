@@ -44,9 +44,11 @@ func WorkerGroup(
 		}
 	}
 
-	var configSent int32
-	if !getConfig {
-		configSent = 1
+	// У временного VPN одна группа. Выбираем получателя GETCONF только
+	// после DTLS, иначе зависший первый воркер займёт всё время входа.
+	var config *configRequest
+	if getConfig && configCh != nil {
+		config = &configRequest{out: configCh, bootstrap: strings.HasPrefix(deviceID, "boot:")}
 	}
 
 	// Doze-mode пауза
@@ -144,7 +146,7 @@ func WorkerGroup(
 	}
 	stats.readyGroups.Add(1)
 
-	var configRequestInFlight int32
+	var mainConfigClaimed atomic.Bool
 	var wg sync.WaitGroup
 	var credsMu sync.RWMutex
 	var refreshMu sync.Mutex
@@ -221,21 +223,11 @@ func WorkerGroup(
 				}
 			}
 
-			shouldGetConfig := getConfig
 			attempt := 0
 
 			for {
 				if ctx.Err() != nil {
 					return
-				}
-
-				getConf := false
-				if shouldGetConfig && atomic.LoadInt32(&configSent) == 0 {
-					getConf = atomic.CompareAndSwapInt32(&configRequestInFlight, 0, 1)
-				}
-				var cc chan<- string
-				if getConf {
-					cc = configCh
 				}
 
 				credsMu.RLock()
@@ -289,15 +281,15 @@ func WorkerGroup(
 				}
 				credsMu.RUnlock()
 
+				// Основной VPN сохраняет прежний выбор одного воркера на группу.
+				request := config
+				if request != nil && !request.bootstrap && !mainConfigClaimed.CompareAndSwap(false, true) {
+					request = nil
+				}
 				configDelivered, sessErr := RunSession(ctx, tp, peer, d, localPort,
-					getConf, cc, wid, &credsSnapshot, deviceID, password, stats)
-
-				if getConf {
-					if configDelivered {
-						atomic.StoreInt32(&configSent, 1)
-					} else {
-						atomic.StoreInt32(&configRequestInFlight, 0)
-					}
+					request, wid, &credsSnapshot, deviceID, password, stats)
+				if request != nil && !request.bootstrap && !configDelivered {
+					mainConfigClaimed.Store(false)
 				}
 
 				if sessErr != nil {

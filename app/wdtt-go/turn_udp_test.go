@@ -169,7 +169,7 @@ func TestFullWorkerTargetWithLocalTURN(t *testing.T) {
 	for id := 1; id <= target; id++ {
 		workers.Go(func() {
 			_, runErr := RunSession(ctx, &TurnParams{}, peer.Addr().(*net.UDPAddr), dispatcher, "",
-				false, nil, id, credentials, "", "", stats)
+				nil, id, credentials, "", "", stats)
 			if ctx.Err() == nil {
 				failed <- runErr
 			}
@@ -266,7 +266,7 @@ func TestUnconfirmedTURNRenewalReleasesWorker(t *testing.T) {
 	go func() {
 		defer close(done)
 		_, _ = RunSession(ctx, &TurnParams{}, peer.LocalAddr().(*net.UDPAddr),
-			&Dispatcher{}, "", false, nil, 0,
+			&Dispatcher{}, "", nil, 0,
 			&Credentials{TurnURLs: []string{"turn:" + addr}, User: "fixture", Pass: "fixture-pass"},
 			"", "", stats)
 	}()
@@ -325,7 +325,7 @@ func TestCancelSessionReleasesTURNAllocation(t *testing.T) {
 	go func() {
 		defer close(done)
 		_, _ = RunSession(ctx, &TurnParams{}, peer.LocalAddr().(*net.UDPAddr),
-			&Dispatcher{}, "", false, nil, 0,
+			&Dispatcher{}, "", nil, 0,
 			&Credentials{TurnURLs: []string{"turn:" + addr + "?transport=udp"}, User: "fixture", Pass: "fixture-pass"},
 			"", "", &Stats{})
 	}()
@@ -373,7 +373,7 @@ func TestTURNParametersExpiringInQueueAreNotSent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_, err := RunSession(ctx, &TurnParams{}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4321},
-		&Dispatcher{}, "", false, nil, 0,
+		&Dispatcher{}, "", nil, 0,
 		&Credentials{User: "fixture", Pass: "fixture-pass", TurnURLs: []string{"turn:" + endpoint}, ExpiresAt: now.Add(100 * time.Millisecond)},
 		"", "", &Stats{})
 	if count := allocations.Load(); count != 0 || !errors.Is(err, errTurnCredentialsExpired) {
@@ -403,7 +403,7 @@ func TestCancelSessionWhileAllocating(t *testing.T) {
 			result := make(chan error, 1)
 			go func() {
 				_, err := RunSession(ctx, &TurnParams{}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9},
-					&Dispatcher{}, "", false, nil, 0,
+					&Dispatcher{}, "", nil, 0,
 					&Credentials{TurnURLs: []string{"turn:" + addr}, User: "fixture", Pass: "fixture-pass"},
 					"", "", &Stats{})
 				result <- err
@@ -458,7 +458,7 @@ func TestRunSessionHonorsQuotaWithoutBlockingIndependentServer(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		_, err := RunSession(ctx, &TurnParams{}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9},
-			&Dispatcher{}, "", false, nil, 0,
+			&Dispatcher{}, "", nil, 0,
 			&Credentials{TurnURLs: []string{"turn:" + addr + "?transport=udp"}, User: user, Pass: "fixture-pass"},
 			"", "", &Stats{})
 		return err
@@ -506,7 +506,7 @@ func TestRunSessionTriesAnotherGrantedTURNEndpoint(t *testing.T) {
 		go func() {
 			defer close(done)
 			_, _ = RunSession(ctx, &TurnParams{}, peer.LocalAddr().(*net.UDPAddr),
-				&Dispatcher{}, "", false, nil, 0,
+				&Dispatcher{}, "", nil, 0,
 				&Credentials{TurnURLs: []string{"turn:" + limited, "turn:" + available}, User: "fixture", Pass: "fixture-pass"},
 				"", "", &Stats{})
 		}()
@@ -552,7 +552,7 @@ func TestSpareTURNWorkerFillsTargetWithoutExceedingIt(t *testing.T) {
 	stats := &Stats{turnLimit: newTurnCapacity(4)}
 	run := func(ctx context.Context, addr string) error {
 		_, err := RunSession(ctx, &TurnParams{}, peer.LocalAddr().(*net.UDPAddr),
-			&Dispatcher{}, "", false, nil, 0,
+			&Dispatcher{}, "", nil, 0,
 			&Credentials{TurnURLs: []string{"turn:" + addr}, User: "fixture", Pass: "fixture-pass"},
 			"", "", stats)
 		return err

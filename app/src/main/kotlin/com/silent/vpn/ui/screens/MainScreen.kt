@@ -1297,12 +1297,6 @@ private fun MenuSubscription(
                             }
                         }
                     }
-                    Text(
-                        "Оплата откроется в Chrome или Яндекс.Браузере (YuMoney / SberPay).",
-                        fontSize = 10.sp,
-                        color = fg.copy(alpha = 0.35f),
-                        modifier = Modifier.padding(top = 10.dp),
-                    )
                 }
             }
             else -> {

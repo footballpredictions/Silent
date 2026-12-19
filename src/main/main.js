@@ -71,32 +71,6 @@ const { otaPlatform, wdttBinaryName, killOrphanWdttCmd } = require('./otaPlatfor
 const { effectiveConnectWorkers, accountBootWorkers, WORKERS_PER_GROUP } = require('./workerLimits')
 const workerProgress = require('./workerProgress').createWorkerProgress()
 const { getWindowsConnectionHints } = require('./vpn/connectionDiagnostics')
-const {
-  beginOlcrtcSession,
-  stopOlcrtcSession,
-  isOlcrtcSessionActive,
-  isOlcrtcAlive,
-  setOlcrtcSessionDeadHandler,
-} = require('./vpn/olcrtcSession')
-const {
-  beginOlcrtc2Session,
-  stopOlcrtc2Session,
-  isOlcrtc2SessionActive,
-  isOlcrtc2Alive,
-  setOlcrtc2SessionDeadHandler,
-  olcrtc2ApiViaSocks,
-} = require('./vpn/olcrtc2Session')
-
-function bypassFamilyOf(config) {
-  return String(config?.bypassFamily || config?.bypass_family || '').toLowerCase()
-}
-function wantOlcrtcFamily(config) {
-  const f = bypassFamilyOf(config)
-  return f === 'olcrtc' || f === 'olcrtc2'
-}
-function wantOlcrtc2Family(config) {
-  return bypassFamilyOf(config) === 'olcrtc2'
-}
 
 function sleep(ms) {
   return new Promise(r => setTimeout(r, ms))
@@ -115,8 +89,6 @@ let wdttProcess = null
 let wgApplied = false
 /** true пока applyWireGuardConfig в полёте — читает vpn-is-ready (module scope). */
 let wgInstallInFlight = false
-/** Debug: активен путь olcrtc (не WDTT/WG). */
-let vpnOlcrtcMode = false
 let pendingVkDeepLink = null
 let pendingRefDeepLink = null
 let pendingPaymentDeepLink = false
@@ -520,7 +492,7 @@ function stopTunnelDataWatch() {
 }
 
 function restartStalledDataPath() {
-  if (!vpnSessionActive || !lastVpnConnectConfig || vpnBootstrapMode || vpnOlcrtcMode) return
+  if (!vpnSessionActive || !lastVpnConnectConfig || vpnBootstrapMode) return
   if (captchaInProgress || transportSwitching) return
   sendLog('[VPN] туннель молчит при живой сети — перезапуск канала')
   transportSwitching = true
@@ -535,7 +507,7 @@ function restartStalledDataPath() {
 
 function startTunnelDataWatch() {
   stopTunnelDataWatch()
-  if (vpnBootstrapMode || vpnOlcrtcMode) return
+  if (vpnBootstrapMode) return
   tunnelDataWatch = new TunnelDataWatch()
   const startedAt = Date.now()
   tunnelDataTimer = setInterval(() => {
@@ -681,13 +653,13 @@ function sendLog(line) {
 
   // Сначала [WG]/[VPN]/… — иначе parseLibclientLine глотает *fail*/*timeout*
   // (probe FAIL) и SilentVPN-main.log остаётся без диагноза (лог 08:42).
-  if (/^\[WG\]|^\[VPN\]|^\[API\]|^\[Workers\]|^\[Update\]|^\[olcrtc|^\[sing-box|^\[КАПЧА\]|^\[Sites\]|^\[Apps\]/.test(trimmed)) {
+  if (/^\[WG\]|^\[VPN\]|^\[API\]|^\[Workers\]|^\[Update\]|^\[КАПЧА\]|^\[Sites\]|^\[Apps\]/.test(trimmed)) {
     mirrorMainLog(trimmed)
     // Wintun can warn while renaming a stale foreign adapter and still create
     // our interface successfully. Native startup failure is reported separately.
     const recoveredAdapterRename = /^\[Sites\].*Failed to set foreign adapter name.*Code 0x00000490/i.test(trimmed)
     const isError =
-      !trimmed.startsWith('[Workers]') && !recoveredAdapterRename && (/^\[API\].*не выполнен:|\[olcrtc2?:err\]|FATAL|критич/i.test(trimmed) ||
+      !trimmed.startsWith('[Workers]') && !recoveredAdapterRename && (/^\[API\].*не выполнен:|FATAL|критич/i.test(trimmed) ||
       (/error|ошиб|таймаут|timeout|site-router:.*failed/i.test(trimmed) &&
         !/operation not permitted|unreachable network|Failed to send packet|prefetch 498|soft-miss|exit/i.test(
           trimmed,
@@ -699,8 +671,6 @@ function sendLog(line) {
     else if (trimmed.startsWith('[Sites]')) tag = 'Sites'
     else if (trimmed.startsWith('[Apps]')) tag = 'Apps'
     else if (trimmed.startsWith('[КАПЧА]')) tag = 'Captcha'
-    else if (trimmed.startsWith('[olcrtc')) tag = 'olcrtc'
-    else if (trimmed.startsWith('[sing-box')) tag = 'sing-box'
     sendWdttLog({
       key: tag === 'Workers' ? 'workers_progress' : `sys_${tag}_${trimmed.slice(0, 36).replace(/\d+/g, '#')}`,
       message: trimmed,
@@ -783,8 +753,6 @@ function cleanupVpn() {
   resetHashFailureSessionState()
   const skipBootstrapRoutes = vpnBootstrapMode
   vpnBootstrapMode = false
-  vpnOlcrtcMode = false
-  const bypassStops = [stopOlcrtcSession(sendLog), stopOlcrtc2Session(sendLog)]
   wgCredPhase = false
   expectedCredGroups = 1
   credGroupsResolved = 0
@@ -822,7 +790,7 @@ function cleanupVpn() {
     await stopWireGuardTunnel(isDev, __dirname, sendLog, excludeIPs, { skipRoutes: skipBootstrapRoutes })
   })()
   const hostsClear = Promise.resolve().then(() => syncAdminNipHosts(false, sendLog)).catch(() => false)
-  vpnCleanupPromise = Promise.allSettled([tunnelStop, hostsClear, ...routeStops, ...bypassStops]).then(results => {
+  vpnCleanupPromise = Promise.allSettled([tunnelStop, hostsClear, ...routeStops]).then(results => {
     const failed = results.find(result => result.status === 'rejected')
     if (failed) sendLog(`[VPN] Остановка: ${failed.reason?.message || failed.reason}`, 'E')
   }).finally(() => { vpnCleanupPromise = null })
@@ -864,38 +832,9 @@ function isWdttAlive() {
 const TRANSPORT_RESTART_GRACE_MS = 90_000
 
 function isTransportHealthy() {
-  if (vpnOlcrtcMode) {
-    return (
-      (isOlcrtcSessionActive() && isOlcrtcAlive()) ||
-      (isOlcrtc2SessionActive() && isOlcrtc2Alive())
-    )
-  }
   // WG + процесс живы; воркеры могут мигать (VK flood) — не считаем туннель мёртвым.
   return wgApplied && isWdttAlive()
 }
-
-/** olcrtc peer умер → снять sing-box/флаги и сказать UI «выкл», иначе меню блокирует VK. */
-function onOlcrtcFamilyDead({ code, reason }) {
-  if (!vpnOlcrtcMode) return
-  sendLog(`[olcrtc] peer dead code=${code} → UI disconnect`)
-  if (!vpnSessionActive) return
-  vpnOlcrtcMode = false
-  vpnSessionActive = false
-  tunnelReadySent = false
-  activeWorkerCount = 0
-  lastVpnConnectConfig = null
-  void cleanupVpn()
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    // Отдельно от ручного vpn-disconnect: UI сбросит sticky и подтянет новый room.
-    mainWindow.webContents.send('olcrtc-room-dead', {
-      code: code ?? 1,
-      reason: reason || 'peer dead',
-    })
-    mainWindow.webContents.send('vpn-stopped', code ?? 1)
-  }
-}
-setOlcrtcSessionDeadHandler(onOlcrtcFamilyDead)
-setOlcrtc2SessionDeadHandler(onOlcrtcFamilyDead)
 
 function clearTunnelReadyPoll() {
   if (tunnelReadyPollTimer) {
@@ -976,13 +915,6 @@ function minWorkersForTunnelReady(isBootstrap = false) {
 function isVpnReadyForUi() {
   if (!vpnSessionActive) return false
   if (tunnelReadySent) return true
-  if (vpnOlcrtcMode) {
-    // olcrtc2 (Телемост/WB) и legacy olcrtc v1 — оба валидны.
-    return (
-      (isOlcrtc2SessionActive() && isOlcrtc2Alive()) ||
-      (isOlcrtcSessionActive() && isOlcrtcAlive())
-    )
-  }
   // WG + ≥1 воркер: api-early без GETCONF давал «Подключено» при мёртвом 10.66.66.1
   return wgApplied && activeWorkerCount >= 1 && isWdttAlive()
 }
@@ -1008,13 +940,9 @@ function ensureVpnReadyEvent(sendLogFn) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('vpn-ready', { ok: true, bootstrap: vpnBootstrapMode })
   }
-  if (vpnOlcrtcMode) {
-    sendLogFn?.('[VPN] tunnel ready (olcrtc SOCKS + TUN)')
-  } else {
-    sendLogFn?.(`[VPN] tunnel ready (WG + ${activeWorkerCount}/${sessionTargetWorkers} workers)`)
-  }
+  sendLogFn?.(`[VPN] tunnel ready (WG + ${activeWorkerCount}/${sessionTargetWorkers} workers)`)
   // Telegram Desktop: не греть DC при 1 воркере — SYN часто мёртвый, клиент кэширует «нет сети».
-  if (!vpnBootstrapMode && !vpnOlcrtcMode) {
+  if (!vpnBootstrapMode) {
     maybeWarmupTelegram(sendLogFn, { logDefer: true })
     scheduleTelegramWarmupRetries(sendLogFn)
   }
@@ -1030,7 +958,7 @@ function clearTelegramWarmupTimers() {
 }
 
 function maybeWarmupTelegram(sendLogFn, opts = {}) {
-  if (!vpnSessionActive || vpnBootstrapMode || vpnOlcrtcMode) return
+  if (!vpnSessionActive || vpnBootstrapMode) return
   if (telegramWarmupMinWorkersDone) return
   if (activeWorkerCount < WORKERS_PER_GROUP) {
     if (opts.logDefer) {
@@ -1106,7 +1034,6 @@ function warmupTelegramTcp(sendLogFn) {
 }
 
 function pauseWdtt(reason) {
-  if (vpnOlcrtcMode) return
   if (!vpnSessionActive || !wgApplied || pausedForNetwork) return
   sendLog(`[VPN] ${reason} — pause wdtt (WG остаётся)`)
   pausedForNetwork = true
@@ -1119,7 +1046,7 @@ function pauseWdtt(reason) {
 }
 
 function restoreTransport(reason) {
-  if (!vpnSessionActive || !lastVpnConnectConfig || vpnOlcrtcMode) return
+  if (!vpnSessionActive || !lastVpnConnectConfig) return
   const { hasUnderlyingInternet } = require('./vpn/networkRecovery')
   if (!hasUnderlyingInternet()) return
   if (isTransportHealthy()) {
@@ -1132,12 +1059,12 @@ function restoreTransport(reason) {
 }
 
 function scheduleWdttRelaunch(delayMs = 800) {
-  if (!vpnSessionActive || !lastVpnConnectConfig || vpnOlcrtcMode) return
+  if (!vpnSessionActive || !lastVpnConnectConfig) return
   if (wdttProcess && isWdttAlive()) return
   if (wdttRelaunchTimer) clearTimeout(wdttRelaunchTimer)
   wdttRelaunchTimer = setTimeout(() => {
     wdttRelaunchTimer = null
-    if (!vpnSessionActive || wdttProcess || !lastVpnConnectConfig || vpnOlcrtcMode) return
+    if (!vpnSessionActive || wdttProcess || !lastVpnConnectConfig) return
     transportSwitching = true
     sendLog('[VPN] Перезапуск wdtt-client…')
     trace().mark('Main.wdttRelaunch')
@@ -2426,14 +2353,16 @@ async function waitVpnConnectIdle(seq, timeoutMs = 20000) {
 }
 
 ipcMain.handle('vpn-connect', async (_, config) => {
+  // Не передавать старый SOCKS-конфиг в WDTT и не снимать текущую сессию.
+  if (/^olcrtc2?$/i.test(config?.bypassFamily || config?.bypass_family || '')) {
+    return { error: 'Устаревший конфиг VPN. Обновите список серверов.' }
+  }
   trace().enter('Main.vpnConnect', `bootstrap=${!!config?.is_bootstrap} n=${config?.stream_count ?? '?'}`)
   vkFloodEscalatePending = false
   tunnelApiDown = false
   const wantBootstrap = !!config?.is_bootstrap
   const paymentBootstrapChanged = wantBootstrap && vpnBootstrapMode
     && !!config.payment_bootstrap !== !!lastVpnConnectConfig?.payment_bootstrap
-  const wantOlcrtc = wantOlcrtcFamily(config)
-  const useOlcrtc2 = wantOlcrtc2Family(config)
   const seq = ++vpnConnectSeq
   await vpnStartupRecovery
   await vpnCleanupPromise
@@ -2456,7 +2385,7 @@ ipcMain.handle('vpn-connect', async (_, config) => {
     if (seq !== vpnConnectSeq) return { cancelled: true }
   }
 
-  if (vpnSessionActive && isTransportHealthy() && wantBootstrap === vpnBootstrapMode && wantOlcrtc === vpnOlcrtcMode) {
+  if (vpnSessionActive && isTransportHealthy() && wantBootstrap === vpnBootstrapMode) {
     if (sameVpnPeer(lastVpnConnectConfig, config)) {
       const hashList = (value) => (value?.vk_hashes || []).filter(Boolean).join('|')
       const sameHashes = hashList(lastVpnConnectConfig) === hashList(config) && hashList(config) !== ''
@@ -2480,7 +2409,6 @@ ipcMain.handle('vpn-connect', async (_, config) => {
     }
   }
 
-  // Мёртвый olcrtc / зависшая сессия — иначе UI «включён», меню блокирует смену на VK.
   // Смена хеша на той же соте не снимает службу: иначе вход ждёт вторую установку.
   if (vpnSessionActive && !isTransportHealthy()) {
     const sameBootstrap = wantBootstrap && vpnBootstrapMode && sameVpnPeer(lastVpnConnectConfig, config)
@@ -2497,56 +2425,6 @@ ipcMain.handle('vpn-connect', async (_, config) => {
   vpnConnectInFlight = true
   try {
     if (seq !== vpnConnectSeq) return { cancelled: true }
-    if (wantOlcrtc) {
-      // Всегда полный сброс WG/sing-box ДО prefetch: иначе Node/Go HTTPS
-      // к cloud-api/stream.wb уходит в мёртвый TUN → timeout (на Android — whitelist).
-      await cleanupVpnAsync()
-      await new Promise((r) => setTimeout(r, 250))
-      if (seq !== vpnConnectSeq) return { cancelled: true }
-      lastVpnConnectConfig = config
-      vpnSessionActive = true
-      vpnOlcrtcMode = true
-      vpnBootstrapMode = wantBootstrap
-      connectStartedAtMs = Date.now()
-      pausedForNetwork = false
-      transportSwitching = false
-      tunnelReadySent = false
-      const begin = useOlcrtc2 ? beginOlcrtc2Session : beginOlcrtcSession
-      const result = await begin(config, {
-        log: sendLog,
-        isCancelled: () => seq !== vpnConnectSeq || !vpnSessionActive,
-        onReady: () => {
-          activeWorkerCount = 1
-          // Сразу после SOCKS+TUN — не ждать poll (иначе waitVpnReady → ложный alert).
-          ensureVpnReadyEvent(sendLog)
-          if (!tunnelReadySent && isVpnReadyForUi()) {
-            tunnelReadySent = true
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('vpn-ready', { ok: true, bootstrap: false })
-            }
-            sendLog('[VPN] tunnel ready (olcrtc2 SOCKS auth + TUN)')
-          }
-        },
-      })
-      if (seq !== vpnConnectSeq) return { cancelled: true }
-      if (result.error) {
-        vpnSessionActive = false
-        vpnOlcrtcMode = false
-        lastVpnConnectConfig = null
-      } else {
-        startNetworkMonitor()
-      }
-      trace().exit('Main.vpnConnect', result.error ? `error=${result.error}` : useOlcrtc2 ? 'olcrtc2-ok' : 'olcrtc-ok')
-      return result
-    }
-
-    // WDTT после olcrtc: обязательно убить sing-box/olcrtc (иначе «VPN уже поднят» + code=4).
-    if (vpnOlcrtcMode || isOlcrtcAlive() || isOlcrtcSessionActive() || isOlcrtc2Alive() || isOlcrtc2SessionActive()) {
-      sendLog('[VPN] connect: смена olcrtc → WDTT, полный сброс')
-      await cleanupVpnAsync()
-      if (seq !== vpnConnectSeq) return { cancelled: true }
-    }
-
     // Дождаться фонового stop: иначе /uninstalltunnelservice снимет уже новый wg-turn
     // (1.5с cap оставлял гонку → 0 МБ и Tunnel API timeout).
     beginWgApply()
@@ -2566,7 +2444,6 @@ ipcMain.handle('vpn-connect', async (_, config) => {
 
     lastVpnConnectConfig = config
     vpnSessionActive = true
-    vpnOlcrtcMode = false
     connectStartedAtMs = Date.now()
     pausedForNetwork = false
     transportSwitching = false
@@ -2606,7 +2483,6 @@ ipcMain.handle('vpn-read-config', async () => {
 ipcMain.handle('vpn-is-ready', async () => ({
   ready: isVpnReadyForUi() && !vpnBootstrapMode,
   bootstrap: vpnBootstrapMode && isVpnReadyForUi(),
-  olcrtc: !!vpnOlcrtcMode,
   workers: activeWorkerCount,
   target: sessionTargetWorkers,
   min: minWorkersForTunnelReady(vpnBootstrapMode),
@@ -3238,10 +3114,6 @@ ipcMain.handle('tunnel-api-request', async (_, payload) => {
     }
     throw error
   }
-})
-
-ipcMain.handle('olcrtc2-api-via-socks', async (_, payload) => {
-  return olcrtc2ApiViaSocks(payload || {})
 })
 
 function fetchJsonGet(url, hostHeader = null) {

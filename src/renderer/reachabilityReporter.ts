@@ -1,5 +1,5 @@
 import api, { isLoggedIn } from './api'
-import { getBypassFamily, getPreferredServer } from './bypassStore'
+import { getPreferredServer } from './bypassStore'
 import { getAppVersion } from './updateCheck'
 import { pushLog } from './debugLog'
 
@@ -52,10 +52,6 @@ export function resetReachabilityReporter() {
   }
 }
 
-function transportName(): string {
-  return getBypassFamily() === 'olcrtc2' ? 'olcrtc' : 'udp'
-}
-
 /** На ПК тип сети не определить надёжно; различаем только «связи нет совсем». */
 function networkType(): string {
   return navigator.onLine ? 'ethernet' : 'offline'
@@ -105,7 +101,7 @@ export async function reportReachabilityFailure(failure: ReachabilityFailure) {
     ...failure,
     at: now,
     serverSlot: slot,
-    transport: transportName(),
+    transport: 'udp',
     attempts: 0,
   }
 

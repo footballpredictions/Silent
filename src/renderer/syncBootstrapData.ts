@@ -8,20 +8,17 @@ import {
   type HashItem,
 } from './hashItemsStore'
 import { saveCachedProfile } from './profileStore'
-import { prefetchOlcrtcBothProviders } from './bypassStore'
 
 /**
- * Профиль + хеши + olcrtc-config при логине.
+ * Профиль и хеши при логине.
  * Вызывать ПОКА bootstrap/main tunnel ещё поднят (axios → main IPC → 10.66.66.1).
  */
 export async function syncLoginDataViaTunnel(): Promise<{
   profile: Record<string, unknown> | null
   hashesOk: boolean
-  olcrtcOk: boolean
 }> {
   let profile: Record<string, unknown> | null = null
   let hashesOk = false
-  let olcrtcOk = false
 
   try {
     const me = await api.get('/api/users/me', { timeout: 20_000 })
@@ -69,34 +66,8 @@ export async function syncLoginDataViaTunnel(): Promise<{
     }
   }
 
-  try {
-    const { tm, wb } = await prefetchOlcrtcBothProviders()
-    olcrtcOk = tm || wb
-    pushLog('Bootstrap', `olcrtc-config both tm=${tm} wb=${wb}`)
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e)
-    pushLog('Bootstrap', `olcrtc-config FAIL: ${msg}`, 'W')
-  }
-
   return {
     profile,
     hashesOk: hashesOk || activeServerHashes(getSavedHashItems()).length > 0,
-    olcrtcOk,
   }
-}
-
-/** @deprecated — используйте syncLoginDataViaTunnel при bootstrap */
-export async function syncLoginDataViaPublic(): Promise<{
-  profile: Record<string, unknown> | null
-  hashesOk: boolean
-  olcrtcOk: boolean
-}> {
-  return syncLoginDataViaTunnel()
-}
-
-/** @deprecated */
-export async function syncLoginDataViaBootstrap(
-  _wgAddress?: string | null,
-): Promise<{ profile: Record<string, unknown> | null; hashesOk: boolean; olcrtcOk: boolean }> {
-  return syncLoginDataViaTunnel()
 }

@@ -12,7 +12,7 @@ function fixture({ cached = null, denied = false } = {}) {
   const state = { alerts: [], launches: [], events: [], active: false, held: false, cached }
   const context = { console, window: { electronAPI: { vpnIsReady: async () => ({ ready: false }) } },
     connected: false, connecting: false, disconnecting: false,
-    isOlcrtcBypass: () => false, getCachedProfile: () => null,
+    getCachedProfile: () => null,
     fetchProfile: async () => null, notifyDisconnect: async () => {}, DEVICE_FINGERPRINT: () => 'test-fp',
     getCachedVpnConfig: () => state.cached, preferredSlotConfig: () => null,
     cachedConfigMatchesPreferred: () => true,
@@ -55,6 +55,36 @@ test('a complete cached config starts offline without another bootstrap', async 
   await f.toggle()
   assert.equal(f.state.launches.length, 1)
   assert.deepEqual(f.state.events, ['main-connect'])
+})
+
+test('upgrading with an obsolete transport preference still uses the selected WDTT server offline', async () => {
+  const cached = { selected_server: 'server2', server_ip: '87.58.213.193',
+    wg_private_key: 'test-key', server_public_key: 'test-peer', vk_hashes: ['test-hash'] }
+  const f = fixture({ cached })
+  const prefs = { preferred_server: 'server2', bypass_family: 'olcrtc2' }
+  const store = {}
+  const source = fs.readFileSync(require.resolve('../src/renderer/bypassStore.ts'), 'utf8')
+  const code = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  vm.runInNewContext(code, { exports: store, localStorage: { getItem: key => prefs[key] } })
+  Object.assign(f.context, store)
+  await f.toggle()
+  assert.deepEqual(f.state.events, ['main-connect'])
+  assert.equal(f.state.launches[0].selected_server, 'server2')
+  assert.deepEqual(f.state.alerts, [])
+})
+
+test('stale connect payloads cannot replace the running WDTT session', async () => {
+  const source = fs.readFileSync(require.resolve('../src/main/main'), 'utf8')
+  const callback = source.match(/ipcMain.handle\('vpn-connect', (async \(_, config\) => \{[\s\S]*?\n\})\)/)[1]
+  const session = { vpnSessionActive: true, vpnConnectSeq: 7, cleanupVpnAsync: assert.fail }
+  const connect = vm.runInNewContext(`(${callback})`, session)
+  for (const payload of [{ bypass_family: 'olcrtc' }, { bypassFamily: 'olcrtc2' }]) {
+    assert.ok((await connect({}, payload)).error)
+    assert.equal(session.vpnConnectSeq, 7)
+    assert.equal(session.vpnSessionActive, true)
+  }
 })
 
 test('subscription rejection cannot start recovery or bypass access checks', async () => {

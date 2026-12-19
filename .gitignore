@@ -5,6 +5,7 @@ build-output/
 build-output-v*/
 build-release-v*/
 build-debug-*/
+build-diagnostic-*/
 build-fresh/
 build-linux/
 
@@ -22,8 +23,8 @@ resources/mac/wdtt-client
 resources/mac/wireguard-go
 resources/mac/python/
 
-# olcrtc / sing-box debug binaries (см. resources/OLCRTC_README.md)
-resources/olcrtc.exe
+# Не добавлять в репозиторий старые локальные бинарники.
+resources/olcrtc*.exe
 resources/sing-box.exe
 resources/olcrtc/
 resources/sing-box/

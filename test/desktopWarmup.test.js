@@ -32,7 +32,7 @@ test('native warmup runs at most once per healthy VPN session and waits for suff
   const fn = source.match(/function maybeWarmupTelegram\(sendLogFn, opts = \{\}\) \{[\s\S]*?\n\}/)[0]
   let calls = 0
   const state = {
-    vpnSessionActive: true, vpnBootstrapMode: false, vpnOlcrtcMode: false,
+    vpnSessionActive: true, vpnBootstrapMode: false,
     activeWorkerCount: 1, WORKERS_PER_GROUP: 9, telegramWarmupMinWorkersDone: false,
     warmupTelegramTcp: () => { calls++ },
   }

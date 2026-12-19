@@ -7,6 +7,7 @@ function harness(errors, settling = false) {
   const source = fs.readFileSync(require.resolve('../src/main/main'), 'utf8')
   const callback = source.match(/ipcMain.handle\('tunnel-api-request', (async \(_, payload\) => \{[\s\S]*?\n\})\)/)[1]
   const refused = source.match(/function isTunnelApiRefused\(err\) \{[\s\S]*?\n\}/)[0]
+  const legacy = source.match(/function isOlcrtc2ApiPath\(path\) \{[\s\S]*?\n\}/)[0]
   const state = {
     clock: 100000,
     tunnelCalls: 0,
@@ -16,7 +17,7 @@ function harness(errors, settling = false) {
     captchaInProgress: false, apiQuietUntil: 0,
     wgRouteSettleUntil: settling ? 115000 : 0,
     wgFullTunnelUpgradeInFlight: false, wgCredPhase: false,
-    isOlcrtc2ApiPath: () => false, shouldLogTunnelApiFallback: () => false,
+    shouldLogTunnelApiFallback: () => false,
     sendLog() {}, ensurePublicApiBypass: async () => {}, sleep: async () => {},
     async tunnelHttpRequest() {
       state.tunnelCalls++
@@ -30,9 +31,17 @@ function harness(errors, settling = false) {
     },
   }
   state.Date = { now: () => state.clock }
-  const handler = vm.runInNewContext(`${refused}\n(${callback})`, state)
+  const handler = vm.runInNewContext(`${refused}\n${legacy}\n(${callback})`, state)
   return { state, request: (payload = {}) => handler({}, { path: '/api/users/me', ...payload }) }
 }
+
+test('legacy room requests cannot fall back to the public API when the tunnel fails', async () => {
+  const { state, request } = harness(['ECONNREFUSED', 'ECONNREFUSED'])
+  await assert.rejects(request({ path: '/api/vpn/olcrtc2-config' }), /ECONNREFUSED/)
+  assert.equal(state.tunnelCalls, 2)
+  assert.equal(state.publicCalls, 0)
+  assert.equal(state.tunnelApiDown, false)
+})
 
 test('transient tunnel reset retries through VPN instead of latching public API', async () => {
   const { state, request } = harness(['ECONNRESET'], true)

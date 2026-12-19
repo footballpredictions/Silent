@@ -1202,7 +1202,7 @@ async function forceStopWireGuard(isDev, dirname, send) {
     await browserRouter.stop()
     const alreadyDown = !(await isTunnelUpAsync()) && (await queryWgService()).exists === false
     if (alreadyDown) {
-      // Нет службы/адаптера — не спамить «Остановка» при каждом olcrtc connect.
+      // Если адаптера и службы нет, останавливать нечего.
       return
     }
 

@@ -31,7 +31,7 @@ test('logout keeps the profile open until the main VPN has stopped, including wh
     setLoggingOut: noop, setMenuOpen: noop, setMenuPage: noop, setDisconnecting: noop,
     setMainVpnSessionActive: noop, setConnected: noop, setConnecting: noop,
     resetVpnUi: () => events.push('switch off'),
-    resetBootstrapRendererState: noop, stopOlcrtcHeartbeatLoop: noop,
+    resetBootstrapRendererState: noop,
     clearSnakeHold: noop, clearCachedVpnConfig: noop, clearSlotConfigs: noop, clearCachedProfile: noop,
     waitUntilTunnelDown: async () => { events.push('down') },
     clearSessionDeviceId: noop, clearSessionFingerprint: noop, resetConfigSyncOnLogout: noop,

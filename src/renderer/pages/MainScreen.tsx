@@ -56,18 +56,8 @@ import {
   vkCredStrategyLabel,
 } from '../vkCredStore'
 import {
-  buildOlcrtcConnectPayload,
-  bypassFamilyLabel,
   cachedConfigMatchesPreferred,
-  getOlcrtcProvider,
   getPreferredServer,
-  isOlcrtcBypass,
-  olcrtcProviderLabel,
-  reportOlcrtcRoomFailure,
-  resolveOlcrtcConfig,
-  startOlcrtcHeartbeatLoop,
-  stopOlcrtcHeartbeatLoop,
-  stopOlcrtcLiveSyncLoop,
 } from '../bypassStore'
 import { captureBuiltinLog, isDebugBuild } from '../debugBuild'
 import { telegramProxyDeepLink } from '../telegramProxyLink'
@@ -244,7 +234,6 @@ export default function MainScreen({
   const sessionDeviceId = getSessionDeviceId()
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuPage, setMenuPage] = useState<MenuPage>(null)
-  const [bypassNavLabel, setBypassNavLabel] = useState(() => bypassFamilyLabel())
   const [promoCode, setPromoCode] = useState('')
   const [promoMsg, setPromoMsg] = useState('')
   const [referralInfo, setReferralInfo] = useState<{
@@ -469,10 +458,6 @@ export default function MainScreen({
   }, [paymentStatus, profile, stopPaymentPoll])
 
   useEffect(() => {
-    if (menuOpen) setBypassNavLabel(bypassFamilyLabel())
-  }, [menuOpen, menuPage])
-
-  useEffect(() => {
     if (isPaymentBootstrapActive() || isConnectBootstrapActive()) return
     // На главном экране login-bootstrap не должен жить.
     resetBootstrapRendererState()
@@ -669,18 +654,11 @@ export default function MainScreen({
         setConnecting(false)
         setVpnReady(false)
         setActiveWorkers(0)
-        stopOlcrtcHeartbeatLoop({ leave: true })
-        stopOlcrtcLiveSyncLoop()
         pushLog('Main', `VPN stopped${code != null ? ` (code=${code})` : ''} — можно сменить обход`)
         void checkForUpdate().then(info => {
           if (info?.available) setUpdateInfo(info)
         })
       })()
-    }
-    const onOlcrtcRoomDead = (payload?: { code?: number; reason?: string }) => {
-      const detail = `peer dead code=${payload?.code ?? '?'} ${payload?.reason || ''}`.trim()
-      pushLog('olcrtc', detail)
-      void reportOlcrtcRoomFailure(detail)
     }
     const onError = (msg: string) => {
       pushLog('VPN', msg, 'E')
@@ -709,9 +687,6 @@ export default function MainScreen({
         setVpnReady(true)
         if (snakeHoldRef.current == null) setConnecting(false)
         void markOnlineOnServer()
-        if (isOlcrtcBypass()) {
-          startOlcrtcHeartbeatLoop()
-        }
       }
     }
     const onLog = (line: string) => {
@@ -722,7 +697,6 @@ export default function MainScreen({
       if (reg) setActiveWorkers(parseInt(reg[1], 10))
     }
     api_.onVpnStopped(onStopped)
-    api_.onOlcrtcRoomDead?.(onOlcrtcRoomDead)
     api_.onVpnError?.(onError)
     api_.onVpnReady?.(onReady)
     api_.onVpnLog?.(onLog)
@@ -732,19 +706,6 @@ export default function MainScreen({
   useEffect(() => {
     if (initialUpdateInfo?.available) setUpdateInfo(initialUpdateInfo)
   }, [initialUpdateInfo])
-
-  /** Админ/агент сменил room — лог уже в syncOlcrtcLiveChannel; здесь просим переподключить. */
-  useEffect(() => {
-    const onChanged = (ev: Event) => {
-      const d = (ev as CustomEvent).detail as { nextRoom?: string } | undefined
-      pushLog(
-        'olcrtc',
-        `канал обновлён в настройках${d?.nextRoom ? `: ${String(d.nextRoom).slice(0, 40)}` : ''} — выключите и включите VPN`,
-      )
-    }
-    window.addEventListener('silent-olcrtc-room-changed', onChanged)
-    return () => window.removeEventListener('silent-olcrtc-room-changed', onChanged)
-  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -916,28 +877,11 @@ export default function MainScreen({
     disconnectTokenRef.current += 1
     const connectGen = ++connectGenRef.current
     userWantsVpnRef.current = true
-    // olcrtc: только dual-cache (без сети на каждый connect).
-    if (isOlcrtcBypass()) {
-      const pre = await resolveOlcrtcConfig({ preferCache: true })
-      if (connectGen !== connectGenRef.current) return
-      if (!pre) {
-        connectLockRef.current = false
-        alert(
-          'Нет кеша olcrtc2-config. Войдите снова или включите VK и дождитесь синхронизации.',
-        )
-        return
-      }
-      const room = pre.providers?.[getOlcrtcProvider()]?.room || '?'
-      pushLog(
-        'Main',
-        `olcrtc-config cache slot=${pre.assigned_slot || '?'} provider=${olcrtcProviderLabel()} room=${String(room).slice(0, 48)}`,
-      )
-    }
     // Как 1.0.160: тумблер сразу ON, не ждать prepare/waitVpnReady (иначе 5–8с «Подключение…»).
     connectInFlightRef.current = true
     setConnecting(true)
     setConnected(true)
-    setMainVpnSessionActive(!isOlcrtcBypass())
+    setMainVpnSessionActive(true)
     setActiveWorkers(0)
     clearVpnLogs()
     clearLogs()
@@ -951,9 +895,7 @@ export default function MainScreen({
       const api_ = (window as any).electronAPI
       const already = await api_?.vpnIsReady?.().catch(() => null)
       if (connectGen !== connectGenRef.current) return
-      const readySameMode =
-        already?.ready && Boolean(already?.olcrtc) === isOlcrtcBypass()
-      if (readySameMode) {
+      if (already?.ready) {
         setConnected(true)
         setConnecting(false)
         setVpnReady(true)
@@ -962,12 +904,6 @@ export default function MainScreen({
         clearSnakeHold()
         pushLog('Main', 'VPN уже поднят, UI синхронизирован')
         return
-      }
-      if (already?.ready && Boolean(already?.olcrtc) !== isOlcrtcBypass()) {
-        pushLog('Main', 'смена обхода — полный reconnect')
-        try {
-          await api_?.vpnDisconnect?.({ slow: true })
-        } catch { /* ignore */ }
       }
       const cachedProfile = getCachedProfile<Profile>()
       const cachedHasAccess = !cachedProfile || cachedProfile.is_admin || cachedProfile.subscription?.is_active
@@ -993,7 +929,7 @@ export default function MainScreen({
       if (!config?.wg_private_key?.trim() || !config?.server_public_key?.trim() || !config?.vk_hashes?.length) {
         config = null
       }
-      if (!config && !isOlcrtcBypass()) {
+      if (!config) {
         try {
           recoveryBootstrapOwned = true
           setSlotPullProgress(0)
@@ -1086,84 +1022,6 @@ export default function MainScreen({
     try {
       if (!(window as any).electronAPI?.vpnConnect) return
       pushLog('Main', 'vpnConnect start')
-
-      if (isOlcrtcBypass()) {
-        // Dual-cache: сеть только если слота нет (после login/sync).
-        const olcCfg = await resolveOlcrtcConfig({ preferCache: true })
-        if (!olcCfg) {
-          resetVpnUi()
-          alert('Нет кеша olcrtc2-config. Войдите снова или sync при VK.')
-          return
-        }
-        const payload = buildOlcrtcConnectPayload(olcCfg, getOlcrtcProvider(), {
-          is_bootstrap: false,
-          device_fingerprint: fp,
-        })
-        if ('error' in payload) {
-          resetVpnUi()
-          alert(payload.error)
-          return
-        }
-        pushLog('Main', `vpnConnect olcrtc provider=${olcrtcProviderLabel()}`)
-        let res = await (window as any).electronAPI.vpnConnect(payload)
-        if (connectGen !== connectGenRef.current) return
-        if (res?.cancelled && afterCancelledConnect(0, userWantsVpnRef.current) === 'retry') {
-          pushLog('Main', 'vpnConnect cancelled — повтор, клиент ещё не поднялся')
-          await new Promise(resolve => setTimeout(resolve, 400))
-          if (connectGen !== connectGenRef.current) return
-          res = await (window as any).electronAPI.vpnConnect(payload)
-          if (connectGen !== connectGenRef.current) return
-        }
-        if (res?.cancelled) {
-          pushLog('Main', 'vpnConnect cancelled')
-          if (connectGen === connectGenRef.current) resetVpnUi()
-          return
-        }
-        // Кеш мог указать на сорванную warm-комнату (warm=0 / prune) → SOCKS не слушает.
-        if (
-          res?.error &&
-          /SOCKS не поднялся|peer\/ICE не поднялся|комната\/ключ/i.test(String(res.error))
-        ) {
-          pushLog('Main', `olcrtc SOCKS fail → новая комната (${String(res.error).slice(0, 80)})`)
-          const fresh = await reportOlcrtcRoomFailure(String(res.error))
-          if (connectGen !== connectGenRef.current) return
-          if (fresh) {
-            const payload2 = buildOlcrtcConnectPayload(fresh, getOlcrtcProvider(), {
-              is_bootstrap: false,
-              device_fingerprint: fp,
-            })
-            if (!('error' in payload2)) {
-              pushLog('Main', `vpnConnect olcrtc retry provider=${olcrtcProviderLabel()}`)
-              res = await (window as any).electronAPI.vpnConnect(payload2)
-              if (connectGen !== connectGenRef.current) return
-            }
-          }
-        }
-        if (res?.error) {
-          void (window as any).electronAPI?.vpnConnectionDiagnostics?.().catch(() => null)
-          resetVpnUi()
-          alert(res.error)
-          return
-        }
-        const ready = await waitVpnReady(90_000, 1, false, 'olcrtc')
-        if (connectGen !== connectGenRef.current) return
-        if (ready === true) {
-          setConnected(true)
-          setVpnReady(true)
-          // connecting снимает змейка (1.5 оборота), не ready
-          setMainVpnSessionActive(false)
-          startOlcrtcHeartbeatLoop()
-          await markOnlineOnServer()
-          fetchProfile()
-          return
-        }
-        void (window as any).electronAPI?.vpnConnectionDiagnostics?.().catch(() => null)
-        resetVpnUi()
-        stopOlcrtcHeartbeatLoop({ leave: true })
-        alert('olcrtc-туннель не поднялся (проверьте srv в админке и бинарники olcrtc/sing-box)')
-        await (window as any).electronAPI?.vpnDisconnect?.({ fast: true })
-        return
-      }
 
       let cancelRetries = 0
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -1289,7 +1147,6 @@ export default function MainScreen({
     const token = localStorage.getItem('silent_token')
     resetVpnUi()
     resetBootstrapRendererState()
-    stopOlcrtcHeartbeatLoop({ leave: true })
     connectLockRef.current = false
     onlineMarkedRef.current = false
 
@@ -1441,7 +1298,6 @@ export default function MainScreen({
         >
           <button
             onClick={() => {
-              setBypassNavLabel(bypassFamilyLabel())
               setMenuOpen(true)
               setMenuPage(null)
             }}
@@ -1647,7 +1503,7 @@ export default function MainScreen({
                 { key: 'subscription', label: 'Подписка' },
                 { key: 'exceptions', label: 'Исключения' },
                 { key: 'dns', label: `DNS · ${dnsMenuLabel()}` },
-                ...(isBypassEnabled ? [{ key: 'bypass', label: `Выбор сервера · ${bypassNavLabel}` }] : []),
+                ...(isBypassEnabled ? [{ key: 'bypass', label: 'Выбор сервера · сервер' }] : []),
                 ...(isDevBuild ? [{ key: 'hashes', label: 'Хеши' }] : []),
                 { key: 'bonuses', label: clientTheme?.menu_bonuses_label || 'Бонусы' },
                 { key: 'devices', label: `Сессии (${sessionsBadge(profile)})` },
@@ -1958,7 +1814,6 @@ export default function MainScreen({
               primary={palette.primaryBtnBg || palette.primary}
               vpnRunning={vpnReady}
               onBack={() => {
-                setBypassNavLabel(bypassFamilyLabel())
                 setMenuPage(null)
               }}
             />

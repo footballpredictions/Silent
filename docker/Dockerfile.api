@@ -36,4 +36,5 @@ RUN mkdir -p /app/static
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+# Run schema preparation once per container. Keep Uvicorn as PID 1 for rolling updates.
+CMD ["sh", "-ec", "python -m app.schema_migrations && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"]

@@ -5,6 +5,7 @@ the TURN renewal fails and releases the relay with a grace period. iOS adds
 what its tunnel extension needs on top:
 
   * a small per-worker packet queue (the extension has a tight memory limit);
+  * the Android main-tunnel DTLS failover, backported to the pinned engine;
   * a DTLS idle guard, because iOS suspends the process and the socket
     outlives the connection;
   * one owner for the TURN relay and its socket across Allocate;
@@ -31,6 +32,69 @@ def adapt(source):
     source, count = re.subn(r"workerSendBuf\s*=\s*2048", "workerSendBuf = 64", source)
     if count != 1:
         raise ValueError("Shared WDTT worker queue changed")
+
+    # Backport Android 01aba1a3 while the iOS build uses the older GETCONF ABI.
+    # Only a main tunnel with distinct UDP alternatives uses the short timeout.
+    replace_once(
+        "func RunSession(\n",
+        "const (\n"
+        "\tdtlsHandshakeTimeout = 30 * time.Second\n"
+        "\tdtlsAlternateTimeout = 8 * time.Second\n"
+        ")\n\n"
+        "var errDTLSRelayTimeout = errors.New(\"DTLS relay handshake timed out\")\n\n"
+        "func RunSession(\n",
+        "relay failover constants",
+    )
+    replace_once(
+        "\trun := func(endpoint udpEndpoint, waitQuota bool) (bool, error) {\n"
+        "\t\treturn runSessionOnTurnEndpoint(ctx, tp, peer, d, localPort, getConfig, configCh,\n"
+        "\t\t\tsessionID, creds, deviceID, password, stats, endpoint, waitQuota)\n",
+        "\tmainTunnel := !strings.HasPrefix(deviceID, \"boot:\")\n"
+        "\trun := func(endpoint udpEndpoint, waitQuota bool) (bool, error) {\n"
+        "\t\thandshakeTimeout := dtlsHandshakeTimeout\n"
+        "\t\tif mainTunnel && len(endpoints) > 1 {\n"
+        "\t\t\thandshakeTimeout = dtlsAlternateTimeout\n"
+        "\t\t}\n"
+        "\t\treturn runSessionOnTurnEndpoint(ctx, tp, peer, d, localPort, getConfig, configCh,\n"
+        "\t\t\tsessionID, creds, deviceID, password, stats, endpoint, waitQuota, handshakeTimeout)\n",
+        "relay failover timeout selection",
+    )
+    replace_once(
+        "\t\t*creds = *next\n\t\treturn parsed, true\n",
+        "\t\t*creds = *next\n\t\tendpoints = parsed\n\t\treturn parsed, true\n",
+        "renewed relay endpoints",
+    )
+    replace_once(
+        "\t\tvar blocked error\n"
+        "\t\tfor _, endpoint := range endpoints {\n"
+        "\t\t\tdelivered, err := run(endpoint, false)\n",
+        "\t\tvar blocked error\n"
+        "\t\tvar handshakeFailure error\n"
+        "\t\tfor _, endpoint := range endpoints {\n"
+        "\t\t\tif err := ctx.Err(); err != nil {\n"
+        "\t\t\t\treturn false, err\n"
+        "\t\t\t}\n"
+        "\t\t\tdelivered, err := run(endpoint, false)\n"
+        "\t\t\tif errors.Is(err, errDTLSRelayTimeout) {\n"
+        "\t\t\t\thandshakeFailure = err\n"
+        "\t\t\t\tcontinue\n"
+        "\t\t\t}\n",
+        "relay failover loop",
+    )
+    replace_once(
+        "\t\t\tblocked = err\n\t\t}\n\t\tif renew != nil {\n",
+        "\t\t\tblocked = err\n\t\t}\n"
+        "\t\tif handshakeFailure != nil {\n"
+        "\t\t\treturn false, handshakeFailure\n"
+        "\t\t}\n"
+        "\t\tif renew != nil {\n",
+        "exhausted DTLS alternatives",
+    )
+    replace_once(
+        "\twaitQuota bool,\n) (configDelivered bool, err error) {\n",
+        "\twaitQuota bool,\n\thandshakeTimeout time.Duration,\n) (configDelivered bool, err error) {\n",
+        "DTLS timeout parameter",
+    )
 
     # --- TURN transport: one owner for the relay and its socket ---
     replace_once(
@@ -118,6 +182,11 @@ def adapt(source):
         "\tdefer transport.close()\n",
         "relay ownership",
     )
+    replace_once(
+        "\tstats.allocatedRelays.Add(1)\n",
+        "\tstats.allocatedRelays.Add(1)\n\tdefer stats.allocatedRelays.Add(-1)\n",
+        "allocation accounting across relay retries",
+    )
 
     # --- Relay diagnostics: record the real failure before it cancels DTLS ---
     replace_once(
@@ -185,6 +254,27 @@ def adapt(source):
     replace_once("\terr = dtlsConn.HandshakeContext(hctx)\n",
                  "\terr = rawDTLSConn.HandshakeContext(hctx)\n",
                  "DTLS handshake")
+    replace_once(
+        "\thctx, hcancel := context.WithTimeout(sessCtx, 30*time.Second)\n",
+        "\thctx, hcancel := context.WithTimeout(sessCtx, handshakeTimeout)\n",
+        "DTLS handshake deadline",
+    )
+    replace_once(
+        "\terr = rawDTLSConn.HandshakeContext(hctx)\n"
+        "\thcancel()\n"
+        "\t<-handshakeSem // RELEASE SEMAPHORE IMMEDIATELY AFTER HANDSHAKE\n\n"
+        "\tif err != nil {\n",
+        "\terr = rawDTLSConn.HandshakeContext(hctx)\n"
+        "\thandshakeTimedOut := errors.Is(hctx.Err(), context.DeadlineExceeded)\n"
+        "\thcancel()\n"
+        "\t<-handshakeSem // RELEASE SEMAPHORE IMMEDIATELY AFTER HANDSHAKE\n\n"
+        "\tif err != nil {\n"
+        "\t\tif handshakeTimeout == dtlsAlternateTimeout && handshakeTimedOut && ctx.Err() == nil {\n"
+        "\t\t\tlog.Printf(\"[ВОРКЕР #%d] [DTLS] Реле не ответило, пробуем запасной адрес\", sessionID)\n"
+        "\t\t\treturn false, fmt.Errorf(\"WRAP_AUTH_TIMEOUT: %w\", errDTLSRelayTimeout)\n"
+        "\t\t}\n",
+        "DTLS timeout failover",
+    )
     replace_once(
         "\tlog.Printf(\"[ВОРКЕР #%d] [DTLS] Соединение установлено ✓\", sessionID)\n\n"
         "\t// Запрос конфига\n",

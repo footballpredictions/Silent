@@ -84,6 +84,8 @@ python3 "$ROOT/scripts/test-ios-turn-cleanup.py" "$TMP/session.go" "$TMP/pion-tu
 env -u GOOS -u GOARCH go -C "$TMP/pion-turn" test ./internal/client -run TestIOSRefresh -count=1
 env -u GOOS -u GOARCH go -C "$TMP/pion-turn" test -race . -run 'TestIOS(Wake|Cancel)' -count=1
 env -u GOOS -u GOARCH go mod edit -replace=github.com/pion/turn/v5=./pion-turn
+cp "$ROOT/scripts/fixtures/session/relay_failover_test.go" "$TMP/ios_relay_failover_test.go"
+env -u GOOS -u GOARCH go test -mod=mod -count=1 -run '^TestIOSMainWorkerTriesAlternateAfterSilentDTLS$' .
 
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 export GOOS=ios

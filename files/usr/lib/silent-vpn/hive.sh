@@ -343,5 +343,8 @@ sv_hive_servers() {
 }
 
 sv_hive_pay() {
-	sv_hive_post "/api/payments/init" "$(printf '{"plan_type":"%s"}' "$1")"
+	case "${2:-}" in
+		yumoney|rollypay) sv_hive_post "/api/payments/init" "$(printf '{"plan_type":"%s","provider":"%s"}' "$1" "$2")" ;;
+		*) sv_hive_post "/api/payments/init" "$(printf '{"plan_type":"%s"}' "$1")" ;;
+	esac
 }

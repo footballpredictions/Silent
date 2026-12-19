@@ -323,6 +323,11 @@ case "$OP" in
 			json_out 200 '{"selected_server":"server1","servers":[]}'
 		fi
 		;;
+	pay-provider)
+		require_session
+		f="$(sv_hive_get /api/payments/provider)"
+		if [ -s "$f" ]; then json_out 200 "$(cat "$f")"; else json_out 502 '{"detail":"Не удалось получить способ оплаты"}'; fi
+		;;
 	pay|pay-preview)
 		require_session
 		plan="$(printf '%s' "$BODY" | jsonfilter -e '@.plan_type' 2>/dev/null || echo monthly)"
@@ -330,7 +335,9 @@ case "$OP" in
 		if [ "$OP" = "pay-preview" ]; then
 			f="$(sv_hive_post "/api/payments/preview" "$(printf '{"plan_type":"%s"}' "$plan")")"
 		else
-			f="$(sv_hive_pay "$plan")"
+			provider="$(printf '%s' "$BODY" | jsonfilter -e '@.provider' 2>/dev/null || true)"
+			case "$provider" in ''|yumoney|rollypay) ;; *) json_out 400 '{"detail":"Неизвестный способ оплаты"}'; exit 0;; esac
+			f="$(sv_hive_pay "$plan" "$provider")"
 		fi
 		if [ -s "$f" ]; then
 			json_out 200 "$(cat "$f")"

@@ -453,13 +453,18 @@ class PreviewHandler(SimpleHTTPRequestHandler):
                 code, data = hive("GET", "/api/payments/status/" + label, token=hive_token())
                 return write_json(self, data, code)
             return write_json(self, {"status": "pending"})
+        if op == "pay-provider" and method == "GET":
+            if live:
+                code, data = hive("GET", "/api/payments/provider", token=hive_token())
+                return write_json(self, data, code)
+            return write_json(self, {"provider": "rollypay", "providers": ["yumoney", "rollypay"]})
         if op in ("pay", "pay-preview") and method == "POST":
             body = read_json(self)
             if live:
                 code, data = hive(
                     "POST",
                     "/api/payments/preview" if op == "pay-preview" else "/api/payments/init",
-                    {"plan_type": body.get("plan_type") or "monthly"},
+                    {"plan_type": body.get("plan_type") or "monthly", "provider": body.get("provider")},
                     token=hive_token(),
                 )
                 return write_json(self, data, code)

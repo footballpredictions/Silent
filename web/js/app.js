@@ -52,6 +52,7 @@ const state = {
   shopTier: 3,
   showSubscriptionShop: false,
   paymentBusy: false,
+  paymentChoice: null,
   paymentStatus: "idle",
   logText: "",
   logTimer: 0,
@@ -615,6 +616,12 @@ function subscriptionPage(t) {
       ${isUnlimitedLike(profile) ? "Безлимитный доступ" : `Осталось: ${esc(sub.days_left ?? 0)} дней`}</p>
       ${!isUnlimitedLike(profile) ? `<button class="primary" data-act="pay-early">${esc(t.subscription_pay_early_label || "Оплатить заранее")}</button>` : ""}`;
   }
+  if (state.paymentChoice) {
+    return `<h2>Способ оплаты</h2>
+      <button class="card-btn" data-act="pay-provider" data-provider="yumoney" style="background:#7040be;color:#fff">ЮMoney и карты</button>
+      <button class="card-btn" data-act="pay-provider" data-provider="rollypay" style="background:#097461;color:#fff">СБП и криптовалюта</button>
+      <button class="opt" data-act="pay-choice-cancel">Отмена</button>`;
+  }
   const tier = state.shopTier === 5 ? 5 : 3;
   const plans = tier === 5
     ? [
@@ -638,7 +645,7 @@ function subscriptionPage(t) {
     ${plans.map(([id, label, price]) => `
       <button class="card-btn" data-act="pay" data-plan="${id}" ${state.paymentBusy ? "disabled" : ""}><span>${label}</span><span>${esc(promotionalPriceLabel(price, state.profile?.payment_previews?.[id]))}</span></button>
     `).join("")}
-    <p class="hint" style="margin-top:10px">Оплата откроется в браузере (YuMoney). После оплаты вернитесь сюда.</p>
+    <p class="hint" style="margin-top:10px">Оплата откроется в браузере. После оплаты вернитесь сюда.</p>
     ${state.error ? `<p class="err">${esc(state.error)}</p>` : ""}`;
 }
 
@@ -946,6 +953,8 @@ async function handle(act, el) {
       return;
     }
     if (act === "pay") return pay(el.dataset.plan);
+    if (act === "pay-provider" && state.paymentChoice) return pay(state.paymentChoice, el.dataset.provider);
+    if (act === "pay-choice-cancel") { state.paymentChoice = null; render(); return; }
     if (act === "server") return pickServer(el.dataset.key);
     if (act === "dns-preset") return setDnsPreset(el.dataset.preset);
     if (act === "dns-save") return saveDns();
@@ -1199,6 +1208,7 @@ async function logout() {
   clearPanelSession();
   ++paymentPollVersion;
   state.paymentStatus = "idle";
+  state.paymentChoice = null;
   state.showSubscriptionShop = false;
   state.loading = true;
   render();
@@ -1521,20 +1531,28 @@ async function checkPromo() {
   render();
 }
 
-async function pay(plan) {
+async function pay(plan, provider) {
   if (state.paymentBusy) return;
   state.paymentBusy = true;
+  if (provider) state.paymentChoice = null;
   state.error = "";
   render();
   try {
-    if (state.profile?.subscription?.is_active) {
+    if (!provider && state.profile?.subscription?.is_active) {
       const cached = state.profile.payment_previews?.[plan];
       const age = Date.now() - Date.parse(cached?.calculated_at || "");
       const preview = cached && age >= 0 && age <= 300_000 ? cached : await api.previewPayment(plan);
       if (!preview.message) throw new Error(preview.detail || "Не удалось получить расчёт продления");
       if (!window.confirm(preview.message + "\n\nПерейти к оплате?")) return;
     }
-    const res = await api.pay(plan);
+    if (!provider) {
+      const options = await api.paymentProvider();
+      if (options.providers?.includes("yumoney") && options.providers.includes("rollypay")) {
+        state.paymentChoice = plan;
+        return;
+      }
+    }
+    const res = await api.pay(plan, provider);
     openPaymentUrl(res.url);
     if (!res.label) throw new Error("Нет номера платежа");
     state.paymentStatus = "waiting";

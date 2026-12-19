@@ -1072,7 +1072,7 @@ async def apply_olcrtc2_cell_admin(
     _: bool = Depends(get_admin_credentials),
     db: AsyncSession = Depends(get_db),
 ):
-    """Diag: одна статическая room → env на соту. Продукт использует per-unit apply."""
+    """Остановка старого сервиса на соте. Выдача комнат отключена."""
     from app.services.olcrtc2_cell import apply_olcrtc2_to_cell
 
     return await apply_olcrtc2_to_cell(db)
@@ -2575,7 +2575,7 @@ async def put_olcrtc_bypass(
         srv_message=body.srv_message if body.srv_message is not None else prev.srv_message,
     )
     saved = await save_olcrtc_settings(db, settings)
-    # JSON rooms[] → БД OlcrtcRoom (иначе /olcrtc-config отдаёт старый канал)
+    # Синхронизация настроек для старой админки.
     from app.services.olcrtc_rooms_db import (
         reconcile_rooms_from_settings,
         write_all_unit_yaml_from_db,
@@ -2590,8 +2590,7 @@ async def put_olcrtc_bypass(
             saved.srv_message = (
                 f"Пул обновлён: изменено {recon.get('updated') or 0}, "
                 f"создано {recon.get('created') or 0}; YAML для {len(files)} unit’ов записан. "
-                f"На сервере выполните: python scripts/apply_olcrtc_units_from_db.py "
-                f"(иначе srv останется на старом канале). Затронуты: {changed}"
+                f"OLCRTC отключён. Затронутые модули — {changed}."
             )
             await save_olcrtc_settings(db, saved)
         except Exception as e:
@@ -2681,8 +2680,7 @@ async def apply_olcrtc_server_yaml(
         f"YAML записан ({len(paths)} unit’ов). "
         f"Пул: изменено {recon.get('updated') or 0}, создано {recon.get('created') or 0}, "
         f"sticky сброшено {recon.get('sticky_cleared') or 0}. "
-        f"Чтобы поднять srv, на VPS: python scripts/apply_olcrtc_units_from_db.py "
-        f"(без этого клиенты получат новые room id, а процесс — старые)."
+        "OLCRTC отключён."
     )
     s.srv_status = "pending_apply"
     await save_olcrtc_settings(db, s)

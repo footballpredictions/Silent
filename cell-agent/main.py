@@ -80,38 +80,6 @@ def _auth(secret: str) -> None:
         raise HTTPException(status_code=401, detail="unauthorized")
 
 
-def _pick_olcrtc2_dns(preferred: str = "") -> str:
-    """Prefer local caching DNS; fallback to resolv.conf or Yandex."""
-    cand = (preferred or "").strip()
-    if cand and ":" not in cand:
-        cand = f"{cand}:53"
-    if cand:
-        return cand
-
-    try:
-        import socket
-
-        with socket.create_connection(("127.0.0.1", 53), timeout=0.25):
-            return "127.0.0.1:53"
-    except Exception:
-        pass
-
-    try:
-        resolv = Path("/etc/resolv.conf")
-        if resolv.is_file():
-            for line in resolv.read_text(encoding="utf-8", errors="ignore").splitlines():
-                s = line.strip()
-                if not s.startswith("nameserver "):
-                    continue
-                ip = s.split(maxsplit=1)[1].strip()
-                if ip and ":" not in ip:
-                    return f"{ip}:53"
-    except Exception:
-        pass
-
-    return "77.88.8.8:53"
-
-
 def _detect_public_ip() -> str:
     if CELL_PUBLIC_IP:
         return CELL_PUBLIC_IP
@@ -562,40 +530,6 @@ async def olcrtc2_create(
     """olcrtc2 снят: Playwright/host-provision больше не вызываем."""
     _auth(x_cell_agent_secret)
     raise HTTPException(status_code=410, detail="olcrtc2 removed: VK/WDTT only")
-    provider = (body.provider or "telemost").strip().lower()
-    if provider != "telemost":
-        raise HTTPException(status_code=400, detail="cell create supports telemost only")
-    # Prefer local host-provision on same machine :9101
-    try:
-        import httpx
-
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            r = await client.post(
-                "http://127.0.0.1:9101/v1/create",
-                json={
-                    "provider": "telemost",
-                    "storage_state": body.storage_state or {},
-                    "headless": True,
-                },
-            )
-        if r.status_code == 200:
-            data = r.json() if r.content else {}
-            room_id = str(data.get("room_id") or data.get("room") or "").strip()
-            if data.get("ok") and room_id:
-                return {"ok": True, "room_id": room_id, "message": data.get("message") or "ok"}
-            return {
-                "ok": False,
-                "message": str(data.get("message") or data.get("detail") or r.text)[:300],
-            }
-        return {"ok": False, "message": f"local provision HTTP {r.status_code}: {(r.text or '')[:200]}"}
-    except Exception as e:
-        return {
-            "ok": False,
-            "message": (
-                f"Playwright create unavailable on cell: {e}. "
-                "Deploy silent-olcrtc-host-provision on this cell (:9101)."
-            )[:300],
-        }
 
 
 HIVE_MANIFEST_PATH = Path("/etc/wdtt/hive_manifest.json")

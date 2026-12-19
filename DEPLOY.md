@@ -39,9 +39,6 @@ cd backend
 | `scripts/deploy_vps_cleanup.py` | `python scripts/deploy_stable.py --python-only app/api/admin.py app/api/vpn.py app/schemas/vpn.py app/services/vps_cleanup_settings.py app/services/inactive_user_cleanup.py --with-admin-ui --with-vps-cleanup` | Установка host cleaner после проверки API; автоочистка и ручной запуск без перезапуска WDTT |
 | `scripts/deploy_telegram_proxy.py` | `python scripts/deploy_telegram_proxy.py` | MTProto (mtg) для Telegram + theme URL |
 | `scripts/deploy_hive.py` | `python scripts/deploy_hive.py` | Улей: Hive API, cell-agent, admin-ui/dist |
-| `scripts/deploy_olcrtc2_cell.py` | `python scripts/deploy_olcrtc2_cell.py [cell_ip]` | olcrtc2-srv на соту (дефолт Сота 1 `87.58.213.193`); **не** на Улей |
-| `scripts/deploy_olcrtc.py` | `python scripts/deploy_olcrtc.py` | olcrtc srv (systemd) + API/админка «Варианты обхода» |
-| `scripts/deploy_olcrtc_host_provision.py` | `python scripts/deploy_olcrtc_host_provision.py` | Host Playwright `:9101` — автосоздание комнат Telemost/WB для room-agent |
 | `scripts/deploy_cell_agent.py` | `python scripts/deploy_cell_agent.py <cell_ip>` | cell-agent на отдельной VPS-соте |
 | `scripts/apply_security_phase1.py` | `python scripts/apply_security_phase1.py` | UFW, fail2ban, bind API `127.0.0.1:8000` (+ sync кода) |
 | `scripts/audit_hive_security.py` | `python scripts/audit_hive_security.py [--attempts N --pause SEC]` | Read-only аудит Улья: правила про 443/22, входы SSH, ключи, cron, docker, следы вторжения. Ничего не рестартит |

@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 sys.modules.setdefault("app.database", SimpleNamespace(AsyncSessionLocal=None, Base=object))
 fake_models = ModuleType("app.models")
 fake_models.HiveCell = object  # type: ignore[attr-defined]
+fake_models.AppSetting = object  # type: ignore[attr-defined]
 sys.modules.setdefault("app.models", fake_models)
 sys.modules.setdefault(
     "app.services.hive_incidents",

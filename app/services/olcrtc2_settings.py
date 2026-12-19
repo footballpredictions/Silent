@@ -1,16 +1,8 @@
-"""olcrtc 2.0 settings — product session-mode (agent create), exit on Hive cell only.
-
-Roles (product):
-  Улей (queen)     — только WDTT/VK + API (olcrtc2 запрещён)
-  Сота Telemost    — cell_ip / cells.telemost
-  Сота WB          — cells.wbstream (default Сота 2)
-  Сота 3+          — запас (пока вручную через cell_ip)
-"""
+"""Legacy settings. WDTT balancing still reserves the configured cell IPs."""
 from __future__ import annotations
 
 import json
 import logging
-import secrets
 from typing import Any
 
 from sqlalchemy import select
@@ -101,15 +93,6 @@ def cell_ip_for_provider(settings: dict[str, Any], provider: str | None = None) 
     return ip
 
 
-def cell_provision_url_for_provider(settings: dict[str, Any], provider: str | None = None) -> str:
-    prov = (provider or settings.get("provider") or "telemost").strip().lower()
-    if prov == "telemost":
-        url = (settings.get("cell_provision_url") or "").strip().rstrip("/")
-        if url and QUEEN_IP not in url:
-            return url
-    return _provision_url(cell_ip_for_provider(settings, provider))
-
-
 def enabled_providers(settings: dict[str, Any]) -> list[str]:
     """Providers the warm agent should fill. Always a non-empty subset of telemost|wbstream."""
     raw = settings.get("providers_enabled")
@@ -156,28 +139,6 @@ def _normalize_warm_by_provider(raw: Any, *, fallback: int) -> dict[str, int]:
     return out
 
 
-def warm_pool_for(settings: dict[str, Any], provider: str) -> int:
-    """Сколько пустых комнат держать на pc и на android отдельно."""
-    prov = (provider or "").strip().lower()
-    by = settings.get("warm_pool_by_provider")
-    if isinstance(by, dict) and by.get(prov) is not None:
-        try:
-            n = int(by[prov])
-        except (TypeError, ValueError):
-            n = int(settings.get("warm_pool_per_dt") or 2)
-    else:
-        try:
-            n = int(settings.get("warm_pool_per_dt") or 2)
-        except (TypeError, ValueError):
-            n = 2
-    n = max(0, n)
-    if prov == "telemost":
-        return min(n, TELEMOST_WARM_PER_DT_CAP)
-    if prov == "wbstream":
-        return min(n, WBSTREAM_WARM_PER_DT_CAP)
-    return min(n, 2)
-
-
 async def load_olcrtc2_settings(db: AsyncSession) -> dict[str, Any]:
     row = (
         await db.execute(select(AppSetting).where(AppSetting.key == SETTINGS_KEY))
@@ -191,8 +152,6 @@ async def load_olcrtc2_settings(db: AsyncSession) -> dict[str, Any]:
             for k in list(out.keys()):
                 if k in data and k != "cells":
                     out[k] = data[k]
-            if "agent_enabled" not in data and out.get("enabled"):
-                out["agent_enabled"] = True
             telemost_fb = str(data.get("cell_ip") or out["cell_ip"] or DEFAULT_CELL_TELEMOST)
             wb_fb = DEFAULT_CELL_WB
             if isinstance(data.get("cells"), dict) and data["cells"].get("wbstream"):
@@ -311,11 +270,6 @@ async def save_olcrtc2_settings(db: AsyncSession, patch: dict[str, Any]) -> dict
     if not (cur.get("cell_provision_url") or "").strip():
         cur["cell_provision_url"] = _provision_url(cur["cell_ip"])
 
-    if cur["enabled"] and not cur["crypto_key"]:
-        cur["crypto_key"] = secrets.token_hex(32)
-    if cur["enabled"] and not cur["agent_enabled"] and not cur["room"]:
-        raise ValueError("без агента нужен diag Room ID, либо включите agent_enabled")
-
     raw = json.dumps(cur, ensure_ascii=False)
     row = (
         await db.execute(select(AppSetting).where(AppSetting.key == SETTINGS_KEY))
@@ -326,67 +280,3 @@ async def save_olcrtc2_settings(db: AsyncSession, patch: dict[str, Any]) -> dict
         db.add(AppSetting(key=SETTINGS_KEY, value=raw))
     await db.commit()
     return cur
-
-
-def denied_config(
-    settings: dict[str, Any],
-    *,
-    device_type: str,
-    detail: str,
-    fingerprint: str = "",
-) -> dict[str, Any]:
-    return {
-        "enabled": False,
-        "crypto_key": "",
-        "socks_host": settings.get("socks_host") or "127.0.0.1",
-        "socks_port": int(settings.get("socks_port") or 8808),
-        "assigned_slot": "",
-        "device_type": device_type,
-        "pool_denied": True,
-        "pool_denied_detail": detail,
-        "providers": {},
-        "session_mode": True,
-        "family": "olcrtc2",
-        "fingerprint": (fingerprint or "")[:128],
-    }
-
-
-def room_to_public_config(
-    settings: dict[str, Any],
-    *,
-    room_url: str,
-    crypto_key: str,
-    provider: str,
-    device_type: str,
-    room_db_id: str,
-    unit_name: str = "",
-    fingerprint: str = "",
-    auth_token: str = "",
-) -> dict[str, Any]:
-    transport = settings.get("transport") or "vp8channel"
-    prov = provider if provider in ("telemost", "wbstream") else "telemost"
-    entry: dict[str, Any] = {
-        "enabled": True,
-        "room": room_url,
-        "transport": transport,
-        "room_slot_id": unit_name or f"olcrtc2-{prov}",
-        "room_db_id": room_db_id,
-        "rooms_count": 1,
-    }
-    if auth_token:
-        entry["auth_token"] = auth_token
-    return {
-        "enabled": True,
-        "crypto_key": crypto_key,
-        "socks_host": settings.get("socks_host") or "127.0.0.1",
-        "socks_port": int(settings.get("socks_port") or 8808),
-        "assigned_slot": unit_name or f"olcrtc2-{prov}-{device_type}",
-        "device_type": device_type,
-        "pool_denied": False,
-        "pool_denied_detail": "",
-        "providers": {prov: entry},
-        "session_mode": True,
-        "family": "olcrtc2",
-        "fingerprint": (fingerprint or "")[:128],
-    }
-

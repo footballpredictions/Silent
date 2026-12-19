@@ -373,7 +373,7 @@ async def delete_room_row(
     *,
     reason: str = "",
 ) -> bool:
-    """Hard-delete комнаты + sticky. YAML/unit чистит apply_olcrtc_units_from_db."""
+    """Удалить запись комнаты и её привязки."""
     room = await get_room(db, room_id)
     if not room:
         return False

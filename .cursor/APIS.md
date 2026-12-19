@@ -266,7 +266,9 @@ Admin; POST принимает оба списка. Домен/HTTP(S)-ссыл�
 | POST | `/exclusions` | User | Исключения приложений (Android) |
 | GET | `/exclusions/{device_id}` | User | Получить исключения |
 | GET | `/theme` | — | **Публичная** тема UI (`ThemeResponse`) |
-| GET | `/olcrtc-config` | — | **Публичный** конфиг варианта 2 (olcrtc) для debug-клиентов |
+| GET | `/olcrtc-config`, `/olcrtc2-config` | — | Совместимость со старыми клиентами. HTTP 200, `enabled=false`, `pool_denied=true`, без выдачи комнаты |
+| POST | `/olcrtc-heartbeat`, `/olcrtc2-heartbeat` | — | HTTP 200, `ok=true`, `disabled=true` |
+| POST | `/olcrtc-room-failure`, `/olcrtc2-room-failure` | — | HTTP 200, `ok=true`, `disabled=true` |
 | GET | `/sync-state` | User | ConfigSync: ревизии theme/profile/hashes |
 | POST | `/reachability-report` | User | Репорт клиента об отказе подключения (rate limit по IP) — вход агента доступности |
 
@@ -418,13 +420,15 @@ sequenceDiagram
 | POST | `/settings/threat-filter` | Admin | Body `{ enabled: bool }` — вкл/выкл; клиентам нужен reconnect для нового DNS |
 | GET | `/settings/vps-cleanup` | Admin | Автоочистка Улья: `enabled`, `interval_days`, `journal_max_mb`, `last_run_*` |
 | POST | `/settings/vps-cleanup` | Admin | Body `{ enabled, interval_days?, journal_max_mb?, run_now? }` — вкл + расписание; при первом вкл. ставит `run_now` |
-| GET | `/bypass/olcrtc` | Admin | Настройки olcrtc (вариант 2); `providers.*.rooms[]` пул pc/android |
+| GET | `/bypass/olcrtc` | Admin | Сохранённые настройки и пул комнат для старой админки. Клиентский транспорт отключён |
+| GET/POST | `/olcrtc2` | Admin | Сохранённые настройки OLCRTC2. Улей учитывает IP выходных сот при балансировке WDTT даже при `enabled=false` |
 | PUT | `/bypass/olcrtc` | Admin | Сохранить настройки olcrtc |
 | POST | `/bypass/olcrtc/generate-key` | Admin | Новый crypto.key |
 | GET | `/bypass/olcrtc/server-yaml` | Admin | Превью server.yaml (+ files pc/android) |
-| POST | `/bypass/olcrtc/apply` | Admin | Записать yaml в `update/olcrtc/` для deploy |
-| GET/PUT | `/bypass/olcrtc/room-agent` | Admin | Отдельный агент комнат WB/Telemost (не VK) |
-| POST | `/bypass/olcrtc/room-agent/run` | Admin | Создать недостающие комнаты сейчас |
+| POST | `/bypass/olcrtc/apply` | Admin | Записать YAML по данным пула комнат. Клиентский транспорт остаётся отключённым |
+| GET | `/bypass/olcrtc/room-agent` | Admin | Состояние агента и учётных записей, `agent.enabled=false` |
+| PUT | `/bypass/olcrtc/room-agent` | Admin | Агент отключён, HTTP 410 |
+| POST | `/bypass/olcrtc/room-agent/run` | Admin | Агент отключён, HTTP 410 |
 | PUT | `/bypass/olcrtc/room-accounts` | Admin | Playwright storage_state аккаунтов (без рандом-рег) |
 | POST | `/promo` | Admin | Создание промокода |
 | GET | `/promo` | Admin | Список промокодов |

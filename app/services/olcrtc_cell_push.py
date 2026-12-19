@@ -37,7 +37,7 @@ async def push_room_to_cell(db: AsyncSession, room_id) -> dict[str, Any]:
     if not room:
         return {"ok": False, "detail": "room not found"}
     if not room.cell_id:
-        return {"ok": True, "detail": "queen room — use apply_olcrtc_units_from_db on hive"}
+        return {"ok": True, "detail": "queen room — OLCRTC disabled"}
     cell = await db.get(HiveCell, room.cell_id)
     if not cell or not cell.api_url:
         return {"ok": False, "detail": "cell has no api_url"}

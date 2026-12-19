@@ -133,7 +133,10 @@ def test_light_poll_uses_shared_wg_not_db():
     fn = hive[start:end]
     assert "pick_dashboard_shown_online" in fn
     assert "hive:vpn_online_shown" in hive
-    assert fn.index("refresh_online_shown_cache") < fn.index("connected_devices_by_cell")
+    # A cold read refreshes the shared snapshot. It must not fall back to a
+    # database-only count when a node is unreachable.
+    assert "return await refresh_online_shown_cache()" in fn
+    assert "connected_devices_by_cell" not in fn
 
 
 def test_manual_server_select_has_no_online_cap():

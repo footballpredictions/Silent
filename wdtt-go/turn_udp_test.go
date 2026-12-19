@@ -13,11 +13,11 @@ import (
 )
 
 func TestUDPSelectionPreservesProviderProtocolAndOrder(t *testing.T) {
-	urls := []string{"turn:first.example:3478?transport=udp", "turn:first.example:443?transport=tcp", "turns:secure.example:5349?transport=tcp", "second.example:4567"}
+	urls := []string{"turn:first.example:3478?transport=udp", "turn:first.example:443?transport=tcp", "turns:secure.example:5349?transport=tcp", "second.example:4567", "first.example:3478"}
 	for i := 0; i < 9; i++ {
-		got, err := selectUDPEndpoint(urls, i, "", "", "")
+		got, alternate, err := selectUDPEndpoint(urls, i, "", "", "")
 		want := []udpEndpoint{{"first.example", "3478"}, {"second.example", "4567"}}[i%2]
-		if err != nil || got != want {
+		if err != nil || got != want || !alternate {
 			t.Fatalf("session %d: %+v %v, want %+v", i, got, err, want)
 		}
 	}
@@ -33,16 +33,16 @@ func TestPausedTURNIsSkippedForTheNextAllocate(t *testing.T) {
 	t.Cleanup(func() { turnQuotaUntil = sync.Map{} })
 	urls := []string{"turn:first.example:3478?transport=udp", "turn:second.example:3478?transport=udp"}
 	markTURNQuota("alice", udpEndpoint{Host: "first.example", Port: "3478"})
-	got, err := selectUDPEndpoint(urls, 0, "", "", "alice")
-	if err != nil || got.Host != "second.example" {
+	got, alternate, err := selectUDPEndpoint(urls, 0, "", "", "alice")
+	if err != nil || got.Host != "second.example" || alternate {
 		t.Fatalf("paused server must be skipped, got %+v %v", got, err)
 	}
-	fresh, err := selectUDPEndpoint(urls, 0, "", "", "bob")
-	if err != nil || fresh.Host != "first.example" {
+	fresh, alternate, err := selectUDPEndpoint(urls, 0, "", "", "bob")
+	if err != nil || fresh.Host != "first.example" || !alternate {
 		t.Fatalf("a new TURN login must use the server the previous login paused, got %+v %v", fresh, err)
 	}
 	markTURNQuota("alice", udpEndpoint{Host: "second.example", Port: "3478"})
-	if _, err := selectUDPEndpoint(urls, 1, "", "", "alice"); err == nil || !strings.Contains(err.Error(), "паузе") {
+	if _, _, err := selectUDPEndpoint(urls, 1, "", "", "alice"); err == nil || !strings.Contains(err.Error(), "паузе") {
 		t.Fatalf("both paused servers must not be dialed, err=%v", err)
 	}
 }
@@ -101,7 +101,7 @@ func TestUDPRejectsStreamOnlyAndCancelledDial(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, err := dialUDPTURN(ctx, []string{"127.0.0.1:1"}, 0, &TurnParams{}, ""); err == nil {
+	if _, _, _, err := dialUDPTURN(ctx, []string{"127.0.0.1:1"}, 0, &TurnParams{}, ""); err == nil {
 		t.Fatal("Cancelled dial succeeded")
 	}
 }
@@ -127,7 +127,7 @@ func TestUDPActualRelayWithDesktopLanDialer(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	transport, _, err := dialUDPTURN(ctx, []string{"turn:" + addr + "?transport=udp"}, 0, &TurnParams{}, "")
+	transport, _, _, err := dialUDPTURN(ctx, []string{"turn:" + addr + "?transport=udp"}, 0, &TurnParams{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

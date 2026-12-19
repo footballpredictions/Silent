@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,7 +116,7 @@ func validatedTURNURL(raw string) (string, error) {
 	return strings.TrimSpace(raw), nil
 }
 
-func selectUDPEndpoint(urls []string, sessionID int, hostOverride, portOverride, user string) (udpEndpoint, error) {
+func selectUDPEndpoint(urls []string, sessionID int, hostOverride, portOverride, user string) (udpEndpoint, bool, error) {
 	var options []udpEndpoint
 	paused := 0
 	for _, raw := range urls {
@@ -129,7 +130,7 @@ func selectUDPEndpoint(urls []string, sessionID int, hostOverride, portOverride,
 		if portOverride != "" {
 			port, err := strconv.Atoi(portOverride)
 			if err != nil || port < 1 || port > 65535 {
-				return udpEndpoint{}, fmt.Errorf("invalid TURN port override")
+				return udpEndpoint{}, false, fmt.Errorf("invalid TURN port override")
 			}
 			endpoint.Port = portOverride
 		}
@@ -137,42 +138,44 @@ func selectUDPEndpoint(urls []string, sessionID int, hostOverride, portOverride,
 			paused++
 			continue
 		}
-		options = append(options, endpoint)
+		if !slices.Contains(options, endpoint) {
+			options = append(options, endpoint)
+		}
 	}
 	if len(options) == 0 {
 		if paused > 0 {
-			return udpEndpoint{}, fmt.Errorf("TURN квота: все адреса на паузе")
+			return udpEndpoint{}, false, fmt.Errorf("TURN квота: все адреса на паузе")
 		}
-		return udpEndpoint{}, fmt.Errorf("провайдер не выдал UDP-адрес TURN")
+		return udpEndpoint{}, false, fmt.Errorf("провайдер не выдал UDP-адрес TURN")
 	}
 	if sessionID < 0 {
 		sessionID = 0
 	}
-	return options[sessionID%len(options)], nil
+	return options[sessionID%len(options)], len(options) > 1, nil
 }
 
-func dialUDPTURN(ctx context.Context, urls []string, sessionID int, params *TurnParams, user string) (net.PacketConn, udpEndpoint, error) {
+func dialUDPTURN(ctx context.Context, urls []string, sessionID int, params *TurnParams, user string) (net.PacketConn, udpEndpoint, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, udpEndpoint{}, err
+		return nil, udpEndpoint{}, false, err
 	}
-	endpoint, err := selectUDPEndpoint(urls, sessionID, params.Host, params.Port, user)
+	endpoint, hasAlternate, err := selectUDPEndpoint(urls, sessionID, params.Host, params.Port, user)
 	if err != nil {
-		return nil, endpoint, err
+		return nil, endpoint, false, err
 	}
 	remote, err := resolveTurnUDPAddr(ctx, endpoint.Host, endpoint.Port)
 	if err != nil {
-		return nil, endpoint, fmt.Errorf("TURN UDP resolve: %w", err)
+		return nil, endpoint, false, fmt.Errorf("TURN UDP resolve: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, endpoint, err
+		return nil, endpoint, false, err
 	}
 	conn, err := dialTurnUDP(remote)
 	if err != nil {
-		return nil, endpoint, fmt.Errorf("TURN UDP connect: %w", err)
+		return nil, endpoint, false, fmt.Errorf("TURN UDP connect: %w", err)
 	}
 	_ = conn.SetReadBuffer(socketBufSize)
 	_ = conn.SetWriteBuffer(socketBufSize)
-	return &connectedUDPConn{conn}, endpoint, nil
+	return &connectedUDPConn{conn}, endpoint, hasAlternate, nil
 }
 
 // TURN DNS must use the existing LAN-bound resolver, never the active VPN DNS.

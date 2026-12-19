@@ -300,6 +300,12 @@ func WorkerGroup(
 					}
 
 					attempt++
+					if errors.Is(sessErr, errDTLSRelayTimeout) {
+						if attempt == 1 || attempt%5 == 0 {
+							log.Printf("[ВОРКЕР #%d] [DTLS] Реле не ответило, пробуем запасной адрес", wid)
+						}
+						continue
+					}
 					isWrapHandshakeTimeout := strings.Contains(errStr, "WRAP_AUTH_TIMEOUT")
 					if isQuota {
 						wait := quotaRetryWait(sessErr)

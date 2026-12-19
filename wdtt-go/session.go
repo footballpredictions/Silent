@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -23,14 +24,18 @@ const (
 	sessionReadTimeout = 30 * time.Minute
 	readBufSize        = 1600
 	// Telegram latency experiment: чуть больше сокет-буфер (меньше дропа на burst видео).
-	socketBufSize       = 8 * 1024 * 1024
-	keepaliveByte       = 0xFF
-	keepaliveInterval   = 15 * time.Second
-	accessCheckInterval = 30 * time.Second
+	socketBufSize        = 8 * 1024 * 1024
+	keepaliveByte        = 0xFF
+	keepaliveInterval    = 15 * time.Second
+	accessCheckInterval  = 30 * time.Second
+	dtlsHandshakeTimeout = 30 * time.Second
+	dtlsAlternateTimeout = 8 * time.Second
 )
 
 // Windows: 16 — баланс (baseline 26431a9); 32+ → VK throttle.
 var handshakeSem = make(chan struct{}, 16)
+
+var errDTLSRelayTimeout = errors.New("DTLS relay handshake timeout")
 
 // NullLoggerFactory подавляет логи pion
 type NullLoggerFactory struct{}
@@ -80,7 +85,7 @@ func RunSession(
 	if relayAttempt > 0 {
 		endpointIndex += relayAttempt
 	}
-	turnConn, endpoint, err := dialUDPTURN(ctx, creds.TurnURLs, endpointIndex, tp, creds.User)
+	turnConn, endpoint, hasAlternate, err := dialUDPTURN(ctx, creds.TurnURLs, endpointIndex, tp, creds.User)
 	if err != nil {
 		return false, err
 	}
@@ -267,13 +272,22 @@ func RunSession(
 	}
 	defer dtlsConn.Close()
 
-	hctx, hcancel := context.WithTimeout(sessCtx, 30*time.Second)
+	fastFailover := hasAlternate && !strings.HasPrefix(deviceID, "boot:")
+	handshakeTimeout := dtlsHandshakeTimeout
+	if fastFailover {
+		handshakeTimeout = dtlsAlternateTimeout
+	}
+	hctx, hcancel := context.WithTimeout(sessCtx, handshakeTimeout)
 	log.Printf("[ВОРКЕР #%d] [DTLS] Рукопожатие (Handshake)...", sessionID)
 	err = dtlsConn.HandshakeContext(hctx)
+	handshakeTimedOut := hctx.Err() == context.DeadlineExceeded
 	hcancel()
 	<-handshakeSem // RELEASE SEMAPHORE IMMEDIATELY AFTER HANDSHAKE
 
 	if err != nil {
+		if fastFailover && handshakeTimedOut && sessCtx.Err() == nil {
+			return false, errDTLSRelayTimeout
+		}
 		if useWrap {
 			errStr := strings.ToLower(err.Error())
 			if strings.Contains(errStr, "deadline") || strings.Contains(errStr, "timeout") {

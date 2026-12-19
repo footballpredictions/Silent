@@ -45,18 +45,22 @@ func TestSessionRetryEscapesAllocatedRelayWithLostDTLS(t *testing.T) {
 		if wrap {
 			name = "RTP_AEAD"
 		}
-		t.Run(name, func(t *testing.T) { sessionRelayRetryFixture(t, wrap, 250*time.Millisecond) })
+		t.Run(name, func(t *testing.T) { sessionRelayRetryFixture(t, wrap, 250*time.Millisecond, "", false) })
 	}
+}
+
+func TestMainSessionRetryDoesNotWaitThirtySecondsForSilentRelay(t *testing.T) {
+	sessionRelayRetryFixture(t, true, 13*time.Second, "main-fixture", true)
 }
 
 func TestSessionChildHandshakeTimeoutRecovery(t *testing.T) {
 	if os.Getenv("SILENT_TEST_FULL_HANDSHAKE") != "1" {
-		t.Skip("opt-in validation of the unchanged real 30-second DTLS timeout")
+		t.Skip("opt-in validation of the unchanged 30-second temporary VPN timeout")
 	}
-	sessionRelayRetryFixture(t, true, 35*time.Second)
+	sessionRelayRetryFixture(t, true, 35*time.Second, "boot:fixture", true)
 }
 
-func sessionRelayRetryFixture(t *testing.T, wrap bool, firstBudget time.Duration) {
+func sessionRelayRetryFixture(t *testing.T, wrap bool, firstBudget time.Duration, deviceID string, expectInternalTimeout bool) {
 	t.Helper()
 	local := getLanIPv4()
 	if local == nil {
@@ -129,12 +133,16 @@ func sessionRelayRetryFixture(t *testing.T, wrap bool, firstBudget time.Duration
 	}}
 	// The same worker identity must survive retry; only the selected relay changes.
 	first, cancelFirst := context.WithTimeout(context.Background(), firstBudget)
-	_, firstErr := RunSession(first, params, peerAddress, d, "0", false, nil, 2, creds, "", "", stats, 0)
-	if firstBudget > 30*time.Second && (first.Err() != nil || firstErr == nil || !strings.Contains(firstErr.Error(), "WRAP_AUTH_TIMEOUT")) {
+	started := time.Now()
+	_, firstErr := RunSession(first, params, peerAddress, d, "0", false, nil, 2, creds, deviceID, "", stats, 0)
+	if expectInternalTimeout && (first.Err() != nil || firstErr == nil || !strings.Contains(firstErr.Error(), "timeout")) {
 		cancelFirst()
 		t.Fatalf("handshake timeout did not release the worker while its parent stayed active: %v", firstErr)
 	}
 	cancelFirst()
+	if strings.HasPrefix(deviceID, "boot:") && time.Since(started) < 29*time.Second {
+		t.Fatalf("temporary VPN used the short relay timeout: %v", firstErr)
+	}
 	if firstErr == nil || bad.dropped.Load() == 0 {
 		t.Fatalf("fixture did not reproduce lost DTLS after successful Allocate: err=%v dropped=%d", firstErr, bad.dropped.Load())
 	}
@@ -142,7 +150,7 @@ func sessionRelayRetryFixture(t *testing.T, wrap bool, firstBudget time.Duration
 	defer cancelSecond()
 	done := make(chan error, 1)
 	go func() {
-		_, err := RunSession(second, params, peerAddress, d, "0", false, nil, 2, creds, "", "", stats, 1)
+		_, err := RunSession(second, params, peerAddress, d, "0", false, nil, 2, creds, deviceID, "", stats, 1)
 		done <- err
 	}()
 	ready := false

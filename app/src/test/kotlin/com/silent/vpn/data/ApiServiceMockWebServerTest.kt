@@ -64,6 +64,17 @@ class ApiServiceMockWebServerTest {
     }
 
     @Test
+    fun `payment VPN resume requests the existing server lease`() = runTest {
+        server.enqueue(MockResponse().setBody("""{"device_ref":"boot:pay:fixture","remaining_seconds":43}"""))
+        val lease = api.paymentVpnLease(PaymentVpnLeaseRequest("fixture-phone", resume_only = true)).body()!!
+        assertEquals(43L, lease.remaining_seconds)
+        assertEquals("boot:pay:fixture", lease.device_ref)
+        val request = server.takeRequest()
+        assertEquals("/api/payments/vpn-lease", request.path)
+        assertTrue(request.body.readUtf8().contains("\"resume_only\":true"))
+    }
+
+    @Test
     fun `promo check parses valid response`() = runTest {
         server.enqueue(
             MockResponse()
@@ -299,6 +310,26 @@ class ApiServiceMockWebServerTest {
         val body = recorded.body.readUtf8()
         assertTrue(body.contains("\"plan_type\":\"monthly\""))
         assertTrue(body.contains("\"promo_code\":\"SAVE10\""))
+        assertTrue(!body.contains("\"provider\""))
+    }
+
+    @Test
+    fun `payment settings offer two providers only when both are returned and checkout sends the choice`() = runTest {
+        server.enqueue(MockResponse().setBody("""{"provider":"rollypay","providers":["yumoney","rollypay"]}"""))
+        server.enqueue(MockResponse().setBody("""{"provider":"yumoney"}"""))
+        server.enqueue(MockResponse().setBody(
+            """{"url":"https://yoomoney.ru/quickpay/confirm.xml","wallet":"4100","label":"silent_fixture","amount":199}""",
+        ))
+
+        assertTrue(api.getPaymentProvider().body()!!.offersChoice)
+        assertTrue(!api.getPaymentProvider().body()!!.offersChoice)
+        assertTrue(api.initPayment(PaymentInitRequest("monthly", provider = "yumoney")).isSuccessful)
+
+        assertEquals("/api/payments/provider", server.takeRequest().path)
+        assertEquals("/api/payments/provider", server.takeRequest().path)
+        val request = server.takeRequest()
+        assertEquals("/api/payments/init", request.path)
+        assertTrue(request.body.readUtf8().contains("\"provider\":\"yumoney\""))
     }
 
     @Test

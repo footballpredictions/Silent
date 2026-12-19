@@ -15,10 +15,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -39,7 +42,11 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import android.graphics.Matrix
 import android.graphics.Paint as AndroidPaint
 import android.graphics.SweepGradient
@@ -96,6 +103,7 @@ import com.silent.vpn.ui.tv.TvPrimaryButton
 import com.silent.vpn.ui.tv.TvTextButton
 import com.silent.vpn.ui.tv.tvClickable
 import com.silent.vpn.ui.tv.tvConsumeFocusUp
+import com.silent.vpn.ui.tv.tvRequestFocusOnOpen
 import com.silent.vpn.ui.tv.tvToggleClickable
 import com.silent.vpn.util.rememberIsTv
 
@@ -301,7 +309,7 @@ fun MainScreen(
     onClearVpnError: () -> Unit,
     onCheckPromo: (String, (String) -> Unit) -> Unit,
     onLoadReferral: ((com.silent.vpn.data.ReferralInfo?) -> Unit) -> Unit = {},
-    onInitPayment: (String, (String, String) -> Unit, (String) -> Unit) -> Unit,
+    onInitPayment: (String, String?, () -> Unit, (String, String) -> Unit, (String) -> Unit) -> Unit,
     onPreviewPayment: (String, (com.silent.vpn.data.PaymentPreview) -> Unit, (String) -> Unit) -> Unit,
     paymentState: com.silent.vpn.PaymentUiState = com.silent.vpn.PaymentUiState.IDLE,
     shopPlans: List<com.silent.vpn.MainViewModel.ShopPlanUi> = emptyList(),
@@ -1081,7 +1089,7 @@ private fun MenuSubscription(
     paymentBusyPlan: String?,
     onRefreshShopPlans: () -> Unit,
     onBack: () -> Unit,
-    onInitPayment: (String, (String, String) -> Unit, (String) -> Unit) -> Unit,
+    onInitPayment: (String, String?, () -> Unit, (String, String) -> Unit, (String) -> Unit) -> Unit,
     onPreviewPayment: (String, (com.silent.vpn.data.PaymentPreview) -> Unit, (String) -> Unit) -> Unit,
     paymentState: com.silent.vpn.PaymentUiState,
     onStartPaymentPoll: (String) -> Unit,
@@ -1101,9 +1109,16 @@ private fun MenuSubscription(
     val red = Color(0xFFEF4444)
     val uiPaymentState = paymentState
     var showShop by remember { mutableStateOf(false) }
-    var renewalPreview by remember { mutableStateOf<Pair<String, com.silent.vpn.data.PaymentPreview>?>(null) }
+    var renewalPreview by remember(profile?.id) { mutableStateOf<Pair<String, com.silent.vpn.data.PaymentPreview>?>(null) }
+    var paymentChoicePlan by remember(profile?.id) { mutableStateOf<String?>(null) }
     val unlimitedLike = profile?.is_admin == true || profile?.subscription?.plan_type in listOf("unlimited", "test")
-    fun pay(plan: String) = onInitPayment(plan, { url, label -> onOpenUrl(url); onStartPaymentPoll(label) }, onShowError)
+    fun pay(plan: String, provider: String? = null) = onInitPayment(
+        plan,
+        provider,
+        { paymentChoicePlan = plan },
+        { url, label -> onOpenUrl(url); onStartPaymentPoll(label) },
+        onShowError,
+    )
     val plansAll = shopPlans.ifEmpty {
         listOf(
             com.silent.vpn.MainViewModel.ShopPlanUi("monthly", "Месяц", "199 ₽", 3),
@@ -1399,6 +1414,81 @@ private fun MenuSubscription(
                 }
             },
             dismissButton = { TvTextButton(onClick = { renewalPreview = null; onResetPaymentState() }) { Text("Отмена") } },
+        )
+    }
+    paymentChoicePlan?.let { plan ->
+        val dismiss = { paymentChoicePlan = null; onResetPaymentState() }
+        fun select(provider: String) {
+            if (paymentChoicePlan != plan) return
+            paymentChoicePlan = null
+            pay(plan, provider)
+        }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("Способ оплаты") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PaymentMethodButton(
+                        label = "ЮMoney и карты",
+                        icon = Icons.Filled.CreditCard,
+                        accent = Color(0xFF7040BE),
+                        modifier = Modifier.tvRequestFocusOnOpen(requestKey = plan).tvConsumeFocusUp(),
+                        onClick = { select("yumoney") },
+                    )
+                    PaymentMethodButton(
+                        label = "СБП и криптовалюта",
+                        icon = Icons.Filled.QrCode2,
+                        accent = Color(0xFF097461),
+                        onClick = { select("rollypay") },
+                    )
+                }
+            },
+            confirmButton = { TvTextButton(onClick = dismiss) { Text("Отмена") } },
+        )
+    }
+}
+
+@Composable
+private fun PaymentMethodButton(
+    label: String,
+    icon: ImageVector,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 68.dp)
+            .clip(shape)
+            .background(colors.surfaceContainerHigh)
+            .border(1.dp, colors.outlineVariant, shape)
+            .semantics { role = Role.Button }
+            .tvClickable(cornerRadius = 16.dp, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier.size(42.dp).background(accent, RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(23.dp))
+        }
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurface,
+        )
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
         )
     }
 }

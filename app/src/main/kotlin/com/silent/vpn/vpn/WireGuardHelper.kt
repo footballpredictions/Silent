@@ -180,7 +180,8 @@ class WireGuardHelper(context: Context) {
             ensureGoBackendServiceStarted()
 
             // Пресет «Как на сервере» ничего не подменяет — wg_dns приходит с сервера.
-            val preferredDns = DnsSettings.override(appContext)
+            val usesServerPaymentDns = isBootstrap && WdttTunnelManager.lastParams()?.deviceId?.startsWith("boot:pay:") == true
+            val preferredDns = if (usesServerPaymentDns) null else DnsSettings.override(appContext)
             var configToApply = if (preferredDns != null) {
                 DebugLog.i(TAG, "DNS preset applied: $preferredDns")
                 patchDnsServers(configString, preferredDns)

@@ -304,7 +304,9 @@ data class ThemeData(
     val skip_email_confirmation: Boolean = false,
 )
 
-data class PaymentInitRequest(val plan_type: String, val promo_code: String? = null)
+data class PaymentInitRequest(val plan_type: String, val promo_code: String? = null, val provider: String? = null)
+data class PaymentVpnLeaseRequest(val device_fingerprint: String, val resume_only: Boolean)
+data class PaymentVpnLeaseResponse(val device_ref: String, val remaining_seconds: Long)
 data class PaymentPreview(
     val amount: Double, val expires_at: String, val message: String,
     val calculated_at: String? = null,
@@ -320,7 +322,10 @@ data class PaymentPreview(
         age in 0..300_000L
     }.getOrDefault(false)
 }
-data class PaymentProviderResponse(val provider: String = "yumoney")
+data class PaymentProviderResponse(val provider: String = "yumoney", val providers: List<String>? = null) {
+    val offersChoice: Boolean
+        get() = providers?.let { "yumoney" in it && "rollypay" in it } == true
+}
 data class PaymentResponse(val url: String, val wallet: String, val label: String, val amount: Double)
 data class PaymentStatusResponse(val label: String, val status: String, val plan_type: String, val amount: Double,
                                  val subscription_applied: Boolean? = null)
@@ -439,6 +444,9 @@ interface SilentApi {
 
     @POST("api/payments/init")
     suspend fun initPayment(@Body req: PaymentInitRequest): Response<PaymentResponse>
+
+    @POST("api/payments/vpn-lease")
+    suspend fun paymentVpnLease(@Body req: PaymentVpnLeaseRequest): Response<PaymentVpnLeaseResponse>
 
     @POST("api/payments/preview")
     suspend fun previewPayment(@Body req: PaymentInitRequest): Response<PaymentPreview>

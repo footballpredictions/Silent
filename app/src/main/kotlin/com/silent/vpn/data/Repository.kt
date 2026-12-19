@@ -148,6 +148,7 @@ class SilentRepository @Inject constructor(
         const val PREF_SYNC_PROFILE_REV = "config_sync_profile_rev"
         const val PREF_EPHEMERAL_SYNC_LAST_MS = "ephemeral_sync_last_ms"
         const val PREF_PENDING_PAYMENT_LABEL = "pending_payment_label"
+        private const val PREF_PAYMENT_VPN_DEADLINE = "payment_vpn_deadline"
         private const val PREF_PAYMENT_MAIN_CONFIG = "payment_main_config"
         private const val PREF_ROLLYPAY_NETWORK = "rollypay_network"
         private const val PREF_ROLLYPAY_EXIT = "rollypay_exit"
@@ -1149,6 +1150,10 @@ class SilentRepository @Inject constructor(
     fun getPendingPaymentLabel(): String =
         prefs.getString(PREF_PENDING_PAYMENT_LABEL, "")?.trim().orEmpty()
 
+    internal var paymentVpnDeadlineMs: Long
+        get() = prefs.getLong(PREF_PAYMENT_VPN_DEADLINE, 0L)
+        set(value) { prefs.edit().putLong(PREF_PAYMENT_VPN_DEADLINE, value).apply() }
+
     fun lastRollyPayExit(networkHandle: Long): String? =
         prefs.getString(PREF_ROLLYPAY_EXIT, null)?.takeIf {
             prefs.getLong(PREF_ROLLYPAY_NETWORK, 0) == networkHandle
@@ -1175,7 +1180,7 @@ class SilentRepository @Inject constructor(
     }
 
     fun clearPendingPaymentLabel() {
-        prefs.edit().remove(PREF_PENDING_PAYMENT_LABEL).apply()
+        prefs.edit().remove(PREF_PENDING_PAYMENT_LABEL).remove(PREF_PAYMENT_VPN_DEADLINE).apply()
     }
 
     fun saveCachedProfile(profile: UserProfile) {

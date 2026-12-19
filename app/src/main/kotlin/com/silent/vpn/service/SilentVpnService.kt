@@ -39,6 +39,7 @@ import com.silent.vpn.util.SessionTrace
 import com.silent.vpn.vk.HashParser
 import com.silent.vpn.vpn.BrowserScopedTunnel
 import com.silent.vpn.policy.TunnelDataWatch
+import com.silent.vpn.policy.PaymentVpnLifetime
 import com.silent.vpn.vpn.TunnelApiProxy
 import com.silent.vpn.vpn.VpnNetworkHelper
 import com.silent.vpn.vpn.WdttTunnelManager
@@ -57,6 +58,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -102,6 +105,9 @@ class SilentVpnService : Service() {
         const val ACTION_EXTERNAL_REVOKED = "com.silent.vpn.EXTERNAL_REVOKED"
         const val EXTRA_CONFIG = "vpn_config_json"
         const val EXTRA_IS_BOOTSTRAP = "is_bootstrap"
+        const val EXTRA_PAYMENT_DEADLINE = "payment_vpn_deadline"
+        private val _paymentVpnExpired = MutableSharedFlow<Long>(extraBufferCapacity = 1)
+        internal val paymentVpnExpired = _paymentVpnExpired.asSharedFlow()
         /** CONNECT с QS-плитки — полный сброс транспорта перед стартом. */
         const val EXTRA_FROM_TILE = "from_tile"
         /** Подписка отозвана: не поднимать WG из кеша, ждать GETCONF. */
@@ -116,6 +122,8 @@ class SilentVpnService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var paymentExpiryJob: Job? = null
+    private var paymentExpiryWakeLock: PowerManager.WakeLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private val tunnelWake = TunnelWakeController(object : TunnelWakeController.Lock {
         override val isHeld: Boolean get() = wakeLock?.isHeld == true
@@ -362,6 +370,16 @@ class SilentVpnService : Service() {
                     VpnTileHelper.requestUpdate(this)
                     return START_STICKY
                 }
+                val bootstrap = intent.getBooleanExtra(EXTRA_IS_BOOTSTRAP, false)
+                if (bootstrap && config.optBoolean("payment_tunnel", false)) {
+                    val deadline = intent.getLongExtra(EXTRA_PAYMENT_DEADLINE, 0L)
+                    if (!schedulePaymentExpiry(deadline)) {
+                        stopSelf(startId)
+                        return START_NOT_STICKY
+                    }
+                } else {
+                    cancelPaymentExpiry()
+                }
                 SessionTrace.enter(
                     "SilentVpnService.CONNECT",
                     "device=${config.optString("device_id").take(8)}",
@@ -396,7 +414,7 @@ class SilentVpnService : Service() {
                     connect(
                         configJson,
                         config,
-                        intent.getBooleanExtra(EXTRA_IS_BOOTSTRAP, false),
+                        bootstrap,
                         intent.getBooleanExtra(EXTRA_REQUIRE_GETCONF, false),
                     )
                 } catch (e: Exception) {
@@ -611,7 +629,33 @@ class SilentVpnService : Service() {
         }
     }
 
-    private fun disconnect() {
+    private fun schedulePaymentExpiry(deadline: Long): Boolean {
+        cancelPaymentExpiry()
+        val remaining = PaymentVpnLifetime.remaining(SystemClock.elapsedRealtime(), deadline)
+        if (remaining == 0L) return false
+        val keepAwake = (getSystemService(POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "silent:payment_deadline")
+            .apply { setReferenceCounted(false) }
+        keepAwake.acquire(remaining + 1_000L)
+        paymentExpiryWakeLock = keepAwake
+        paymentExpiryJob = scope.launch {
+            delay(PaymentVpnLifetime.remaining(SystemClock.elapsedRealtime(), deadline))
+            DebugLog.i("VpnService", "Payment VPN: time limit reached")
+            disconnect(notifyBackend = false)
+            _paymentVpnExpired.tryEmit(deadline)
+        }
+        return true
+    }
+
+    private fun cancelPaymentExpiry() {
+        paymentExpiryJob?.cancel()
+        paymentExpiryJob = null
+        paymentExpiryWakeLock?.takeIf { it.isHeld }?.release()
+        paymentExpiryWakeLock = null
+    }
+
+    private fun disconnect(notifyBackend: Boolean = true) {
+        cancelPaymentExpiry()
         if (!isRunning && !WdttTunnelManager.running.value) {
             VpnTileHelper.requestUpdate(this)
             stopSelf()
@@ -666,7 +710,7 @@ class SilentVpnService : Service() {
                     applicationContext,
                     AppEntryPoint::class.java,
                 ).silentRepository()
-                val notifyJob = if (repo.isLoggedIn() && WdttTunnelManager.tunnelReady.value) {
+                val notifyJob = if (notifyBackend && repo.isLoggedIn() && WdttTunnelManager.tunnelReady.value) {
                     async {
                         runCatching { VpnBackendSync.notifyDisconnect(this@SilentVpnService) }
                     }
@@ -1676,6 +1720,7 @@ class SilentVpnService : Service() {
 
     /** Как stopTunnel() в reference TunnelService. */
     private fun stopTunnelLocal(awaitStop: Boolean = false, stopService: Boolean = true) {
+        cancelPaymentExpiry()
         disconnectEpoch++
         disconnectJob?.cancel()
         transportWatchdogJob?.cancel()

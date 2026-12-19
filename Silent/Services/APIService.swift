@@ -282,10 +282,35 @@ class APIService: ObservableObject {
         try await request("api/payments/plans?all=1", auth: false)
     }
 
+    struct PaymentOptions: Decodable { let provider: String; let providers: [String]? }
+
+    func paymentOptions(base: String? = nil) async throws -> PaymentOptions {
+        if let base {
+            let data = try await requestOnce("api/payments/provider", method: "GET", body: nil,
+                auth: false, base: base, allowRefresh: false, verifyTLS: true, timeout: 4)
+            return try JSONDecoder().decode(PaymentOptions.self, from: data)
+        }
+        return try await request("api/payments/provider", auth: false)
+    }
+
     func paymentProvider() async -> String {
-        struct Body: Decodable { let provider: String? }
-        let body: Body? = try? await request("api/payments/provider", auth: false)
-        return body?.provider == "rollypay" ? "rollypay" : "yumoney"
+        (try? await paymentOptions().provider) == "rollypay" ? "rollypay" : "yumoney"
+    }
+
+    struct PaymentLease: Decodable { let device_ref: String; let remaining_seconds: Int }
+
+    func paymentLease(base: String) async throws -> PaymentLease? {
+        struct Req: Encodable { let device_fingerprint: String; let resume_only = false }
+        do {
+            let data = try await requestOnce("api/payments/vpn-lease", method: "POST",
+                body: Req(device_fingerprint: deviceFingerprint), auth: true, base: base,
+                allowRefresh: true, verifyTLS: true, timeout: 4, preserveServerError: true, refreshOnSameBase: true)
+            let lease = try JSONDecoder().decode(PaymentLease.self, from: data)
+            guard lease.device_ref.hasPrefix("boot:pay:"), (1...120).contains(lease.remaining_seconds) else {
+                throw APIError.server("Сервер не подтвердил доступ к оплате")
+            }
+            return lease
+        } catch APIError.http(404, _) { return nil }
     }
 
     func bootstrapConfig(hash: String, onAttempt: (String) -> Void) async throws -> VpnConfig {
@@ -403,11 +428,11 @@ class APIService: ObservableObject {
                                    allowRefresh: false, verifyTLS: true, timeout: 2, accessOverride: access)
     }
 
-    func initPayment(plan: String, promo: String? = nil, base: String) async throws -> PaymentResponse {
-        struct Req: Encodable { let plan_type: String; let promo_code: String? }
+    func initPayment(plan: String, promo: String? = nil, base: String, provider: String? = nil) async throws -> PaymentResponse {
+        struct Req: Encodable { let plan_type: String; let promo_code: String?; let provider: String? }
         // Creating a payment is a write. Do not replay it on another API base
         // when the first response times out after the backend may have committed.
-        let data = try await requestOnce("api/payments/init", method: "POST", body: Req(plan_type: plan, promo_code: promo),
+        let data = try await requestOnce("api/payments/init", method: "POST", body: Req(plan_type: plan, promo_code: promo, provider: provider),
                                          auth: true, base: base, allowRefresh: false, verifyTLS: true, preserveServerError: true)
         return try JSONDecoder().decode(PaymentResponse.self, from: data)
     }

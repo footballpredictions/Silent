@@ -46,7 +46,7 @@ enum BootstrapLaunch {
         return TunnelConfig(deviceId: "boot:\(fingerprint)", serverIP: hosts[cell], serverPort: 56000,
                             password: password, hashes: [hash], workers: 3, address: "",
                             dns: payment ? paymentDNS : (registrationRouting ? RegistrationTunnelRoute.internetDNS : []), mtu: 1200,
-                            excludeCIDRs: [], bootstrapDuration: payment ? 300 : duration,
+                            excludeCIDRs: [], bootstrapDuration: payment ? 120 : duration,
                             paymentRouting: payment ? true : nil, registrationRouting: registrationRouting ? true : nil)
     }
 }

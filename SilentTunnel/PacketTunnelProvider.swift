@@ -206,7 +206,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private func scheduleBootstrapExpiry(_ duration: Int?, payment: Bool) {
         bootstrapExpiry?.cancel()
         bootstrapDeadline = nil
-        guard let duration, (1...(payment ? 300 : RegistrationTunnelRoute.duration)).contains(duration) else { return }
+        guard let duration, (1...(payment ? 120 : RegistrationTunnelRoute.duration)).contains(duration) else { return }
         let deadline = Date().addingTimeInterval(TimeInterval(duration))
         bootstrapDeadline = deadline
         bootstrapExpiry = Task { [weak self] in

@@ -53,6 +53,7 @@ final class MainViewModel: ObservableObject {
 
     @Published var plans: [ShopPlan] = []
     @Published var paymentProvider = "yumoney"
+    @Published var paymentChoicePlan: String?
     @Published var tier = 3
     @Published var payment: PaymentUi = .idle
     @Published var busyPlan: String?
@@ -1176,7 +1177,7 @@ final class MainViewModel: ObservableObject {
         }
     }
 
-    func buy(_ planId: String) async {
+    func buy(_ planId: String, provider: String? = nil) async {
         guard busyPlan == nil, paymentTask == nil, !paymentCleanupActive, !vpnActionInProgress, payment != .waiting,
               vpnState == .connected || vpnState == .disconnected, let account = profile?.id else { return }
         busyPlan = planId
@@ -1186,15 +1187,39 @@ final class MainViewModel: ObservableObject {
         tunnelRecovery?.cancel()
         let task = Task<Void, Never> { [weak self] in
             guard let self else { return }
-            await self.openPayment(planId, account: account)
+            await self.openPayment(planId, account: account, provider: provider)
         }
         paymentTask = task
         await task.value
     }
 
-    private func openPayment(_ planId: String, account: String) async {
+    private func openPayment(_ planId: String, account: String, provider: String?) async {
         defer { busyPlan = nil; paymentTask = nil }
         do {
+            if let provider {
+                if paymentProvider != provider { preparedPaymentRoute = nil }
+                paymentProvider = provider
+                paymentChoicePlan = nil
+            } else {
+                let options: APIService.PaymentOptions
+                if let direct = try? await api.paymentOptions() {
+                    options = direct
+                } else {
+                    let route = try await preparePaymentRoute(planId)
+                    options = try await api.paymentOptions(base: route.base)
+                    if let connection = vpn.connectionIdentity {
+                        preparedPaymentRoute = PaymentRouteReservation(account: account, plan: planId,
+                            connection: connection, expires: Date().addingTimeInterval(60), value: route)
+                    }
+                }
+                if options.providers?.contains("yumoney") == true && options.providers?.contains("rollypay") == true {
+                    paymentChoicePlan = planId
+                    payment = .idle
+                    return
+                }
+                if paymentProvider != options.provider { preparedPaymentRoute = nil }
+                paymentProvider = options.provider
+            }
             let route: (base: String, preview: PaymentPreview)
             if let ready = preparedPaymentRoute?.reuse(account: account, plan: planId, connection: vpn.connectionIdentity) {
                 route = ready
@@ -1207,7 +1232,16 @@ final class MainViewModel: ObservableObject {
             try Task.checkCancellation()
             guard profile?.id == account else { throw CancellationError() }
             guard (vpn.state == .connected) == (base == PublicApiFailover.tunnelAPI) else { throw APIError.network }
-            let res = try await api.initPayment(plan: planId, base: base)
+            if paymentTunnelActive, var config = AppIdentity.readTunnelConfig(), config.paymentRouting == true,
+               !config.deviceId.hasPrefix("boot:pay:"), let lease = try await api.paymentLease(base: base) {
+                config.deviceId = lease.device_ref
+                config.bootstrapDuration = min(config.bootstrapDuration ?? 120, lease.remaining_seconds)
+                await vpn.disconnect()
+                try Task.checkCancellation()
+                try await vpn.connect(config, timeout: 48)
+                try await api.checkTunnelGateway()
+            }
+            let res = try await api.initPayment(plan: planId, base: base, provider: provider)
             try Task.checkCancellation()
             guard let url = URL(string: res.url), PaymentRoute.isCheckoutURL(url) else {
                 throw APIError.server("Не удалось получить ссылку на оплату")
@@ -1481,6 +1515,13 @@ final class MainViewModel: ObservableObject {
         guard renewalPlan != nil else { return }
         renewalPlan = nil
         renewalPreview = nil
+        preparedPaymentRoute = nil
+        if paymentTask == nil { Task { await releasePaymentTunnel() } }
+    }
+
+    func cancelPaymentChoice() {
+        guard paymentChoicePlan != nil else { return }
+        paymentChoicePlan = nil
         preparedPaymentRoute = nil
         if paymentTask == nil { Task { await releasePaymentTunnel() } }
     }

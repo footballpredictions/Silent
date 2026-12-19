@@ -108,7 +108,7 @@ private struct SubscriptionPage: View {
                             }
                             .disabled(vm.busyPlan != nil)
                         }
-                        Text("Оплата откроется в браузере (YuMoney). После оплаты вернитесь в приложение.")
+                        Text("Оплата откроется в браузере. После оплаты вернитесь в приложение.")
                             .font(.footnote).foregroundColor(p.fg.opacity(0.65))
                     }
                 }
@@ -116,7 +116,18 @@ private struct SubscriptionPage: View {
             .padding(16)
         }
         .task { await vm.loadPlans() }
-        .onDisappear { vm.showSubscriptionShop = false; vm.cancelRenewalPayment() }
+        .onDisappear { vm.showSubscriptionShop = false; vm.cancelRenewalPayment(); vm.cancelPaymentChoice() }
+        .confirmationDialog("Способ оплаты", isPresented: Binding(
+            get: { vm.paymentChoicePlan != nil }, set: { if !$0 && vm.paymentChoicePlan != nil { vm.cancelPaymentChoice() } }
+        ), titleVisibility: .visible) {
+            Button("ЮMoney и карты") {
+                if let plan = vm.paymentChoicePlan { vm.paymentChoicePlan = nil; Task { await vm.buy(plan, provider: "yumoney") } }
+            }
+            Button("СБП и криптовалюта") {
+                if let plan = vm.paymentChoicePlan { vm.paymentChoicePlan = nil; Task { await vm.buy(plan, provider: "rollypay") } }
+            }
+            Button("Отмена", role: .cancel) { vm.cancelPaymentChoice() }
+        }
         .alert(theme?.subscription_renewal_title ?? "Продление подписки", isPresented: Binding(
             get: { vm.renewalPreview != nil }, set: { if !$0 { vm.renewalPreview = nil } }
         )) {

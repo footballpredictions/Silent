@@ -182,7 +182,7 @@ func (a *Agent) serveAPI(w http.ResponseWriter, r *http.Request) {
 		a.serveVK(w, r)
 		return
 	}
-	methods := map[string]string{"status": "GET", "theme": "GET", "login": "POST", "register": "POST", "forgot": "POST", "profile": "GET", "referral": "GET", "servers": "GET", "server": "POST", "pay": "POST", "pay-preview": "POST", "pay-status": "POST", "promo": "POST", "connect": "POST", "disconnect": "POST", "logout": "POST", "log": "GET", "log-clear": "POST", "update-check": "GET", "update-status": "GET", "update-start": "POST", "prepare": "POST", "prepare-status": "GET", "prepare-cancel": "POST", "gate": "POST", "vk-wait": "GET"}
+	methods := map[string]string{"status": "GET", "theme": "GET", "login": "POST", "register": "POST", "forgot": "POST", "profile": "GET", "referral": "GET", "servers": "GET", "server": "POST", "pay": "POST", "pay-preview": "POST", "pay-provider": "GET", "pay-status": "POST", "promo": "POST", "connect": "POST", "disconnect": "POST", "logout": "POST", "log": "GET", "log-clear": "POST", "update-check": "GET", "update-status": "GET", "update-start": "POST", "prepare": "POST", "prepare-status": "GET", "prepare-cancel": "POST", "gate": "POST", "vk-wait": "GET"}
 	method, exists := methods[op]
 	if op == "device-rename" || op == "device-delete" {
 		method, exists = "POST", true
@@ -358,6 +358,8 @@ func (a *Agent) serveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	case "pay":
 		v, err = a.initPayment(ctx, body)
+	case "pay-provider":
+		v, err = a.call(ctx, "GET", "/api/payments/provider", nil)
 	default:
 		paths := map[string]string{"theme": "/api/vpn/theme", "register": "/api/auth/register", "forgot": "/api/auth/forgot-password", "profile": "/api/users/me", "referral": "/api/users/me/referral", "promo": "/api/payments/promo/check", "servers": "/api/vpn/servers?fingerprint=" + a.fpQuery() + "&app_version=" + version, "pay-preview": "/api/payments/preview", "server": "/api/vpn/servers/select"}
 		path := paths[op]

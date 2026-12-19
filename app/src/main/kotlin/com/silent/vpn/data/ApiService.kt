@@ -212,47 +212,6 @@ data class VpnServersResponse(
 )
 data class DisconnectRequest(val device_fingerprint: String)
 
-data class OlcrtcProviderPublic(
-    val enabled: Boolean = false,
-    val room: String = "",
-    val transport: String = "datachannel",
-    val room_slot_id: String = "",
-    val room_db_id: String = "",
-    val rooms_count: Int = 0,
-    val denied: Boolean = false,
-    /** WB Stream account JWT — без него guest getToken → 403 */
-    val auth_token: String = "",
-)
-
-data class OlcrtcPublicConfig(
-    val enabled: Boolean = false,
-    val crypto_key: String = "",
-    val socks_host: String = "127.0.0.1",
-    val socks_port: Int = 8808,
-    val assigned_slot: String = "",
-    val device_type: String = "",
-    val jitsi_https_proxy: String = "",
-    val pool_denied: Boolean = false,
-    val pool_denied_detail: String = "",
-    val providers: Map<String, OlcrtcProviderPublic> = emptyMap(),
-)
-
-data class OlcrtcHeartbeatRequest(
-    val room_db_id: String = "",
-    val fingerprint: String = "",
-    val provider: String = "",
-    val device_type: String = "android",
-    val online: Boolean = true,
-)
-
-data class OlcrtcRoomFailureRequest(
-    val room_db_id: String = "",
-    val fingerprint: String = "",
-    val provider: String = "",
-    val device_type: String = "android",
-    val detail: String = "",
-)
-
 data class ThemeData(
     val primary_color: String = "#000000",
     val background_color: String = "#FFFFFF",
@@ -453,19 +412,6 @@ interface SilentApi {
 
     @GET("api/vpn/theme")
     suspend fun getTheme(): Response<ThemeData>
-
-    @GET("api/vpn/olcrtc2-config")
-    suspend fun getOlcrtcConfig(
-        @Query("device_type") deviceType: String,
-        @Query("fingerprint") fingerprint: String,
-        @Query("provider") provider: String = "",
-    ): Response<OlcrtcPublicConfig>
-
-    @POST("api/vpn/olcrtc2-heartbeat")
-    suspend fun olcrtcHeartbeat(@Body req: OlcrtcHeartbeatRequest): Response<Map<String, Any>>
-
-    @POST("api/vpn/olcrtc2-room-failure")
-    suspend fun olcrtcRoomFailure(@Body req: OlcrtcRoomFailureRequest): Response<Map<String, Any>>
 
     @POST("api/vpn/device/register")
     suspend fun registerDevice(@Body req: DeviceRegisterRequest): Response<VpnConfig>

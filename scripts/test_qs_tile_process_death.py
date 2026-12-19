@@ -53,8 +53,9 @@ $b.Dispose()
 def state():
  if sdk<=28:return visual_state()
  dump=shell('dumpsys','activity','service','com.android.systemui/.SystemUIService')
+ # Android 12 prints "CustomTile:" and its State on separate lines.
  for line in dump.splitlines():
-  if 'CustomTile:' in line and ('SilentVpnTileService' in line or 'label=Silent VPN' in line):
+  if ('CustomTile:' in line or 'State[' in line) and ('SilentVpnTileService' in line or 'label=Silent VPN' in line):
    match=re.search(r'\bstate=(\d+)',line)
    if match:return int(match[1])
  return None
@@ -89,7 +90,13 @@ try:
  pid=shell('pidof',package)
  assert re.fullmatch(r'\d+',pid),pid
  record['killed_owner_pid']=int(pid)
- shell('run-as',package,'kill','-9',pid)
+ # Some emulator images deny signals from run-as. The unbound app is in
+ # the background, so ActivityManager can kill it without force-stopping it.
+ shell('am','kill','--user','current',package)
+ deadline=time.monotonic()+5
+ while pid in command('shell',f'pidof {package} || true').split():
+  assert time.monotonic()<deadline,'The tile owner did not exit'
+  time.sleep(.2)
  shell('cmd','statusbar','expand-settings')
  final,history=wait_state(1,12)
  record.update(after_death=final,observed_after_death=history,inactive_after_reopening=final==1)

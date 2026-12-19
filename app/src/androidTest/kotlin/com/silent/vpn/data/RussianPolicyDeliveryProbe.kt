@@ -33,7 +33,7 @@ class RussianPolicyDeliveryProbe {
         assumeTrue(InstrumentationRegistry.getArguments().getString("policyDeliveryProbe") == "true")
         assumeTrue(Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        check(!WdttTunnelManager.running.value && !OlcrtcTunnelManager.running.value && !BrowserScopedTunnel.isRunning())
+        check(!WdttTunnelManager.running.value && !BrowserScopedTunnel.isRunning())
         assertNull("Only the owned emulator may grant VPN access", VpnService.prepare(context))
         val prefs = SilentPrefs.open(context)
         val key = "russian_routing_policy_v1"

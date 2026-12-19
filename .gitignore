@@ -23,12 +23,13 @@ keystore/*
 
 # Logs
 *.log
+__pycache__/
 
-# Native libs (собираются локально / CI: libclient, libsite-router, libolcrtc, libhev-socks5-tunnel)
+# Native libs (собираются локально / CI: libclient, libsite-router)
 app/src/main/jniLibs/
 app/src/transportLab/jniLibs/
 
-# Legacy olcrtc binaries in assets (используем jniLibs/libolcrtc.so)
+# Старые библиотеки не должны попасть в APK.
 app/src/main/assets/olcrtc/
 
 # OS

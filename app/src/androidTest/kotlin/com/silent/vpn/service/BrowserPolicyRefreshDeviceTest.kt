@@ -24,7 +24,7 @@ class BrowserPolicyRefreshDeviceTest {
     @Test fun backgroundAddressRefreshPreservesWireGuardAndTun() {
         assumeTrue(Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        check(!WdttTunnelManager.running.value && !OlcrtcTunnelManager.running.value && !BrowserScopedTunnel.isRunning())
+        check(!WdttTunnelManager.running.value && !BrowserScopedTunnel.isRunning())
         assertNull("Grant ACTIVATE_VPN only on the disposable emulator", VpnService.prepare(context))
         val excluded = SiteBypassRoutes.complementCidrs(listOf(Ipv4Cidr(0xc6120000L, 15))).map { it.toString() }
         val config = Config.parse(ByteArrayInputStream("""

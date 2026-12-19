@@ -6,7 +6,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silent.vpn.policy.NetworkRecoveryPolicy
 import com.silent.vpn.test.NetworkAssumptions
+import com.silent.vpn.vpn.VpnNetworkHelper
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -57,5 +60,37 @@ class NetworkRecoveryDeviceTest {
             ),
         )
         org.junit.Assert.assertFalse(skip)
+    }
+
+    @Test
+    fun transportSwitchWifiCell_mapsToPreferredNetwork() {
+        val toMobile = NetworkRecoveryPolicy.wifiCellTransportTarget("wifi", "cell")
+        val toWifi = NetworkRecoveryPolicy.wifiCellTransportTarget("cell", "wifi")
+        assertEquals("mobile", toMobile)
+        assertEquals("wifi", toWifi)
+        assertEquals("cell", NetworkRecoveryPolicy.preferTransportFromReason("transport_switch:$toMobile"))
+        assertEquals("wifi", NetworkRecoveryPolicy.preferTransportFromReason("transport_switch:$toWifi"))
+    }
+
+    @Test
+    fun liveUnderlyingFingerprint_feedsAwaitPolicy() {
+        NetworkAssumptions.assumeUnderlyingInternet()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fp = VpnNetworkHelper.underlyingTransportFingerprint(context)
+        val validated = VpnNetworkHelper.hasUnderlyingInternet(context)
+        val any = VpnNetworkHelper.hasAnyUnderlyingInternet(context)
+        assertTrue(fp.isNotEmpty())
+        assertTrue(
+            NetworkRecoveryPolicy.shouldAcceptUnderlyingReady(
+                NetworkRecoveryPolicy.UnderlyingReadySample(
+                    elapsedMs = 5_000L,
+                    fingerprint = fp,
+                    validated = validated,
+                    anyInternet = any,
+                    preferTransport = if (fp == "cell") "cell" else "wifi",
+                    preferHoldMs = 3_500L,
+                ),
+            ),
+        )
     }
 }

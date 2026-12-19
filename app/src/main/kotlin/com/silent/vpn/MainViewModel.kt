@@ -52,7 +52,6 @@ import com.silent.vpn.policy.BootstrapOverlayPolicy
 import com.silent.vpn.policy.ConfigSyncSkipPolicy
 import com.silent.vpn.policy.ConnectConfigFetchPolicy
 import com.silent.vpn.policy.EmailConfirmationPolicy
-import com.silent.vpn.policy.OlcrtcSessionPolicy
 import com.silent.vpn.policy.OtaCheckPolicy
 import com.silent.vpn.update.OtaUpdateDiscovery
 import com.silent.vpn.update.OtaCheckGate
@@ -76,7 +75,6 @@ import com.silent.vpn.vpn.TelegramPathWarmup
 import com.silent.vpn.vpn.VpnNetworkHelper
 import com.silent.vpn.vpn.HashFailureReporter
 import com.silent.vpn.vpn.ReachabilityReporter
-import com.silent.vpn.vpn.OlcrtcTunnelManager
 import com.silent.vpn.vpn.WdttTunnelManager
 import com.silent.vpn.sync.MobileSyncLog
 import com.silent.vpn.sync.TunnelSyncResult
@@ -98,7 +96,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -236,8 +233,6 @@ class MainViewModel @Inject constructor(
     /** Дедлайн bootstrap — один на сессию, не сбрасывается при переходе шаг 2 → шаг 1. */
     private var bootstrapDeadlineMs = 0L
     private var silentBootstrapSync = false
-    /** Serialize Apply + connect ensure — иначе второй вызов видит silentBootstrapSync и сразу false. */
-    private val olcrtcConfigEnsureMutex = Mutex()
     private val paymentBootstrapMutex = Mutex()
     private var profilePollJob: Job? = null
     private var vpnProfilePollJob: Job? = null
@@ -361,7 +356,6 @@ class MainViewModel @Inject constructor(
                 repo.saveSyncProfileRev(state.profile)
             }
         }
-        // olcrtc-config не тянем здесь — только login + sync при VK.
     }
 
     private val _updateInfo = MutableStateFlow<UpdateCheckResponse?>(null)
@@ -580,7 +574,7 @@ class MainViewModel @Inject constructor(
             repo.reportReachability(
                 ReachabilityReportRequest(
                     stage = item.stage,
-                    transport = if (repo.isOlcrtcBypass()) "olcrtc" else "udp",
+                    transport = "udp",
                     network_type = repo.reportNetworkType(),
                     carrier = repo.reportCarrier(),
                     server_slot = repo.getPreferredServer(),
@@ -624,10 +618,6 @@ class MainViewModel @Inject constructor(
             restoreCachedThemeToUi()
             syncVpnStateFromSystem()
             restorePaymentBootstrapIfNeeded()
-            DebugLog.i(
-                "MainViewModel",
-                "session restore bypass=${repo.getBypassFamily()} olcrtc=${repo.isOlcrtcBypass()} provider=${repo.getOlcrtcProvider()}",
-            )
             viewModelScope.launch {
                 runCatching { refreshSession() }
                     .onFailure { e ->
@@ -638,24 +628,6 @@ class MainViewModel @Inject constructor(
             // Анимация получает конфиг, не трогая главный экран.
             repo.mergeSavedHashesIntoCachedConfig()
             startConfigSync()
-            // После переустановки APK olcrtc-кеш пуст; раньше прогрев был только на login.
-            // Тот же ephemeral/public путь — без «выйти и зайти».
-            if (repo.isOlcrtcBypass()) {
-                viewModelScope.launch {
-                    val need = listOf("telemost", "wbstream").filter {
-                        repo.getCachedOlcrtcConfigForProvider(it) == null
-                    }
-                    if (need.isEmpty()) return@launch
-                    com.silent.vpn.util.OlcrtcDiag.i(
-                        com.silent.vpn.util.OlcrtcDiag.CFG,
-                        "cold-start warm olcrtc slots=$need (no re-login)",
-                    )
-                    runCatching { ensureOlcrtcConfigApi(appContext, *need.toTypedArray()) }
-                        .onFailure { e ->
-                            DebugLog.w("MainViewModel", "cold-start olcrtc warm: ${e.message}")
-                        }
-                }
-            }
         } else {
             repo.getCachedTheme()?.let { _theme.value = it }
             viewModelScope.launch { loadTheme() }
@@ -824,40 +796,6 @@ class MainViewModel @Inject constructor(
                 }
             }
         }
-        viewModelScope.launch {
-            OlcrtcTunnelManager.tunnelReady.collect { ready ->
-                if (!repo.isOlcrtcBypass()) return@collect
-                if (ready) {
-                    if (_vpnState.value == VpnState.DISCONNECTING) return@collect
-                    DebugLog.i("MainViewModel", "olcrtc tunnel ready")
-                    _vpnState.value = VpnState.CONNECTED
-                    markLocalDeviceOnline()
-                    onVpnTunnelReady()
-                    // olcrtc: API на публичном nip.io, не 10.66.66.1
-                    repo.clearTunnelApiBase()
-                    startOlcrtcHeartbeatLoop()
-                    return@collect
-                }
-                // Peer closed / network recover: сервис ещё жив → CONNECTING, иначе DISCONNECTED.
-                when (_vpnState.value) {
-                    VpnState.CONNECTED -> {
-                        if (SilentVpnService.isRunning) {
-                            DebugLog.w("MainViewModel", "olcrtc ready=false — reconnecting")
-                            _vpnState.value = VpnState.CONNECTING
-                            WdttTunnelManager.logUi(
-                                "olcrtc_ui",
-                                "туннель оборван — переподключение…",
-                                2,
-                            )
-                        } else {
-                            leaveOlcrtcSessionAndStopHeartbeat()
-                            _vpnState.value = VpnState.DISCONNECTED
-                        }
-                    }
-                    else -> Unit
-                }
-            }
-        }
     }
 
     private suspend fun refreshSession() {
@@ -982,17 +920,7 @@ class MainViewModel @Inject constructor(
         clearBootstrapIfServerHashesReady(items)
         repo.mergeSavedHashesIntoCachedConfig()
         clearBootstrapHashAfterLogin()
-        // olcrtc: оба слота (Telemost+WB) пока bootstrap-туннель жив — как 1.0.160 dual-cache.
-        runCatching {
-            repo.ensureBootstrapTunnelApi()
-            val (tm, wb) = repo.prefetchOlcrtcBothProviders()
-            DebugLog.i(
-                "MainViewModel",
-                "login olcrtc-config both tm=$tm wb=$wb selected=${repo.getOlcrtcProvider()}",
-            )
-        }.onFailure { e ->
-            DebugLog.w("MainViewModel", "login olcrtc-config: ${e.message}")
-        }
+        runCatching { repo.ensureBootstrapTunnelApi() }
         // ВАЖНО: тянем профиль напрямую по tunnel-base, пока активен API-overlay.
         // fetchProfileNow() здесь нельзя — он сразу выходит при isApiOverlayActive()==true,
         // поэтому профиль не грузился, и пользователь видел «Включите главный тумблер».
@@ -1002,12 +930,7 @@ class MainViewModel @Inject constructor(
     /** Главный экран только после входа; bootstrap/pre-login остаётся на LOGIN. */
     private fun isMainVpnSessionForUi(): Boolean {
         if (!repo.isLoggedIn() || bootstrapVpnMode) return false
-        // Залипший WDTT bootstrap-флаг после входа не должен кидать на LOGIN при olcrtc.
-        if (WdttTunnelManager.isBootstrapMode() && !repo.isOlcrtcBypass()) return false
-        if (WdttTunnelManager.isBootstrapMode() && repo.isOlcrtcBypass()) {
-            WdttTunnelManager.clearStaleSession()
-        }
-        return true
+        return !WdttTunnelManager.isBootstrapMode()
     }
 
     private fun restoreVpnUiAfterForeground() {
@@ -1958,103 +1881,6 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Public API (queen :443) часто недоступен с LTE и с «битого» Wi‑Fi → olcrtc-config пустой.
-     * Ephemeral VK bootstrap → fetch ТОЛЬКО через 10.66.66.1 → stop (кеш v14 остаётся).
-     * Mutex: Apply и connect не отменяют друг друга через silentBootstrapSync.
-     */
-    suspend fun ensureOlcrtcConfigApi(context: Context, vararg providers: String): Boolean =
-        olcrtcConfigEnsureMutex.withLock {
-            val want = providers
-                .map { com.silent.vpn.policy.OlcrtcSessionPolicy.normalizeProvider(it) }
-                .ifEmpty { listOf(repo.getOlcrtcProvider()) }
-                .distinct()
-            fun allCached(): Boolean = want.all { repo.getCachedOlcrtcConfigForProvider(it) != null }
-            if (allCached()) {
-                com.silent.vpn.util.OlcrtcDiag.i(
-                    com.silent.vpn.util.OlcrtcDiag.CFG,
-                    "ensureApi skip — all cached providers=$want",
-                )
-                return@withLock true
-            }
-            val bootUp = WdttTunnelManager.isBootstrapMode() && WdttTunnelManager.tunnelReady.value
-            val mainUp = repo.isMainVpnTunnelUp()
-            if (bootUp || mainUp) {
-                var any = false
-                for (p in want) {
-                    val cfg = runCatching { repo.fetchOlcrtcConfigTunnelOnly(p) }.getOrNull()
-                    if (cfg?.providers?.get(p)?.room?.isNotBlank() == true) any = true
-                }
-                com.silent.vpn.util.OlcrtcDiag.i(
-                    com.silent.vpn.util.OlcrtcDiag.CFG,
-                    "ensureApi via live tunnel boot=$bootUp main=$mainUp any=$any cached=${allCached()}",
-                )
-                return@withLock any || allCached()
-            }
-            // Wi‑Fi: public assign может быть 20–60с (create room). Короче 45с → false miss.
-            if (!repo.isOnMobileData()) {
-                var any = false
-                for (p in want) {
-                    if (
-                        runCatching {
-                            repo.fetchOlcrtcConfig(
-                                p,
-                                publicConnectSec = 20L,
-                                publicReadSec = 75L,
-                            )
-                        }.getOrNull()?.providers?.get(p)?.room?.isNotBlank() == true
-                    ) {
-                        any = true
-                    }
-                }
-                if (any || allCached()) {
-                    com.silent.vpn.util.OlcrtcDiag.i(
-                        com.silent.vpn.util.OlcrtcDiag.CFG,
-                        "ensureApi direct public ok any=$any cached=${allCached()}",
-                    )
-                    return@withLock true
-                }
-                com.silent.vpn.util.OlcrtcDiag.w(
-                    com.silent.vpn.util.OlcrtcDiag.CFG,
-                    "WiFi public miss → ephemeral for olcrtc-config providers=$want",
-                )
-            } else {
-                com.silent.vpn.util.OlcrtcDiag.w(
-                    com.silent.vpn.util.OlcrtcDiag.CFG,
-                    "LTE: ephemeral bootstrap for olcrtc-config providers=$want",
-                )
-            }
-            val ok = runEphemeralApiBootstrap(context, force = true) {
-                repo.ensureBootstrapTunnelApi()
-                var got = false
-                for (p in want) {
-                    val cfg = repo.fetchOlcrtcConfigTunnelOnly(p)
-                    com.silent.vpn.util.OlcrtcDiag.i(
-                        com.silent.vpn.util.OlcrtcDiag.CFG,
-                        "ephemeral tunnel-only $p room=${cfg?.providers?.get(p)?.room?.take(28)}",
-                    )
-                    if (cfg?.providers?.get(p)?.room?.isNotBlank() == true) got = true
-                }
-                got
-            }
-            com.silent.vpn.util.OlcrtcDiag.i(
-                com.silent.vpn.util.OlcrtcDiag.CFG,
-                "ephemeral olcrtc-config ok=$ok mobile=${repo.isOnMobileData()} " +
-                    "tm=${repo.getCachedOlcrtcConfigForProvider("telemost") != null} " +
-                    "wb=${repo.getCachedOlcrtcConfigForProvider("wbstream") != null}",
-            )
-            ok || allCached()
-        }
-
-    /** Apply: остановить connect, иначе CancellationException рвёт ephemeral mid-flight. */
-    fun cancelPendingOlcrtcConnectForApply() {
-        connectJob?.cancel(CancellationException("olcrtc-apply"))
-        connectJob = null
-        if (_vpnState.value == VpnState.CONNECTING) {
-            _vpnState.value = VpnState.DISCONNECTED
-        }
-    }
-
     /** Профиль/подписка через уже поднятый ephemeral tunnel (без повторного routing). */
     private suspend fun ephemeralAccountSync(fp: String): Boolean {
         val tunnel = WdttTunnelManager.tunnelApiBase()
@@ -2484,7 +2310,6 @@ class MainViewModel @Inject constructor(
     suspend fun prefetchConnectConfigAtLaunch(context: Context) {
         connectPrefetchMutex.withLock {
             if (!repo.isLoggedIn()) return
-            if (repo.isOlcrtcBypass()) return
             setLaunchBootstrapProgress(0.08f)
             val onMobile = repo.isOnMobileData()
             if (userOwnsMainVpn() && connectableCachedConfig() != null) {
@@ -2708,10 +2533,6 @@ class MainViewModel @Inject constructor(
     private var resumeProfileJob: Job? = null
     private var connectJob: Job? = null
     private var disconnectJob: Job? = null
-    private var olcrtcHeartbeatJob: Job? = null
-    /** Провайдер/room сессии на момент connect — leave не читает prefs после Apply. */
-    @Volatile private var olcrtcSessionProvider: String? = null
-    @Volatile private var olcrtcSessionRoomDbId: String? = null
     private var logoutJob: Job? = null
     @Volatile private var logoutGeneration = 0
     private var logoutTransitionActive = false
@@ -2859,10 +2680,6 @@ class MainViewModel @Inject constructor(
             if (_vpnState.value == VpnState.CONNECTED && SilentVpnService.isRunning) {
                 markLocalDeviceOnline()
             }
-            // Как в 1.0.160: на VK-сессии olcrtc-слоты не трогаем. `/olcrtc2-config` — это
-            // assign комнат на сервере, а не чтение; на каждом connect это лишний трафик
-            // в туннеле и занятые комнаты у пользователя, который olcrtc не включал.
-            // Слоты дотягиваются в Apply «Вариантов обхода» и перед olcrtc-connect.
         }
     }
 
@@ -4121,7 +3938,6 @@ class MainViewModel @Inject constructor(
             WdttTunnelManager.traceApp("bootstrap_skip", "bootstrap пропущен: уже вошли")
             return
         }
-        // Bootstrap всегда VK/WDTT — olcrtc только для основного VPN после входа.
         if (!isHashReady()) {
             WdttTunnelManager.traceApp("bootstrap_skip", "bootstrap пропущен: нет хеша в сборке", isError = true)
             return
@@ -4377,12 +4193,7 @@ class MainViewModel @Inject constructor(
                 cancelBootstrapSessionTimeout()
                 resetBootstrapDeadline()
 
-                if (SilentVpnService.isRunning || WdttTunnelManager.running.value ||
-                    OlcrtcTunnelManager.running.value
-                ) {
-                    if (repo.isOlcrtcBypass()) {
-                        leaveOlcrtcSessionAndStopHeartbeat()
-                    }
+                if (SilentVpnService.isRunning || WdttTunnelManager.running.value) {
                     context?.let { stopVpnLocally(it) }
                 }
 
@@ -4471,16 +4282,6 @@ class MainViewModel @Inject constructor(
         hashFailureFlushJob?.cancel()
         hashFailureFlushJob = null
         WdttTunnelManager.ensureApiOverlayOff()
-        val leftoverNative = OlcrtcSessionPolicy.shouldHardResetLeftoverNative(
-            vpnServiceRunning = SilentVpnService.isRunning,
-            nativeRunning = OlcrtcTunnelManager.running.value,
-            tunnelReady = OlcrtcTunnelManager.tunnelReady.value,
-        )
-        // Не hardReset только потому что выбран olcrtc: ephemeral/bootstrap stop
-        // иначе убивает уже стартовавший Telemost и стирает комнату.
-        if (leftoverNative && !SilentVpnService.isRunning) {
-            OlcrtcTunnelManager.hardReset("disconnect_leftover")
-        }
         if (SilentVpnService.isRunning) {
             runCatching {
                 val intent = Intent(context, SilentVpnService::class.java).apply {
@@ -4493,7 +4294,7 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    fun connect(context: Context, olcrtcReassignAttempt: Int = 0) {
+    fun connect(context: Context) {
         SessionTrace.enter("MainViewModel.connect", "state=${_vpnState.value}")
         if (!AppIntegrity.ensureOkForVpn(context)) {
             _vpnError.value = AppIntegrity.failMessage()
@@ -4512,26 +4313,9 @@ class MainViewModel @Inject constructor(
             _vpnState.value = VpnState.DISCONNECTED
         }
         if (_vpnState.value == VpnState.CONNECTING || _vpnState.value == VpnState.DISCONNECTING) {
-            val stuckOlcrtc =
-                repo.isOlcrtcBypass() &&
-                    !OlcrtcTunnelManager.tunnelReady.value &&
-                    (
-                        !OlcrtcTunnelManager.lastError.value.isNullOrBlank() ||
-                            (
-                                !OlcrtcTunnelManager.running.value &&
-                                    !OlcrtcTunnelManager.isStarting() &&
-                                    SilentVpnService.isRunning
-                                )
-                        )
-            if (stuckOlcrtc) {
-                DebugLog.w("MainViewModel", "connect: unstick olcrtc CONNECTING after fail")
-                stopVpnLocally(context.applicationContext)
-                _vpnState.value = VpnState.DISCONNECTED
-            } else {
-                DebugLog.i("MainViewModel", "connect ignored: operation in progress")
-                SessionTrace.exit("MainViewModel.connect", "busy")
-                return
-            }
+            DebugLog.i("MainViewModel", "connect ignored: operation in progress")
+            SessionTrace.exit("MainViewModel.connect", "busy")
+            return
         }
         if (!stopPaymentFirst && VpnSessionState.isActive()) {
             SessionTrace.mark("MainViewModel.connect", "attach existing session")
@@ -4557,9 +4341,7 @@ class MainViewModel @Inject constructor(
         getconfConfirmStarted = false
         connectJob = viewModelScope.launch {
             DebugLog.i("MainViewModel", "connect() start")
-            if (!repo.isOlcrtcBypass()) {
-                awaitStartPrefetchForToggleCache()
-            }
+            awaitStartPrefetchForToggleCache()
             // Запасной путь (CALL IN): звонков аккаунта должно быть по числу
             // слотов основного VPN, иначе он наберёт 27 воркеров вместо 63.
             // Аккаунт, привязанный в версии с одним звонком, дополняется здесь.
@@ -4577,7 +4359,7 @@ class MainViewModel @Inject constructor(
             VpnSessionState.resetBackendSync()
             val vpnBeforeConnect = VpnNetworkHelper.connectionVpnHint(context)
             val silentServiceBeforeConnect = SilentVpnService.isRunning &&
-                !WdttTunnelManager.tunnelReady.value && !OlcrtcTunnelManager.tunnelReady.value
+                !WdttTunnelManager.tunnelReady.value
             val logConnectionDiagnostics = {
                 VpnNetworkHelper.logConnectionDiagnostics(context, vpnBeforeConnect, silentServiceBeforeConnect)
             }
@@ -4602,289 +4384,6 @@ class MainViewModel @Inject constructor(
                 val fp = runCatching { repo.getDeviceFingerprint() }.getOrElse {
                     if (repo.hasSessionFingerprint()) throw it
                     repo.startNewSession()
-                }
-
-                // olcrtc: не брать WDTT из кеша — иначе всегда VK.
-                if (repo.isOlcrtcBypass()) {
-                    WdttTunnelManager.traceApp("olcrtc", "connect start provider=${repo.getOlcrtcProvider()}")
-                    if (android.net.VpnService.prepare(context) != null) {
-                        _vpnError.value = "Нужно разрешение VPN"
-                        _vpnState.value = VpnState.DISCONNECTED
-                        return@launch
-                    }
-                    val t0 = SystemClock.elapsedRealtime()
-                    fun olcMs() = SystemClock.elapsedRealtime() - t0
-                    // Кеш / сеть; при miss — ephemeral (Wi‑Fi без :443 и LTE одинаково).
-                    var olc = repo.resolveOlcrtcConfigForConnect()
-                    var provider = repo.getOlcrtcProvider()
-                    var p = olc?.providers?.get(provider)
-                    if (
-                        (olc == null || p == null || p.room.isBlank()) &&
-                        olcrtcReassignAttempt < 2
-                    ) {
-                        com.silent.vpn.util.OlcrtcDiag.w(
-                            com.silent.vpn.util.OlcrtcDiag.CFG,
-                            "connect miss → ensureOlcrtcConfigApi provider=$provider mobile=${repo.isOnMobileData()}",
-                        )
-                        ensureOlcrtcConfigApi(context, provider)
-                        olc = repo.resolveOlcrtcConfigForConnect()
-                        provider = repo.getOlcrtcProvider()
-                        p = olc?.providers?.get(provider)
-                    }
-                    WdttTunnelManager.traceApp(
-                        "olcrtc",
-                        "config resolve ${olcMs()}ms room=${olc?.providers?.get(provider)?.room?.take(24)}",
-                    )
-                    if (p?.denied == true || (olc?.pool_denied == true && p?.room.isNullOrBlank())) {
-                        val msg = olc?.pool_denied_detail?.takeIf { it.isNotBlank() }
-                            ?: "Нет свободных комнат обхода. Попробуйте позже."
-                        WdttTunnelManager.traceApp("olcrtc", msg, isError = true)
-                        _vpnError.value = msg
-                        _vpnState.value = VpnState.DISCONNECTED
-                        return@launch
-                    }
-                    if (olc == null || !olc.enabled || olc.crypto_key.length != 64 || p == null || !p.enabled || p.room.isBlank()) {
-                        // Полный fetch до ошибки — после смены провайдера кеш часто ещё пуст.
-                        if (olcrtcReassignAttempt < 2) {
-                            WdttTunnelManager.traceApp("olcrtc", "config miss → force fetch provider=$provider")
-                            ensureOlcrtcConfigApi(context, provider)
-                            val retry = repo.getCachedOlcrtcConfigForProvider(provider)
-                                ?: runCatching { repo.fetchOlcrtcConfigTunnelOnly(provider) }.getOrNull()
-                                ?: runCatching { repo.fetchOlcrtcConfig(provider) }.getOrNull()
-                            val rp = retry?.providers?.get(provider)
-                            if (retry != null && retry.enabled && retry.crypto_key.length == 64 &&
-                                rp != null && rp.enabled && rp.room.isNotBlank()
-                            ) {
-                                WdttTunnelManager.traceApp(
-                                    "olcrtc",
-                                    "config force-fetch ok room=${rp.room.take(40)}",
-                                )
-                                _vpnError.value = null
-                                _vpnState.value = VpnState.DISCONNECTED
-                                delay(150)
-                                connect(context, olcrtcReassignAttempt + 1)
-                                return@launch
-                            }
-                        }
-                        val msg = "Нет сессии обхода (пул/сеть). Меню → Выбор сервера → Применить, затем VPN."
-                        com.silent.vpn.util.OlcrtcDiag.e(
-                            com.silent.vpn.util.OlcrtcDiag.CFG,
-                            "NO_SESSION provider=$provider cacheTm=${repo.getCachedOlcrtcConfigForProvider("telemost") != null} cacheWb=${repo.getCachedOlcrtcConfigForProvider("wbstream") != null} enabled=${olc?.enabled} room=${p?.room}",
-                        )
-                        WdttTunnelManager.traceApp("olcrtc", msg, isError = true)
-                        _vpnError.value = msg
-                        _vpnState.value = VpnState.DISCONNECTED
-                        return@launch
-                    }
-                    WdttTunnelManager.traceApp(
-                        "olcrtc",
-                        "config ok slot=${olc.assigned_slot.ifBlank { p.room_slot_id }} room=${p.room.take(48)}",
-                    )
-                    val stub = loadCachedVpnConfig() ?: VpnConfig(
-                        device_id = repo.getSessionDeviceId() ?: fp,
-                        server_ip = "127.0.0.1",
-                        server_port = 0,
-                        wdtt_password = "",
-                        wg_private_key = "",
-                        wg_address = "",
-                        wg_dns = "1.1.1.1",
-                        server_public_key = "",
-                        vk_hashes = emptyList(),
-                        stream_count = 1,
-                    )
-                    DebugLog.i("MainViewModel", "connect olcrtc provider=$provider")
-                    val json = org.json.JSONObject().apply {
-                        put("bypass_family", "olcrtc")
-                        put("bypassFamily", "olcrtc2")
-                        put("olcrtc_provider", provider)
-                        put("olcrtc_room", p.room)
-                        put("olcrtc_crypto_key", olc.crypto_key)
-                        put("olcrtc_transport", p.transport.ifBlank { "datachannel" })
-                        put("olcrtc_socks_host", olc.socks_host.ifBlank { "127.0.0.1" })
-                        put("olcrtc_socks_port", olc.socks_port.takeIf { it > 0 } ?: 8808)
-                        if (p.auth_token.isNotBlank()) {
-                            put("olcrtc_auth_token", p.auth_token)
-                        }
-                        // HTTPS_PROXY Улья — только Jitsi (meet.*). Telemost/WB = whitelist,
-                        // auth через OkHttp на телефоне; при блоках наш VPS недоступен.
-                        if (repo.isOnMobileData() &&
-                            olc.jitsi_https_proxy.isNotBlank() &&
-                            (p.room.contains("meet.egovm.ru") || p.room.contains("meet.playform.ru"))
-                        ) {
-                            put("olcrtc_https_proxy", olc.jitsi_https_proxy)
-                        }
-                        put("is_bootstrap", false)
-                        put("device_id", stub.device_id)
-                    }
-                    WdttTunnelManager.clearLogs()
-                    WdttTunnelManager.logUi("olcrtc_connect", "olcrtc connect provider=$provider", 1)
-                    com.silent.vpn.util.OlcrtcDiag.i(
-                        com.silent.vpn.util.OlcrtcDiag.CONN,
-                        "connect START provider=$provider room=${p.room.take(48)} roomDbId=${p.room_db_id}",
-                    )
-                    olcrtcSessionProvider = provider
-                    olcrtcSessionRoomDbId =
-                        p.room_db_id?.trim()?.takeIf { it.isNotEmpty() }
-                    repo.bindOlcrtcSession(provider, olcrtcSessionRoomDbId)
-                    val intent = Intent(context, SilentVpnService::class.java).apply {
-                        action = SilentVpnService.ACTION_CONNECT
-                        putExtra(SilentVpnService.EXTRA_CONFIG, json.toString())
-                        putExtra(SilentVpnService.EXTRA_IS_BOOTSTRAP, false)
-                    }
-                    ContextCompat.startForegroundService(context, intent)
-                    pendingConnectAfterSubscriptionRefresh = false
-                    var olcOk = false
-                    // Первые ~15с опрос 200мс — иначе UI отстаёт от tunnelReady до 1с.
-                    for (tick in 0 until 300) {
-                        delay(if (tick < 75) 200 else 500)
-                        if (_vpnState.value != VpnState.CONNECTING) return@launch
-                        val err = OlcrtcTunnelManager.lastError.value
-                        if (err != null) {
-                            _vpnError.value = err
-                            WdttTunnelManager.logUi("olcrtc_fail", err, 99, isError = true)
-                            // Ранний exit (WB 403 guest / бинарь) — иначе sticky на мёртвой room.
-                            if (err.contains("гост", ignoreCase = true) ||
-                                err.contains("мертв", ignoreCase = true) ||
-                                err.contains("мёртв", ignoreCase = true) ||
-                                err.contains("auth.token", ignoreCase = true) ||
-                                err.contains("code=1", ignoreCase = true) ||
-                                err.contains("канал", ignoreCase = true) ||
-                                err.contains("без SOCKS", ignoreCase = true) ||
-                                err.contains("SOCKS не поднялся", ignoreCase = true) ||
-                                err.contains("not found", ignoreCase = true) ||
-                                err.contains("WB join 404", ignoreCase = true) ||
-                                err.contains("join room", ignoreCase = true)
-                            ) {
-                                if (
-                                    !OlcrtcSessionPolicy.shouldWipeCacheOnEarlyFail(
-                                        err,
-                                        olcrtcReassignAttempt,
-                                    ) &&
-                                    olcrtcReassignAttempt < 1
-                                ) {
-                                    _vpnError.value = null
-                                    _vpnState.value = VpnState.DISCONNECTED
-                                    stopVpnLocally(context)
-                                    delay(400)
-                                    WdttTunnelManager.logUi(
-                                        "olcrtc_retry",
-                                        "повтор той же комнаты (stale onDestroy/code=1)",
-                                        1,
-                                    )
-                                    connect(context, olcrtcReassignAttempt + 1)
-                                    return@launch
-                                }
-                                var newRoom: String? = null
-                                runCatching {
-                                    // Не clearOlcrtcCache до нового assign — на LTE без VK
-                                    // nip.io мёртв → «нет конфига, включите VK».
-                                    val next = repo.reportOlcrtcRoomFailure(err)
-                                    newRoom = next?.providers?.get(repo.getOlcrtcProvider())?.room
-                                    if (!newRoom.isNullOrBlank()) {
-                                        WdttTunnelManager.logUi(
-                                            "olcrtc_reassign",
-                                            "новый канал после early fail: ${newRoom.take(48)}",
-                                            1,
-                                        )
-                                    }
-                                }
-                                if (!newRoom.isNullOrBlank() && olcrtcReassignAttempt < 1) {
-                                    _vpnError.value = null
-                                    _vpnState.value = VpnState.DISCONNECTED
-                                    stopVpnLocally(context)
-                                    delay(500)
-                                    WdttTunnelManager.logUi(
-                                        "olcrtc_retry",
-                                        "авто-повтор на новой комнате (attempt=${olcrtcReassignAttempt + 1})",
-                                        1,
-                                    )
-                                    connect(context, olcrtcReassignAttempt + 1)
-                                    return@launch
-                                }
-                                if (newRoom.isNullOrBlank() && olcrtcReassignAttempt < 1) {
-                                    // Queen :443 мёртв → ephemeral + tunnel-only, не public fetch.
-                                    delay(400)
-                                    ensureOlcrtcConfigApi(context, repo.getOlcrtcProvider())
-                                    val late = repo.getCachedOlcrtcConfigForProvider(repo.getOlcrtcProvider())
-                                    val lateRoom = late?.providers?.get(repo.getOlcrtcProvider())?.room
-                                    if (!lateRoom.isNullOrBlank()) {
-                                        _vpnError.value = null
-                                        _vpnState.value = VpnState.DISCONNECTED
-                                        stopVpnLocally(context)
-                                        WdttTunnelManager.logUi(
-                                            "olcrtc_retry",
-                                            "авто-повтор после ensure: ${lateRoom.take(40)}",
-                                            1,
-                                        )
-                                        connect(context, olcrtcReassignAttempt + 1)
-                                        return@launch
-                                    }
-                                    _vpnError.value =
-                                        "Канал мёртв, новый ещё не готов. Подождите 10–20 с и включите VPN снова."
-                                }
-                            }
-                            _vpnState.value = VpnState.DISCONNECTED
-                            stopVpnLocally(context)
-                            return@launch
-                        }
-                        if (OlcrtcTunnelManager.tunnelReady.value) {
-                            olcOk = true
-                            break
-                        }
-                        if (tick == 25 || tick == 75 || tick == 150 || tick == 250) {
-                            val elapsedMs =
-                                if (tick < 75) tick * 200
-                                else 75 * 200 + (tick - 75) * 500
-                            WdttTunnelManager.logUi(
-                                "olcrtc_wait",
-                                "waiting peer… ${elapsedMs / 1000}s running=${OlcrtcTunnelManager.running.value}",
-                            )
-                        }
-                    }
-                    if (olcOk) {
-                        _vpnState.value = VpnState.CONNECTED
-                        repo.clearTunnelApiBase()
-                        runCatching {
-                            repo.markOlcrtcRoomConnected(
-                                olc.providers[provider]?.room,
-                            )
-                        }
-                        startOlcrtcHeartbeatLoop()
-                        WdttTunnelManager.logUi("olcrtc_ok", "olcrtc connected (SOCKS)", 1)
-                        return@launch
-                    }
-                    val fail = OlcrtcTunnelManager.lastError.value ?: "olcrtc не поднялся (бинарь/room/peer)"
-                    WdttTunnelManager.logUi("olcrtc_fail", fail, 99, isError = true)
-                    var newRoom: String? = null
-                    runCatching {
-                        val next = repo.reportOlcrtcRoomFailure(fail)
-                        newRoom = next?.providers?.get(repo.getOlcrtcProvider())?.room
-                        if (!newRoom.isNullOrBlank()) {
-                            WdttTunnelManager.logUi(
-                                "olcrtc_reassign",
-                                "новый канал после failure: ${newRoom.take(48)}",
-                                1,
-                            )
-                        }
-                    }
-                    if (!newRoom.isNullOrBlank() && olcrtcReassignAttempt < 1) {
-                        _vpnError.value = null
-                        _vpnState.value = VpnState.DISCONNECTED
-                        stopVpnLocally(context)
-                        delay(500)
-                        WdttTunnelManager.logUi(
-                            "olcrtc_retry",
-                            "авто-повтор на новой комнате (attempt=${olcrtcReassignAttempt + 1})",
-                            1,
-                        )
-                        connect(context, olcrtcReassignAttempt + 1)
-                        return@launch
-                    }
-                    logConnectionDiagnostics()
-                    _vpnError.value = fail
-                    _vpnState.value = VpnState.DISCONNECTED
-                    stopVpnLocally(context)
-                    return@launch
                 }
 
                 // Тумблер: сначала локальный кеш выбранного слота, при cache-miss — один fetch /config.
@@ -5082,49 +4581,6 @@ class MainViewModel @Inject constructor(
         paymentBankIps: List<String> = emptyList(),
     ) {
         val isBootstrap = forceBootstrap || bootstrapVpnMode
-        if (repo.isOlcrtcBypass() && !forcePayment) {
-            viewModelScope.launch {
-                // Кеш с login/sync — без лишнего /olcrtc2-config перед стартом сервиса.
-                val olc = repo.resolveOlcrtcConfigForConnect()
-                val provider = repo.getOlcrtcProvider()
-                val p = olc?.providers?.get(provider)
-                if (olc == null || !olc.enabled || olc.crypto_key.length != 64 || p == null || !p.enabled || p.room.isBlank()) {
-                    _vpnError.value =
-                        olc?.pool_denied_detail?.takeIf { it.isNotBlank() }
-                            ?: "Нет olcrtc2-config. Меню → Выбор сервера → Применить."
-                    _vpnState.value = VpnState.DISCONNECTED
-                    return@launch
-                }
-                val json = org.json.JSONObject().apply {
-                    put("bypass_family", "olcrtc")
-                    put("bypassFamily", "olcrtc2")
-                    put("olcrtc_provider", provider)
-                    put("olcrtc_room", p.room)
-                    put("olcrtc_crypto_key", olc.crypto_key)
-                    put("olcrtc_transport", p.transport.ifBlank { "datachannel" })
-                    put("olcrtc_socks_host", olc.socks_host.ifBlank { "127.0.0.1" })
-                    put("olcrtc_socks_port", olc.socks_port.takeIf { it > 0 } ?: 8808)
-                    if (p.auth_token.isNotBlank()) {
-                        put("olcrtc_auth_token", p.auth_token)
-                    }
-                    if (repo.isOnMobileData() &&
-                        olc.jitsi_https_proxy.isNotBlank() &&
-                        (p.room.contains("meet.egovm.ru") || p.room.contains("meet.playform.ru"))
-                    ) {
-                        put("olcrtc_https_proxy", olc.jitsi_https_proxy)
-                    }
-                    put("is_bootstrap", isBootstrap)
-                    put("device_id", config.device_id)
-                }
-                val intent = Intent(context, SilentVpnService::class.java).apply {
-                    action = SilentVpnService.ACTION_CONNECT
-                    putExtra(SilentVpnService.EXTRA_CONFIG, json.toString())
-                    putExtra(SilentVpnService.EXTRA_IS_BOOTSTRAP, isBootstrap)
-                }
-                ContextCompat.startForegroundService(context, intent)
-            }
-            return
-        }
         val forService = if (isBootstrap) config else resolveMainVpnConfig(config)
         val wdttConfig = wdttConnectConfig(forService)
         val intent = Intent(context, SilentVpnService::class.java).apply {
@@ -5404,65 +4860,6 @@ class MainViewModel @Inject constructor(
         repo.saveCachedProfile(next)
     }
 
-    private fun startOlcrtcHeartbeatLoop() {
-        // Двойной старт (tunnelReady + connect) раньше cancel'ил job → finally leave
-        // рвал комнату и чистил кеш при живом VPN («нет сессии» / зелёный труп).
-        if (!com.silent.vpn.policy.OlcrtcSessionPolicy.shouldStartHeartbeat(
-                alreadyActive = olcrtcHeartbeatJob?.isActive == true,
-            )
-        ) {
-            DebugLog.d("MainViewModel", "olcrtc heartbeat already running")
-            return
-        }
-        olcrtcHeartbeatJob?.cancel()
-        olcrtcHeartbeatJob = viewModelScope.launch {
-            while (isActive && _vpnState.value == VpnState.CONNECTED && repo.isOlcrtcBypass()) {
-                val prov = olcrtcSessionProvider ?: repo.getOlcrtcProvider()
-                val roomDbId = olcrtcSessionRoomDbId
-                repo.sendOlcrtcHeartbeat(
-                    online = true,
-                    provider = prov,
-                    roomDbId = roomDbId,
-                )
-                delay(30_000)
-            }
-            // Leave только из disconnect — shouldLeaveOnHeartbeatCancel()=false (см. OlcrtcSessionPolicyTest).
-        }
-    }
-
-    private fun stopOlcrtcHeartbeatLoop() {
-        olcrtcHeartbeatJob?.cancel()
-        olcrtcHeartbeatJob = null
-    }
-
-    /** Остановка heartbeat + leave снимка сессии (не текущего prefs после смены канала). */
-    private fun leaveOlcrtcSessionAndStopHeartbeat() {
-        val session = olcrtcSessionProvider
-        val roomDbId = olcrtcSessionRoomDbId
-        stopOlcrtcHeartbeatLoop()
-        olcrtcSessionProvider = null
-        olcrtcSessionRoomDbId = null
-        repo.clearOlcrtcSessionBind()
-        // Без снимка не leave по prefs — иначе после Apply late-leave трёт НОВЫЙ слот.
-        if (session.isNullOrBlank()) {
-            com.silent.vpn.util.OlcrtcDiag.w(
-                com.silent.vpn.util.OlcrtcDiag.LEAVE,
-                "skip leave — no session snapshot (уже сброшен)",
-            )
-            return
-        }
-        val target = com.silent.vpn.policy.OlcrtcSessionPolicy.resolveLeaveTarget(
-            sessionProvider = session,
-            sessionRoomDbId = roomDbId,
-            prefsProvider = session,
-        )
-        viewModelScope.launch {
-            runCatching {
-                repo.leaveOlcrtcRoom(provider = target.provider, roomDbId = target.roomDbId)
-            }
-        }
-    }
-
     fun disconnect(context: Context) {
         SessionTrace.enter("MainViewModel.disconnect")
         abandonPaymentForManualVpnAction()
@@ -5471,15 +4868,6 @@ class MainViewModel @Inject constructor(
             return
         }
         if (_vpnState.value == VpnState.DISCONNECTED && !SilentVpnService.isRunning) {
-            if (
-                OlcrtcSessionPolicy.shouldHardResetLeftoverNative(
-                    vpnServiceRunning = false,
-                    nativeRunning = OlcrtcTunnelManager.running.value,
-                    tunnelReady = OlcrtcTunnelManager.tunnelReady.value,
-                )
-            ) {
-                OlcrtcTunnelManager.hardReset("disconnect_leftover")
-            }
             SessionTrace.exit("MainViewModel.disconnect", "already off")
             pendingConnectAfterSubscriptionRefresh = false
             awaitingGetconfAccess = false
@@ -5515,33 +4903,7 @@ class MainViewModel @Inject constructor(
         _vpnState.value = VpnState.DISCONNECTING
         disconnectJob = viewModelScope.launch {
             try {
-                // Leave в фоне с коротким таймаутом: API больше не ждёт restart 8с,
-                // но на LTE leave должен уйти до stop VPN. UI не крутим дольше ~2с.
-                if (repo.isOlcrtcBypass()) {
-                    val target = com.silent.vpn.policy.OlcrtcSessionPolicy.resolveLeaveTarget(
-                        sessionProvider = olcrtcSessionProvider,
-                        sessionRoomDbId = olcrtcSessionRoomDbId,
-                        prefsProvider = repo.getOlcrtcProvider(),
-                    )
-                    stopOlcrtcHeartbeatLoop()
-                    olcrtcSessionProvider = null
-                    olcrtcSessionRoomDbId = null
-                    repo.clearOlcrtcSessionBind()
-                    val leaveJob = launch {
-                        runCatching {
-                            withTimeout(2_000) {
-                                repo.leaveOlcrtcRoom(
-                                    provider = target.provider,
-                                    roomDbId = target.roomDbId,
-                                )
-                            }
-                        }
-                    }
-                    stopVpnLocally(context)
-                    leaveJob.join()
-                } else {
-                    stopVpnLocally(context)
-                }
+                stopVpnLocally(context)
                 checkForAppUpdate()
             } finally {
                 _vpnState.value = VpnState.DISCONNECTED

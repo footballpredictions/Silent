@@ -11,7 +11,7 @@ import java.net.InetAddress
 
 /**
  * GoBackend VpnService + excludeRoute для site-bypass (API 33+).
- * AllowedIPs complement не всегда пробивает дыры на OEM; excludeRoute — как в hev/olcrtc.
+ * AllowedIPs complement не всегда пробивает дыры на OEM; используем excludeRoute.
  */
 class SilentGoBackendVpnService : GoBackend.VpnService() {
 

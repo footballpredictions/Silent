@@ -77,26 +77,13 @@ class TunnelWakeControllerTest {
         assertTrue("new data did not acquire transfer protection", lock.isHeld)
     }
 
-    @Test fun `stop releases even when traffic or legacy RTC protection was active`() {
+    @Test fun `stop releases even when traffic was active`() {
         val lock = CpuLock()
         val controller = TunnelWakeController(lock)
         controller.onConnect(0L)
-        controller.update(2_000L, true, true, false, 1.0, continuousTraffic = true)
+        controller.update(2_000L, true, true, false, 1.0)
         assertTrue(lock.isHeld)
-        controller.update(4_000L, false, true, false, 2.0, continuousTraffic = true)
-        assertFalse(lock.isHeld)
-    }
-
-    @Test fun `legacy RTC keeps bounded protection until its byte counter is available`() {
-        val lock = CpuLock()
-        val controller = TunnelWakeController(lock)
-        controller.onConnect(0L)
-        for (time in 2_000L..600_000L step 2_000L) {
-            controller.update(time, true, true, false, 0.0, continuousTraffic = true)
-            assertTrue(lock.isHeld)
-        }
-        assertTrue(lock.acquisitions.all { it in 1L..30_000L })
-        controller.update(602_000L, true, false, true, 0.0, continuousTraffic = true)
+        controller.update(4_000L, false, true, false, 2.0)
         assertFalse(lock.isHeld)
     }
 

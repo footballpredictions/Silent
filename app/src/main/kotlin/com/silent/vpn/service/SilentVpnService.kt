@@ -39,7 +39,6 @@ import com.silent.vpn.util.SessionTrace
 import com.silent.vpn.vk.HashParser
 import com.silent.vpn.vpn.BrowserScopedTunnel
 import com.silent.vpn.policy.TunnelDataWatch
-import com.silent.vpn.vpn.OlcrtcTunnelManager
 import com.silent.vpn.vpn.TunnelApiProxy
 import com.silent.vpn.vpn.VpnNetworkHelper
 import com.silent.vpn.vpn.WdttTunnelManager
@@ -47,8 +46,6 @@ import com.silent.vpn.vpn.WireGuardHelper
 import com.silent.vpn.vpn.WireGuardConfigBuilder
 import com.silent.vpn.vpn.captcha.ManlCaptchaWebViewManager
 import com.silent.vpn.policy.NetworkRecoveryPolicy
-import com.silent.vpn.policy.OlcrtcRecoveryPolicy
-import com.silent.vpn.policy.VpnNetworkConstants.MIN_TRANSPORT_RESTART_INTERVAL_MS
 import dagger.hilt.android.EntryPointAccessors
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
@@ -92,10 +89,6 @@ class SilentVpnService : Service() {
         private const val TRANSPORT_STALE_MS = 120_000L
         /** Карман/doze: не паузить libclient на коротком пропадании INTERNET. */
         private const val PAUSE_AFTER_NO_INTERNET_MS = NetworkRecoveryPolicy.PAUSE_AFTER_NO_INTERNET_MS
-        /** Вторая проверка после recovery: трафик должен начать расти (только после полного restart). */
-        private const val RECOVERY_VERIFY_DELAY_MS = 4_000L
-        private const val RECOVERY_MIN_TRAFFIC_DELTA_MB = 0.05
-        /** Не перезапускать libclient повторно, если недавно уже рестартили и транспорт жив. */
         /** Wi‑Fi: сверка подписки пока VPN-сервис жив (даже если UI в фоне). */
         private const val WIFI_SUBSCRIPTION_CHECK_MS = 2 * 60 * 1000L
         private const val NOTIF_UPDATE_MIN_MS = 3_000L
@@ -142,7 +135,6 @@ class SilentVpnService : Service() {
     private var lastNetworkValidated = true
     private var networkRecoveryJob: Job? = null
     private var directRecoveryJob: Job? = null
-    private var recoveryVerifyJob: Job? = null
     private var pendingRecoveryReason: String? = null
     private var recoveryDueMs = Long.MAX_VALUE
     private var selectedUnderlying: Network? = null
@@ -169,9 +161,6 @@ class SilentVpnService : Service() {
     /** Fingerprint сети из callback — когда onLosing уже без caps. */
     private val networkFpByNet = java.util.concurrent.ConcurrentHashMap<Network, String>()
     private var lastTransportRestartMs = 0L
-    /** Дедуп LTE↔Wi‑Fi: callback и poll не должны давать два restart подряд. */
-    private var lastTransportSwitchMs = 0L
-    private var lastTransportSwitchTarget = ""
     private var lastWifiSubscriptionCheckMs = 0L
     private var transportWatchdogJob: Job? = null
     private var statsUpdaterJob: Job? = null
@@ -185,27 +174,6 @@ class SilentVpnService : Service() {
     private var connectFromTile = false
     @Volatile
     private var dataSyncServiceStarted = false
-    /** Активна сессия olcrtc (даже если peer временно упал и идёт reconnect). */
-    @Volatile
-    private var olcrtcSessionActive = false
-    /** tunnelReady хоть раз в этой сессии — recover только после этого. */
-    @Volatile
-    private var olcrtcEverReady = false
-    @Volatile
-    private var lastOlcrtcConfigJson: String? = null
-    private var olcrtcRecoverJob: Job? = null
-    private var olcrtcReadyWatchJob: Job? = null
-    private var olcrtcErrorWatchJob: Job? = null
-    /** Поколение recover: finally старого job не должен сбрасывать флаг нового. */
-    private val olcrtcRecoverGen = java.util.concurrent.atomic.AtomicInteger(0)
-    /** Пока true — watchdog/peer_dead не стартуют второй recover. */
-    @Volatile
-    private var olcrtcRecovering = false
-    /** Подряд SOCKS probe fail — speedtest/Intermeter не должны ронять с одного таймаута. */
-    private var olcrtcSocksFailStreak = 0
-    /** Если recover уже идёт — подсказать await wifi/cell при transport_switch. */
-    @Volatile
-    private var pendingOlcrtcPreferTransport: String? = null
     private var performanceLocksHeld = false
     private val notificationGate = VpnNotificationGate(NOTIF_UPDATE_MIN_MS)
     private var lastTileReady: Boolean? = null
@@ -222,17 +190,6 @@ class SilentVpnService : Service() {
     private fun isWithinConnectGrace(): Boolean =
         isRunning && System.currentTimeMillis() - connectStartedAtMs < LIBCLIENT_START_GRACE_MS
 
-    private fun isOlcrtcInitialConnectInProgress(): Boolean =
-        OlcrtcRecoveryPolicy.isInitialConnectInProgress(
-            OlcrtcRecoveryPolicy.InitialConnectInput(
-                sessionActive = olcrtcSessionActive,
-                everReady = olcrtcEverReady,
-                isRunning = isRunning,
-                connectStartedAtMs = connectStartedAtMs,
-                nowMs = System.currentTimeMillis(),
-            ),
-        )
-
     /** Дольше grace на bootstrap — libclient и WG поднимаются медленнее, особенно на TV. */
     private fun networkGraceMs(): Long =
         if (WdttTunnelManager.isBootstrapMode()) 60_000L else NETWORK_GRACE_MS
@@ -247,11 +204,7 @@ class SilentVpnService : Service() {
             SessionTrace.enter("SilentVpnService.statsUpdater")
             delay(300)
             while (isActive) {
-                val olcrtcLive =
-                    olcrtcSessionActive ||
-                        OlcrtcTunnelManager.running.value ||
-                        OlcrtcTunnelManager.tunnelReady.value
-                if (!WdttTunnelManager.running.value && !olcrtcLive && !isTunnelPaused) {
+                if (!WdttTunnelManager.running.value && !isTunnelPaused) {
                     if (!isRunning) {
                         stopSelf()
                         break
@@ -259,7 +212,7 @@ class SilentVpnService : Service() {
                 }
                 if (isRunning) {
                     ensureSessionWakeLock()
-                    val tileReady = WdttTunnelManager.tunnelReady.value || OlcrtcTunnelManager.tunnelReady.value
+                    val tileReady = WdttTunnelManager.tunnelReady.value
                     if (tileReady != lastTileReady) {
                         lastTileReady = tileReady
                         VpnTileHelper.requestUpdate(this@SilentVpnService)
@@ -280,15 +233,6 @@ class SilentVpnService : Service() {
                         checkTunnelDataPath()
                         checkUnderlyingNetwork()
                         maybeRefreshWifiSubscription()
-                    } else if (olcrtcLive) {
-                        // Wi‑Fi↔LTE для olcrtc: раньше poll не вызывался (только WDTT ready).
-                        connectGuardJob?.cancel()
-                        checkUnderlyingNetwork()
-                        if (OlcrtcTunnelManager.tunnelReady.value) {
-                            postVpnNotification("olcrtc · туннель активен")
-                        } else {
-                            postConnectingNotification()
-                        }
                     } else if (pausedForNetwork || isTunnelPaused) {
                         checkUnderlyingNetwork()
                     } else if (WdttTunnelManager.running.value) {
@@ -355,10 +299,13 @@ class SilentVpnService : Service() {
         when (intent?.action) {
             ACTION_CONNECT -> {
                 val configJson = intent.getStringExtra(EXTRA_CONFIG)
-                if (configJson == null) {
-                    SessionTrace.warn("SilentVpnService.CONNECT", "no config")
-                    DebugLog.e("VpnService", "CONNECT without config")
-                    stopSelf()
+                // A stale tile intent must not tear down the current WDTT session.
+                val config = configJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+                val family = config?.optString("bypass_family", config.optString("bypassFamily"))
+                if (config == null || family.equals("olcrtc", true) || family.equals("olcrtc2", true)) {
+                    SessionTrace.warn("SilentVpnService.CONNECT", "invalid or obsolete config")
+                    if (isRunning) return START_STICKY
+                    stopSelf(startId)
                     return START_NOT_STICKY
                 }
                 if (VpnTileConnect.isCaptchaPending()) {
@@ -393,13 +340,8 @@ class SilentVpnService : Service() {
                 if (isRunning) {
                     val withinGrace =
                         System.currentTimeMillis() - connectStartedAtMs < CONNECT_BUSY_GRACE_MS
-                    // olcrtc running без ready после grace = мёртвый peer — не блокируем плитку.
-                    val olcrtcBusy =
-                        OlcrtcTunnelManager.tunnelReady.value ||
-                            (OlcrtcTunnelManager.running.value && withinGrace)
                     val busy = WdttTunnelManager.running.value ||
                         WdttTunnelManager.tunnelReady.value ||
-                        olcrtcBusy ||
                         VpnSessionState.isActive() ||
                         withinGrace
                     if (!busy) {
@@ -408,7 +350,6 @@ class SilentVpnService : Service() {
                         SessionTrace.warn("SilentVpnService.CONNECT", "stale isRunning reset")
                         DebugLog.w("VpnService", "stale isRunning=true without active transport; reset")
                         isRunning = false
-                        olcrtcSessionActive = false
                         VpnServiceTracker.markSessionActive(this, false)
                     }
                 }
@@ -423,7 +364,7 @@ class SilentVpnService : Service() {
                 }
                 SessionTrace.enter(
                     "SilentVpnService.CONNECT",
-                    "device=${runCatching { JSONObject(configJson).optString("device_id") }.getOrNull()?.take(8)}",
+                    "device=${config.optString("device_id").take(8)}",
                 )
                 connectStartedAtMs = System.currentTimeMillis()
                 lastNetworkChangeTime = 0L
@@ -454,6 +395,7 @@ class SilentVpnService : Service() {
                     setupVpnOwnershipMonitor()
                     connect(
                         configJson,
+                        config,
                         intent.getBooleanExtra(EXTRA_IS_BOOTSTRAP, false),
                         intent.getBooleanExtra(EXTRA_REQUIRE_GETCONF, false),
                     )
@@ -473,12 +415,7 @@ class SilentVpnService : Service() {
             }
             ACTION_DISCONNECT -> {
                 SessionTrace.enter("SilentVpnService.DISCONNECT")
-                if (
-                    !isRunning &&
-                    !WdttTunnelManager.running.value &&
-                    !OlcrtcTunnelManager.running.value &&
-                    !olcrtcSessionActive
-                ) {
+                if (!isRunning && !WdttTunnelManager.running.value) {
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -515,41 +452,11 @@ class SilentVpnService : Service() {
 
     private fun connect(
         configJson: String,
+        obj: JSONObject,
         forceBootstrap: Boolean = false,
         @Suppress("UNUSED_PARAMETER") requireGetconfExtra: Boolean = false,
     ) {
         try {
-            val obj = JSONObject(configJson)
-            val bypassFamily = obj.optString("bypass_family", obj.optString("bypassFamily", "wdtt"))
-            if (bypassFamily.equals("olcrtc", ignoreCase = true) ||
-                bypassFamily.equals("olcrtc2", ignoreCase = true)
-            ) {
-                SilentRepository.APP_EXCLUDED_FROM_VPN = true
-                lastOlcrtcConfigJson = configJson
-                olcrtcSessionActive = true
-                olcrtcEverReady = false
-                lastTransportRestartMs = System.currentTimeMillis()
-                OlcrtcTunnelManager.setSessionDeadHandler { reason ->
-                    if (isOlcrtcInitialConnectInProgress()) return@setSessionDeadHandler
-                    scheduleNetworkRecovery("olcrtc_peer_dead:$reason", 1_200L)
-                }
-                // TUN через отдельный VpnService (этот класс — обычный Service).
-                startService(
-                    Intent(this, OlcrtcVpnService::class.java).apply {
-                        action = OlcrtcVpnService.ACTION_START
-                        putExtra(OlcrtcVpnService.EXTRA_CONFIG, configJson)
-                    },
-                )
-                DebugLog.i("VpnService", "olcrtc path → OlcrtcVpnService")
-                isRunning = true
-                SessionTrace.mark("SilentVpnService.connect", "isRunning=true olcrtc")
-                dataSyncServiceStarted = false
-                postConnectingNotification()
-                watchOlcrtcReadyNotification()
-                VpnTileHelper.requestUpdate(this)
-                return
-            }
-
             val hashes = mutableListOf<String>()
             val arr = obj.optJSONArray("vk_hashes")
             if (arr != null) for (i in 0 until arr.length()) hashes.add(arr.getString(i))
@@ -705,12 +612,7 @@ class SilentVpnService : Service() {
     }
 
     private fun disconnect() {
-        if (
-            !isRunning &&
-            !WdttTunnelManager.running.value &&
-            !OlcrtcTunnelManager.running.value &&
-            !olcrtcSessionActive
-        ) {
+        if (!isRunning && !WdttTunnelManager.running.value) {
             VpnTileHelper.requestUpdate(this)
             stopSelf()
             return
@@ -719,17 +621,7 @@ class SilentVpnService : Service() {
         val epoch = ++disconnectEpoch
         disconnectJob?.cancel()
         connectGuardJob?.cancel()
-        olcrtcRecoverGen.incrementAndGet()
-        olcrtcRecoverJob?.cancel()
-        olcrtcReadyWatchJob?.cancel()
-        olcrtcErrorWatchJob?.cancel()
-        olcrtcRecovering = false
-        pendingOlcrtcPreferTransport = null
         isRunning = false
-        olcrtcSessionActive = false
-        olcrtcEverReady = false
-        lastOlcrtcConfigJson = null
-        OlcrtcTunnelManager.setSessionDeadHandler(null)
         SessionTrace.mark("SilentVpnService.disconnect", "isRunning=false epoch=$epoch")
         VpnServiceTracker.markSessionActive(this, false)
         teardownVpnOwnershipMonitor()
@@ -742,7 +634,6 @@ class SilentVpnService : Service() {
         dataCheckJob?.cancel()
         dataWatch.reset()
         recoveredUnderlying = null
-        recoveryVerifyJob?.cancel()
         statsUpdaterJob?.cancel()
         isTunnelPaused = false
         activeNetworks.clear()
@@ -788,14 +679,6 @@ class SilentVpnService : Service() {
                     return@launch
                 }
                 SilentRepository.APP_EXCLUDED_FROM_VPN = true
-                OlcrtcTunnelManager.stop()
-                runCatching {
-                    startService(
-                        Intent(this@SilentVpnService, OlcrtcVpnService::class.java).apply {
-                            action = OlcrtcVpnService.ACTION_STOP
-                        },
-                    )
-                }
                 WdttTunnelManager.prepareForShutdown()
                 if (isRunning) {
                     SessionTrace.mark("SilentVpnService.disconnect", "skipped teardown — reconnected")
@@ -941,7 +824,6 @@ class SilentVpnService : Service() {
     /** Сверка underlying fingerprint (wifi/cell) и schedule transport_switch / restored. */
     private fun maybeRecoverOnUnderlyingChange(source: String) {
         if (!isRunning) return
-        if (isOlcrtcInitialConnectInProgress()) return
         val network = VpnNetworkHelper.findUnderlyingNetwork(this)
         val previousNetwork = selectedUnderlying
         if (network != null) selectedUnderlying = network
@@ -1086,11 +968,7 @@ class SilentVpnService : Service() {
     }
 
     private suspend fun requestNetworkRecovery(reason: String) {
-        val olcrtcPath = olcrtcSessionActive ||
-            lastOlcrtcConfigJson != null ||
-            OlcrtcTunnelManager.running.value ||
-            OlcrtcTunnelManager.tunnelReady.value
-        if (!olcrtcPath && WdttTunnelManager.isNetworkRecoverySuppressed()) {
+        if (WdttTunnelManager.isNetworkRecoverySuppressed()) {
             if (WdttTunnelManager.isWgApplySettling()) {
                 scheduleNetworkRecovery(reason, 1_200L)
                 return
@@ -1100,27 +978,17 @@ class SilentVpnService : Service() {
             return
         }
         if (!isRunning) return
-        if (OlcrtcRecoveryPolicy.shouldSkipNetworkRecoveryDuringInitialConnect(
-                isOlcrtcInitialConnectInProgress(),
-                reason,
-            )
-        ) {
-            DebugLog.i("VpnService", "recovery skipped — olcrtc initial connect ($reason)")
-            return
-        }
         if (NetworkRecoveryPolicy.shouldQueueRecoveryDuringCall(phoneCallActive, reason)) {
             deferredRecoveryReason =
                 NetworkRecoveryPolicy.preferDeferredRecoveryReason(deferredRecoveryReason, reason)
             DebugLog.i("VpnService", "recovery queued until call end ($deferredRecoveryReason)")
             return
         }
-        // peer_dead / phone_call / wifi↔lte — не режем grace (иначе после смены сети «залипает»).
+        // phone_call / wifi↔lte — не режем grace (иначе после смены сети «залипает»).
         // internet_restored на старте Улья (peer=API IP) выглядит как «сеть вернулась» и
         // раньше обходил grace → повторный DOWN/UP WG («двойное подключение»).
         val skipGrace =
-            reason.startsWith("olcrtc_peer_dead") ||
                 reason.startsWith("phone_call_end") ||
-                reason.startsWith("watchdog_olcrtc") ||
                 reason.startsWith("transport_switch:") ||
                 reason.startsWith("rat_switch:") ||
                 reason.startsWith("cell_gap_restored") ||
@@ -1161,14 +1029,6 @@ class SilentVpnService : Service() {
         val now = System.currentTimeMillis()
         val wasPaused = pausedForNetwork || isTunnelPaused
         DebugLog.i("VpnService", "network recovery: $reason (paused=$wasPaused)")
-        if (olcrtcSessionActive || lastOlcrtcConfigJson != null ||
-            OlcrtcTunnelManager.running.value || OlcrtcTunnelManager.tunnelReady.value) {
-            pausedForNetwork = false
-            isTunnelPaused = false
-            noInternetSinceMs = 0L
-            recoverOlcrtcAfterNetwork(reason)
-            return
-        }
         if (WdttTunnelManager.isBootstrapMode()) {
             if (!WdttTunnelManager.running.value || !WdttTunnelManager.tunnelReady.value) WdttTunnelManager.resume()
             else WdttTunnelManager.reapplyWireGuardForNetworkChange(applicationContext)
@@ -1192,7 +1052,7 @@ class SilentVpnService : Service() {
         tunnelWake.onRecovery(SystemClock.elapsedRealtime())
         val ready = withContext(Dispatchers.IO) {
             VpnNetworkHelper.awaitUnderlyingReady(this@SilentVpnService,
-                preferTransport = OlcrtcRecoveryPolicy.preferTransportFromReason(reason))
+                preferTransport = NetworkRecoveryPolicy.preferTransportFromReason(reason))
         }
         if (!isRunning || epoch != disconnectEpoch) return
         if (!ready) {
@@ -1274,336 +1134,6 @@ class SilentVpnService : Service() {
         }
     }
 
-    /**
-     * peer_dead / watchdog: сброс sticky + новый room в JSON (кеш не сносим при fail fetch).
-     */
-    private suspend fun refreshOlcrtcConfigJson(oldJson: String, reason: String): String {
-        return try {
-            val repo = EntryPointAccessors.fromApplication(
-                applicationContext,
-                AppEntryPoint::class.java,
-            ).silentRepository()
-            val next = repo.reportOlcrtcRoomFailure(reason)
-                ?: return oldJson // без stale cache fallback — иначе снова WB 404
-            val provider = repo.getOlcrtcProvider()
-            val p = next.providers[provider] ?: return oldJson
-            if (p.room.isBlank() || next.crypto_key.length != 64) return oldJson
-            val obj = JSONObject(oldJson)
-            val prevRoom = obj.optString("olcrtc_room", "")
-            if (prevRoom.isNotBlank() && prevRoom == p.room) {
-                DebugLog.w("VpnService", "refreshOlcrtcConfigJson: same dead room — reject")
-                return oldJson
-            }
-            obj.put("olcrtc_room", p.room)
-            obj.put("olcrtc_crypto_key", next.crypto_key)
-            obj.put("olcrtc_provider", provider)
-            obj.put("olcrtc_transport", p.transport.ifBlank { obj.optString("olcrtc_transport", "datachannel") })
-            if (p.auth_token.isNotBlank()) {
-                obj.put("olcrtc_auth_token", p.auth_token)
-            }
-            if (prevRoom.isNotBlank() && prevRoom != p.room) {
-                WdttTunnelManager.logUi(
-                    "olcrtc_reassign",
-                    "новый канал: ${p.room.take(48)}",
-                    1,
-                )
-            }
-            obj.toString()
-        } catch (e: Exception) {
-            DebugLog.w("VpnService", "refreshOlcrtcConfigJson: ${e.message}")
-            oldJson
-        }
-    }
-
-    private fun isOlcrtcRecoverInFlight(): Boolean =
-        olcrtcRecovering || (olcrtcRecoverJob?.isActive == true)
-
-    /** Полный restart olcrtc peer (звонок / Wi‑Fi↔LTE / peer closed / потеря сигнала). */
-    private fun recoverOlcrtcAfterNetwork(reason: String) {
-        val cfg = lastOlcrtcConfigJson ?: OlcrtcTunnelManager.lastConfigJson()
-        val preferFromReason = OlcrtcRecoveryPolicy.preferTransportFromReason(reason)
-        val now = System.currentTimeMillis()
-        val decision = OlcrtcRecoveryPolicy.decideRecover(
-            OlcrtcRecoveryPolicy.RecoverInput(
-                configJson = cfg,
-                isRunning = isRunning,
-                everReady = olcrtcEverReady,
-                recoverInFlight = isOlcrtcRecoverInFlight(),
-                reason = reason,
-                preferFromReason = preferFromReason,
-                lastTransportSwitchTarget = lastTransportSwitchTarget,
-                lastTransportSwitchMs = lastTransportSwitchMs,
-                lastTransportRestartMs = lastTransportRestartMs,
-                nowMs = now,
-            ),
-        )
-        when (decision) {
-            OlcrtcRecoveryPolicy.RecoverDecision.SKIP_NO_CONFIG -> {
-                DebugLog.w("VpnService", "olcrtc recovery skipped — no config ($reason)")
-                return
-            }
-            OlcrtcRecoveryPolicy.RecoverDecision.SKIP_NOT_RUNNING -> return
-            OlcrtcRecoveryPolicy.RecoverDecision.SKIP_NEVER_READY -> {
-                DebugLog.i("VpnService", "olcrtc recovery skipped — never was ready ($reason)")
-                return
-            }
-            OlcrtcRecoveryPolicy.RecoverDecision.SKIP_IN_FLIGHT -> {
-                if (preferFromReason != null) {
-                    pendingOlcrtcPreferTransport = preferFromReason
-                }
-                DebugLog.i("VpnService", "olcrtc recovery already in flight — skip $reason")
-                return
-            }
-            OlcrtcRecoveryPolicy.RecoverDecision.SKIP_SWITCH_DUP -> {
-                DebugLog.i(
-                    "VpnService",
-                    "olcrtc transport switch duplicate ($preferFromReason) — skip",
-                )
-                return
-            }
-            OlcrtcRecoveryPolicy.RecoverDecision.SKIP_DEBOUNCE -> {
-                DebugLog.i("VpnService", "olcrtc recovery debounce ($reason)")
-                return
-            }
-            OlcrtcRecoveryPolicy.RecoverDecision.SKIP_NON_CRITICAL_NETWORK -> {
-                DebugLog.i("VpnService", "olcrtc recovery skipped — non-critical network event ($reason)")
-                return
-            }
-            OlcrtcRecoveryPolicy.RecoverDecision.ALLOW -> Unit
-        }
-        if (preferFromReason != null) {
-            lastTransportSwitchTarget = preferFromReason
-            lastTransportSwitchMs = now
-            pendingOlcrtcPreferTransport = preferFromReason
-        }
-        lastTransportRestartMs = now
-        lastOlcrtcConfigJson = cfg
-        olcrtcSessionActive = true
-        pausedForNetwork = false
-        isTunnelPaused = false
-        DebugLog.i("VpnService", "olcrtc recovery: $reason")
-        WdttTunnelManager.logUi("olcrtc_recover", "переподключение: $reason", 2)
-        postConnectingNotification()
-        VpnTileHelper.requestUpdate(this)
-        val epoch = disconnectEpoch
-        val myGen = olcrtcRecoverGen.incrementAndGet()
-        olcrtcRecovering = true
-        olcrtcRecoverJob = scope.launch(Dispatchers.IO) {
-            try {
-                OlcrtcTunnelManager.suppressPeerDeadFor(45_000L)
-                OlcrtcTunnelManager.setSessionDeadHandler { r ->
-                    if (r.startsWith("process_exit_early")) return@setSessionDeadHandler
-                    if (isOlcrtcRecoverInFlight()) return@setSessionDeadHandler
-                    if (isOlcrtcInitialConnectInProgress()) return@setSessionDeadHandler
-                    scheduleNetworkRecovery("olcrtc_peer_dead:$r", 2_500L)
-                }
-                // 1) Снять мёртвый TUN сразу — иначе 0.0.0.0/0 без peer = «нет интернета».
-                OlcrtcVpnService.suppressDestroyStop = true
-                OlcrtcTunnelManager.stop(silent = true)
-                runCatching {
-                    startService(
-                        Intent(this@SilentVpnService, OlcrtcVpnService::class.java).apply {
-                            action = OlcrtcVpnService.ACTION_STOP
-                        },
-                    )
-                }
-                delay(200L)
-
-                // 2) Ждём LTE/Wi‑Fi (prefer ≤3.5с, потом любой транспорт — самолётик/LTE).
-                val preferTransport = pendingOlcrtcPreferTransport ?: preferFromReason
-                WdttTunnelManager.logUi(
-                    "net_wait",
-                    "ждём готовность сети${preferTransport?.let { " ($it)" } ?: ""}…",
-                    2,
-                )
-                val netOk = VpnNetworkHelper.awaitUnderlyingReady(
-                    this@SilentVpnService,
-                    timeoutMs = 18_000L,
-                    preferTransport = preferTransport,
-                    preferHoldMs = 3_500L,
-                )
-                if (!isRunning || epoch != disconnectEpoch) {
-                    SessionTrace.mark("SilentVpnService.olcrtcRecover", "aborted — disconnected")
-                    return@launch
-                }
-                if (!netOk) {
-                    DebugLog.w("VpnService", "olcrtc recovery deferred — no underlying internet")
-                    WdttTunnelManager.logUi(
-                        "olcrtc_recover_wait",
-                        "нет сети — интернет без VPN, ждём…",
-                        2,
-                    )
-                    pausedForNetwork = true
-                    isTunnelPaused = true
-                    scheduleNetworkRecovery("internet_restored", 2_500L)
-                    return@launch
-                }
-
-                // 3) peer_dead / watchdog → обязательно новая room.
-                // Раньше timeout 2.5с → fallback на старый JSON → WB join 404 («через раз»).
-                val onMobile = VpnNetworkHelper.isOnMobileData(this@SilentVpnService)
-                var cfgToUse = cfg!!
-                if (OlcrtcRecoveryPolicy.shouldRefreshConfigOnRecover(onMobile, reason)) {
-                    val oldRoom = runCatching {
-                        JSONObject(cfg).optString("olcrtc_room", "")
-                    }.getOrDefault("")
-                    WdttTunnelManager.logUi(
-                        "olcrtc_reassign_wait",
-                        "новый канал (assign)…",
-                        2,
-                    )
-                    val refreshed = withTimeoutOrNull(
-                        OlcrtcRecoveryPolicy.RECOVER_REASSIGN_TIMEOUT_MS,
-                    ) {
-                        refreshOlcrtcConfigJson(cfg, reason)
-                    }
-                    val newRoom = refreshed?.let {
-                        runCatching { JSONObject(it).optString("olcrtc_room", "") }.getOrNull()
-                    }.orEmpty()
-                    if (
-                        refreshed.isNullOrBlank() ||
-                        newRoom.isBlank() ||
-                        (oldRoom.isNotBlank() && newRoom == oldRoom)
-                    ) {
-                        if (
-                            OlcrtcRecoveryPolicy.shouldFallbackToCachedRoomOnReassignMiss(reason) &&
-                            oldRoom.isNotBlank()
-                        ) {
-                            DebugLog.w(
-                                "VpnService",
-                                "olcrtc reassign miss — start cached room=${oldRoom.take(24)}",
-                            )
-                            WdttTunnelManager.logUi(
-                                "olcrtc_reassign_cache",
-                                "новая комната не пришла — старт из кеша",
-                                2,
-                            )
-                            cfgToUse = cfg!!
-                        } else {
-                            DebugLog.w(
-                                "VpnService",
-                                "olcrtc reassign failed (timeout/same room) — не стартуем stale",
-                            )
-                            WdttTunnelManager.logUi(
-                                "olcrtc_reassign_fail",
-                                "не удалось получить новую комнату — повтор…",
-                                2,
-                                isError = true,
-                            )
-                            if (OlcrtcRecoveryPolicy.shouldScheduleRecoverRetry(olcrtcEverReady, reason)) {
-                                scheduleNetworkRecovery("${reason}:retry", 4_000L)
-                            }
-                            return@launch
-                        }
-                    } else {
-                        cfgToUse = refreshed
-                        lastOlcrtcConfigJson = cfgToUse
-                    }
-                } else {
-                    WdttTunnelManager.logUi("olcrtc_recover", "старт из кеша (без fetch)", 2)
-                }
-
-                OlcrtcTunnelManager.suppressPeerDeadFor(25_000L)
-                lastTransportRestartMs = System.currentTimeMillis()
-                startService(
-                    Intent(this@SilentVpnService, OlcrtcVpnService::class.java).apply {
-                        action = OlcrtcVpnService.ACTION_START
-                        putExtra(OlcrtcVpnService.EXTRA_CONFIG, cfgToUse)
-                    },
-                )
-                withContext(Dispatchers.Main) {
-                    if (isRunning) {
-                        postConnectingNotification()
-                        watchOlcrtcReadyNotification()
-                        VpnTileHelper.requestUpdate(this@SilentVpnService)
-                    }
-                }
-                // 4) Не висеть вечно в «переподключение».
-                val ready = withTimeoutOrNull(55_000L) {
-                    while (isActive && isRunning && epoch == disconnectEpoch) {
-                        if (OlcrtcTunnelManager.tunnelReady.value) return@withTimeoutOrNull true
-                        val err = OlcrtcTunnelManager.lastError.value
-                        // Раньше ждали !running — при code=1 running залипал → UI «Подключение» на минуту.
-                        if (!err.isNullOrBlank()) {
-                            return@withTimeoutOrNull false
-                        }
-                        if (!OlcrtcTunnelManager.running.value && !OlcrtcTunnelManager.isStarting()) {
-                            return@withTimeoutOrNull false
-                        }
-                        delay(400L)
-                    }
-                    false
-                } ?: false
-                if (ready) {
-                    pausedForNetwork = false
-                    isTunnelPaused = false
-                    WdttTunnelManager.logUi("olcrtc_recover_ok", "переподключение OK", 1)
-                } else if (isRunning && epoch == disconnectEpoch) {
-                    WdttTunnelManager.logUi(
-                        "olcrtc_recover_fail",
-                        "переподключение не поднялось — выкл/вкл VPN",
-                        99,
-                        isError = true,
-                    )
-                    val retry = OlcrtcRecoveryPolicy.shouldScheduleRecoverRetry(olcrtcEverReady, reason)
-                    if (retry && reason.count { it == ':' } < 2) {
-                        // не больше 2 авто-retry, иначе «тихо мёртвый» Connected
-                        scheduleNetworkRecovery("$reason:retry", 4_000L)
-                    } else {
-                        WdttTunnelManager.logUi(
-                            "olcrtc_dead",
-                            "обход остановлен — нет связи с комнатой",
-                            99,
-                            isError = true,
-                        )
-                        withContext(Dispatchers.Main) {
-                            disconnect()
-                        }
-                    }
-                }
-            } catch (e: CancellationException) {
-                DebugLog.i("VpnService", "olcrtc recovery cancelled ($reason)")
-                throw e
-            } catch (e: Exception) {
-                DebugLog.e("VpnService", "olcrtc recovery failed: ${e.message}", e)
-                WdttTunnelManager.logUi(
-                    "olcrtc_recover_fail",
-                    "переподключение failed: ${e.message}",
-                    99,
-                    isError = true,
-                )
-            } finally {
-                OlcrtcVpnService.suppressDestroyStop = false
-                if (olcrtcRecoverGen.get() == myGen) {
-                    olcrtcRecovering = false
-                    pendingOlcrtcPreferTransport = null
-                }
-            }
-        }
-    }
-
-    /** Ложные recovery (validated flip, idle verify) — не убивать libclient при живых воркерах. */
-    private fun isRealNetworkRecoveryReason(reason: String): Boolean =
-        NetworkRecoveryPolicy.isRealNetworkRecoveryReason(reason)
-
-    private fun isSpuriousRecoveryReason(reason: String): Boolean =
-        NetworkRecoveryPolicy.isSpuriousRecoveryReason(reason)
-
-    private fun shouldSkipTransportRestart(reason: String): Boolean =
-        NetworkRecoveryPolicy.shouldSkipTransportRestart(
-            NetworkRecoveryPolicy.TransportRestartInput(
-                bootstrapMode = WdttTunnelManager.isBootstrapMode(),
-                reason = reason,
-                transportHealthy = WdttTunnelManager.isTransportHealthy(),
-                workerRampUpActive = WdttTunnelManager.isWorkerRampUpActive(),
-                activeWorkers = WdttTunnelManager.activeWorkers.value,
-                totalWorkers = WdttTunnelManager.lastParams()?.workers,
-                lastTransportRestartMs = lastTransportRestartMs,
-                nowMs = System.currentTimeMillis(),
-                minRestartIntervalMs = MIN_TRANSPORT_RESTART_INTERVAL_MS,
-            ),
-        )
-
     private fun currentTrafficMb(): Double {
         val stats = WdttTunnelManager.stats.value
         return Regex("""Трафик:\s*([\d.]+)""")
@@ -1614,68 +1144,17 @@ class SilentVpnService : Service() {
             ?: 0.0
     }
 
-    private fun scheduleRecoveryVerification(reason: String, trafficBeforeMb: Double) {
-        recoveryVerifyJob?.cancel()
-        if (recoverySuppressedForRampUp()) return
-        // fast-путь не трогал libclient — idle-трафик за 4 с не повод для полного restart.
-        if (reason.startsWith("fast:") || reason.startsWith("resume:")) return
-        // После transport_switch / RAT / handover воркеры ramp-up 10–30 с — второй restart через 4 с не нужен.
-        if (
-            reason.contains("transport_switch") ||
-            reason.contains("rat_switch") ||
-            reason.contains("gap_restored") ||
-            reason.contains("link_handover") ||
-            reason.contains("phone_call_end") ||
-            reason.contains("validated_after_gap") ||
-            reason.contains("internet_restored")
-        ) {
-            return
-        }
-        recoveryVerifyJob = scope.launch {
-            delay(RECOVERY_VERIFY_DELAY_MS)
-            if (!isRunning || phoneCallActive) return@launch
-            if (WdttTunnelManager.isNetworkRecoverySuppressed()) return@launch
-            if (WdttTunnelManager.isWorkerRampUpActive()) return@launch
-            if (!VpnNetworkHelper.hasAnyUnderlyingInternet(this@SilentVpnService)) return@launch
-            val workers = WdttTunnelManager.activeWorkers.value
-            val trafficAfterMb = currentTrafficMb()
-            val trafficDelta = trafficAfterMb - trafficBeforeMb
-            if (workers <= 0 || trafficDelta < RECOVERY_MIN_TRAFFIC_DELTA_MB) {
-                if (WdttTunnelManager.isTransportHealthy() && workers > 0) return@launch
-                DebugLog.w(
-                    "VpnService",
-                    "recovery verify failed ($reason): workers=$workers delta=$trafficDelta MB; force restart",
-                )
-                lastTransportRestartMs = System.currentTimeMillis()
-                WdttTunnelManager.restartTransportAfterNetwork(reason)
-                WdttTunnelManager.reapplyWireGuardForNetworkChange(applicationContext)
-            }
-        }
-    }
-
-    /** Пауза при полном обрыве; Wi‑Fi↔LTE → transport_switch (WDTT и olcrtc). */
+    /** Пауза при полном обрыве; Wi‑Fi↔LTE → transport_switch. */
     private fun checkUnderlyingNetwork() {
         if (!isRunning) return
         pollPhoneCallState()
-        val olcrtcLive =
-            olcrtcSessionActive ||
-                OlcrtcTunnelManager.running.value ||
-                OlcrtcTunnelManager.tunnelReady.value
         val wdttLive = WdttTunnelManager.tunnelReady.value
-        if (!wdttLive && !olcrtcLive && !pausedForNetwork && !isTunnelPaused) return
-        if (!olcrtcLive && WdttTunnelManager.isNetworkRecoverySuppressed()) return
+        if (!wdttLive && !pausedForNetwork && !isTunnelPaused) return
+        if (WdttTunnelManager.isNetworkRecoverySuppressed()) return
         // Звонок: не return целиком — иначе пропустим wifi↔lte; recover уйдёт в deferred queue.
-        if (isOlcrtcInitialConnectInProgress()) {
-            val anyOnline = VpnNetworkHelper.hasAnyUnderlyingInternet(this)
-            val validatedOnline = VpnNetworkHelper.hasUnderlyingInternet(this)
-            lastUnderlyingInternet = validatedOnline || anyOnline
-            lastMobileDataState = VpnNetworkHelper.isOnMobileData(this)
-            return
-        }
         // transport_switch не блокируем grace — иначе первые секунды после connect «залипают».
         // Пауза после сна: grace не должен блокировать internet_restored.
         if (
-            !olcrtcLive &&
             !pausedForNetwork &&
             !isTunnelPaused &&
             System.currentTimeMillis() - connectStartedAtMs < networkGraceMs()
@@ -1706,15 +1185,11 @@ class SilentVpnService : Service() {
             ) {
                 DebugLog.i(
                     "VpnService",
-                    "underlying internet lost — pause ${if (olcrtcLive) "olcrtc" else "libclient"}",
+                    "underlying internet lost — pause libclient",
                 )
                 pausedForNetwork = true
                 isTunnelPaused = true
-                if (olcrtcLive) {
-                    OlcrtcTunnelManager.stop(silent = true)
-                } else {
-                    WdttTunnelManager.pause()
-                }
+                WdttTunnelManager.pause()
             }
         } else {
             noInternetSinceMs = 0L
@@ -1868,59 +1343,6 @@ class SilentVpnService : Service() {
         transportWatchdogJob = scope.launch {
             delay(1000)
             while (isActive && isRunning) {
-                // olcrtc: watchdog своего транспорта; WDTT resume не трогаем.
-                    if (
-                        OlcrtcRecoveryPolicy.isOlcrtcSessionLive(
-                            sessionActive = olcrtcSessionActive,
-                            running = OlcrtcTunnelManager.running.value,
-                            tunnelReady = OlcrtcTunnelManager.tunnelReady.value,
-                            lastConfigPresent = lastOlcrtcConfigJson != null,
-                        )
-                    ) {
-                    val suspect = OlcrtcTunnelManager.isPeerLivenessSuspect()
-                    val recentTraffic =
-                        !suspect && OlcrtcTunnelManager.hasRecentTunnelTraffic()
-                    val action = OlcrtcRecoveryPolicy.decideWatchdog(
-                        OlcrtcRecoveryPolicy.WatchdogInput(
-                            sessionActive = olcrtcSessionActive,
-                            running = OlcrtcTunnelManager.running.value,
-                            tunnelReady = OlcrtcTunnelManager.tunnelReady.value,
-                            recoverInFlight = isOlcrtcRecoverInFlight(),
-                            initialConnectInProgress = isOlcrtcInitialConnectInProgress(),
-                            starting = OlcrtcTunnelManager.isStarting(),
-                            withinLibclientConnectGrace = isWithinConnectGrace(),
-                            sinceRestartMs = System.currentTimeMillis() - lastTransportRestartMs,
-                            socksHealthy = true,
-                            socksFailStreak = olcrtcSocksFailStreak,
-                            recentTunnelTraffic = recentTraffic,
-                        ),
-                    )
-                    // gstatic probe на Telemost = секунды зависания YT/TG; SOCKS_DEAD
-                    // из decideWatchdog больше не приходит.
-                    if (recentTraffic) olcrtcSocksFailStreak = 0
-                    val resolved = action
-                    when (resolved) {
-                        OlcrtcRecoveryPolicy.WatchdogAction.STUCK -> {
-                            DebugLog.w("VpnService", "transportWatchdog: olcrtc stuck (running, not ready)")
-                            scheduleNetworkRecovery("watchdog_olcrtc_stuck", 800L)
-                        }
-                        OlcrtcRecoveryPolicy.WatchdogAction.DOWN -> {
-                            DebugLog.w("VpnService", "transportWatchdog: olcrtc down — recover")
-                            scheduleNetworkRecovery("watchdog_olcrtc_down", 800L)
-                        }
-                        OlcrtcRecoveryPolicy.WatchdogAction.SOCKS_DEAD -> {
-                            DebugLog.w(
-                                "VpnService",
-                                "transportWatchdog: olcrtc SOCKS dead (streak=$olcrtcSocksFailStreak) — recover",
-                            )
-                            olcrtcSocksFailStreak = 0
-                            scheduleNetworkRecovery("watchdog_olcrtc_socks", 500L)
-                        }
-                        OlcrtcRecoveryPolicy.WatchdogAction.NONE -> Unit
-                    }
-                    delay(2000)
-                    continue
-                }
                 if (!phoneCallActive && !pausedForNetwork && !WdttTunnelManager.isNetworkRecoverySuppressed() &&
                     WdttTunnelManager.shouldRetryVkStartup() && VpnNetworkHelper.hasAnyUnderlyingInternet(this@SilentVpnService)
                 ) {
@@ -2057,10 +1479,9 @@ class SilentVpnService : Service() {
         tunnelWake.update(
             nowMs = SystemClock.elapsedRealtime(),
             sessionRunning = isRunning,
-            tunnelReady = WdttTunnelManager.tunnelReady.value || OlcrtcTunnelManager.tunnelReady.value,
+            tunnelReady = WdttTunnelManager.tunnelReady.value,
             paused = pausedForNetwork || isTunnelPaused,
             trafficMb = currentTrafficMb(),
-            continuousTraffic = olcrtcSessionActive || OlcrtcTunnelManager.running.value,
         )
     }
 
@@ -2213,7 +1634,7 @@ class SilentVpnService : Service() {
 
     private fun postVpnNotification(stats: String) {
         val tunnelUp =
-            WdttTunnelManager.tunnelReady.value || OlcrtcTunnelManager.tunnelReady.value
+            WdttTunnelManager.tunnelReady.value
         if (!isRunning || !tunnelUp) return
         val body = notificationBody(ready = true, stats = stats)
         if (!notificationGate.shouldPublish(true, body, SystemClock.elapsedRealtime())) return
@@ -2223,39 +1644,6 @@ class SilentVpnService : Service() {
     private fun postConnectingNotification() {
         if (!notificationGate.shouldPublish(false, "connecting", SystemClock.elapsedRealtime())) return
         startFg(buildConnectingNotification())
-    }
-
-    /** olcrtc: SilentVpnService держит FG, а ready приходит из OlcrtcTunnelManager. */
-    private fun watchOlcrtcReadyNotification() {
-        olcrtcReadyWatchJob?.cancel()
-        olcrtcErrorWatchJob?.cancel()
-        olcrtcReadyWatchJob = scope.launch {
-            OlcrtcTunnelManager.tunnelReady.collect { ready ->
-                if (!isRunning) return@collect
-                if (ready) {
-                    olcrtcEverReady = true
-                    olcrtcSocksFailStreak = 0
-                    postVpnNotification("olcrtc · туннель активен")
-                    VpnTileHelper.requestUpdate(this@SilentVpnService)
-                } else if (OlcrtcTunnelManager.running.value) {
-                    postConnectingNotification()
-                }
-            }
-        }
-        // Ранний code=1 / SOCKS fail: не оставлять FGS «Подключение…» на Honor/Realme.
-        olcrtcErrorWatchJob = scope.launch {
-            OlcrtcTunnelManager.lastError.collect { err ->
-                if (!isRunning || !olcrtcSessionActive) return@collect
-                if (err.isNullOrBlank()) return@collect
-                if (olcrtcEverReady || isOlcrtcRecoverInFlight()) return@collect
-                if (isOlcrtcInitialConnectInProgress()) return@collect
-                if (OlcrtcTunnelManager.tunnelReady.value) return@collect
-                if (OlcrtcTunnelManager.isStarting()) return@collect
-                DebugLog.w("VpnService", "olcrtc start failed — disconnect: $err")
-                WdttTunnelManager.logUi("olcrtc_start_dead", err, 99, isError = true)
-                disconnect()
-            }
-        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -2298,7 +1686,6 @@ class SilentVpnService : Service() {
         dataCheckJob?.cancel()
         dataWatch.reset()
         recoveredUnderlying = null
-        recoveryVerifyJob?.cancel()
         statsUpdaterJob?.cancel()
         connectGuardJob?.cancel()
         isRunning = false

@@ -14,7 +14,6 @@ import com.silent.vpn.MainActivity
 import com.silent.vpn.R
 import com.silent.vpn.SilentApp
 import com.silent.vpn.ui.BrandMarkIcons
-import com.silent.vpn.vpn.OlcrtcTunnelManager
 import com.silent.vpn.vpn.WdttTunnelManager
 import com.silent.vpn.vpn.captcha.ManlCaptchaWebViewManager
 import kotlinx.coroutines.CancellationException
@@ -27,7 +26,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Quick Settings — состояние включённой сессии WDTT/olcrtc.
+ * Quick Settings — состояние включённой сессии WDTT.
  * Потеря ready при смене сети не выключает рубильник и не меняет действие на CONNECT.
  */
 @RequiresApi(Build.VERSION_CODES.N)
@@ -46,10 +45,8 @@ class SilentVpnTileService : TileService() {
                 combine(
                     WdttTunnelManager.running,
                     WdttTunnelManager.tunnelReady,
-                    OlcrtcTunnelManager.running,
-                    OlcrtcTunnelManager.tunnelReady,
                     VpnTileHelper.stateChanges,
-                ) { _, _, _, _, _ -> Unit }.collect {
+                ) { _, _, _ -> Unit }.collect {
                     updateTile()
                 }
             } catch (e: CancellationException) {
@@ -84,8 +81,6 @@ class SilentVpnTileService : TileService() {
         serviceRunning = SilentVpnService.isRunning,
         wdttRunning = WdttTunnelManager.running.value,
         wdttReady = WdttTunnelManager.isTransportReadyStrict(),
-        olcrtcRunning = OlcrtcTunnelManager.running.value,
-        olcrtcReady = OlcrtcTunnelManager.tunnelReady.value,
         captchaPending = VpnTileConnect.isCaptchaPending(),
     )
 

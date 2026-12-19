@@ -196,9 +196,6 @@ object WdttTunnelManager {
     fun isCaptchaInProgress() = captcha
     fun clearStaleSession() { running.value = false; tunnelReady.value = false }
 }
-object OlcrtcTunnelManager {
-    val running = MutableStateFlow(false); val tunnelReady = MutableStateFlow(false)
-}
 ''',
     "captcha.kt": r'''
 package com.silent.vpn.vpn.captcha
@@ -265,15 +262,18 @@ fun main() {
     VpnTileHelper.requestUpdate(tile)
     test("service stop updates bound tile without native flow emission") { check(tile.qsTile!!.state == Tile.STATE_INACTIVE) }
     SilentVpnService.isRunning = true
-    OlcrtcTunnelManager.running.value = true
-    OlcrtcTunnelManager.tunnelReady.value = true
-    test("RTC readiness uses same enabled switch") {
+    WdttTunnelManager.running.value = true
+    WdttTunnelManager.tunnelReady.value = true
+    WdttTunnelManager.strictReady = true
+    VpnTileHelper.requestUpdate(tile)
+    test("WDTT readiness uses same enabled switch") {
         check(tile.qsTile!!.state == Tile.STATE_ACTIVE)
         check(tile.qsTile!!.subtitle == "3")
     }
-    OlcrtcTunnelManager.tunnelReady.value = false
+    WdttTunnelManager.tunnelReady.value = false
+    WdttTunnelManager.strictReady = false
     tile.onClick()
-    test("RTC recovery click disconnects") { check(tile.started.last().action == "DISCONNECT") }
+    test("WDTT recovery click disconnects") { check(tile.started.last().action == "DISCONNECT") }
     ManlCaptchaWebViewManager.isCaptchaPending = true
     VpnTileHelper.requestUpdate(tile)
     val startedBeforeCaptcha = tile.started.size
@@ -284,15 +284,14 @@ fun main() {
         check(tile.started.size == startedBeforeCaptcha)
     }
     ManlCaptchaWebViewManager.isCaptchaPending = false
-    OlcrtcTunnelManager.running.value = false
     tile.onStopListening()
     SilentVpnService.isRunning = false
     WdttTunnelManager.running.value = false
-    OlcrtcTunnelManager.tunnelReady.value = true
+    WdttTunnelManager.tunnelReady.value = true
     tile.onStartListening()
-    test("dead owner cannot display stale RTC readiness as enabled") { check(tile.qsTile!!.state == Tile.STATE_INACTIVE) { "dead VPN service still shows ON" } }
+    test("dead owner cannot display stale WDTT readiness as enabled") { check(tile.qsTile!!.state == Tile.STATE_INACTIVE) { "dead VPN service still shows ON" } }
     tile.onStopListening()
-    OlcrtcTunnelManager.tunnelReady.value = false
+    WdttTunnelManager.tunnelReady.value = false
     // Flush the previous scenario's trailing refresh, then start after its interval.
     Handler.advanceBy(2_500)
     Handler.advanceBy(2_500)

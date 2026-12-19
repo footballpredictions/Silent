@@ -324,7 +324,6 @@ fun MainScreen(
     onUpdatePolling: (Boolean) -> Unit = {},
     appearanceMode: AppearanceMode = AppearanceMode.LIGHT,
     onToggleAppearance: () -> Unit = {},
-    onEnsureOlcrtcApi: suspend (providers: Array<out String>) -> Boolean = { true },
 ) {
     val palette = remember(theme, appearanceMode) { theme.resolveThemePalette(appearanceMode) }
     val bg = palette.bg
@@ -874,7 +873,6 @@ fun MainScreen(
                             repo,
                             fg,
                             vpnState = vpnState,
-                            onEnsureBypassApi = onEnsureOlcrtcApi,
                         ) { menuPage = MenuPage.ROOT }
                         MenuPage.HASHES -> MenuHashesScreen(repo, fg) { menuPage = MenuPage.ROOT }
                         MenuPage.BONUSES -> {

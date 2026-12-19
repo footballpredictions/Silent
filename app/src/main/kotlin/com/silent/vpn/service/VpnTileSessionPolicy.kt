@@ -8,12 +8,10 @@ internal object VpnTileSessionPolicy {
         serviceRunning: Boolean,
         wdttRunning: Boolean,
         wdttReady: Boolean,
-        olcrtcRunning: Boolean,
-        olcrtcReady: Boolean,
         captchaPending: Boolean,
     ): State = State(
         enabled = serviceRunning,
-        ready = serviceRunning && ((wdttRunning && wdttReady) || (olcrtcRunning && olcrtcReady)),
+        ready = serviceRunning && wdttRunning && wdttReady,
         captchaPending = serviceRunning && captchaPending,
     )
 }

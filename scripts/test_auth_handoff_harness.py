@@ -9,6 +9,9 @@ from test_tile_state_harness import ROOT, JAVA, jar
 
 def method(source, name):
     start = re.search(r'(?m)^\s*(?:private |override )?fun '+re.escape(name)+r'\(', source).start()
+    line = source[start:].lstrip().splitlines()[0]
+    if ' = ' in line and '{' not in line:
+        return line
     opening = source.index('{', start)
     depth = 1
     end = opening + 1
@@ -22,7 +25,7 @@ def main():
     source = (ROOT/'app/src/main/kotlin/com/silent/vpn/MainViewModel.kt').read_text(encoding='utf-8')
     methods = '\n'.join(method(source, n) for n in (
         'ensureBootstrapForAuthFlow', 'reconcileLoginBootstrapSession',
-        'updateBootstrapReadyFlag', 'refreshBootstrapCountdownNow'))
+        'updateBootstrapReadyFlag', 'refreshBootstrapCountdownNow', 'bootstrapSessionUnlimited'))
     fixture = r'''
 package harness
 class Box<T>(var value: T)
@@ -38,6 +41,8 @@ object WdttTunnelManager {
 object DebugLog { fun i(tag: String, msg: String) {} }
 class Repo {
  var loggedIn = false
+ var accountMode = false
+ fun isVkAccountMode() = accountMode
  fun isLoggedIn() = loggedIn
  fun setTunnelApiFromWgAddress(address: String) {}
  fun ensureBootstrapTunnelApi() {}
@@ -77,6 +82,14 @@ fun main() {
  scenario("real bootstrap can be reattached after handoff") {
   val f=Fixture(); f.ensureBootstrapForAuthFlow(Context())
   check(f._bootstrapReady.value && f.timers==1 && f.starts==0)
+ }
+ scenario("expired bootstrap reattaches only for the unlimited account mode") {
+  val f=Fixture(); f._bootstrapExpired.value=true
+  f.ensureBootstrapForAuthFlow(Context())
+  check(!f._bootstrapReady.value && f.starts==0)
+  f.repo.accountMode=true
+  f.ensureBootstrapForAuthFlow(Context())
+  check(f._bootstrapReady.value && f.starts==0)
  }
  scenario("lost transport clears green countdown immediately") {
   val f=Fixture(); f.reconcileLoginBootstrapSession(Context())

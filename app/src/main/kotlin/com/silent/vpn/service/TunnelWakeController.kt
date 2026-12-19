@@ -36,7 +36,6 @@ internal class TunnelWakeController(private val lock: Lock) {
         tunnelReady: Boolean,
         paused: Boolean,
         trafficMb: Double,
-        continuousTraffic: Boolean = false,
     ) {
         if (!sessionRunning) {
             stop()
@@ -60,8 +59,6 @@ internal class TunnelWakeController(private val lock: Lock) {
             // A restarted native process resets the counter; it is not traffic.
             lastTrafficMb = total
         }
-        // Legacy debug RTC has no byte counter; retain its transfer protection.
-        if (continuousTraffic && tunnelReady) trafficUntilMs = nowMs + 45_000L
         wasReady = tunnelReady
         refreshLock(nowMs)
     }

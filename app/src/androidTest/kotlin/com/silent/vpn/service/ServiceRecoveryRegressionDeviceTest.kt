@@ -130,6 +130,17 @@ class ServiceRecoveryRegressionDeviceTest {
         }
     }
 
+    @Test fun staleTileConfigCannotStopAnExistingTransport() = withTransport { service, transport ->
+        for ((key, family) in listOf("bypass_family" to "olcrtc", "bypassFamily" to "olcrtc2")) {
+            val intent = Intent(SilentVpnService.ACTION_CONNECT)
+                .putExtra(SilentVpnService.EXTRA_FROM_TILE, true)
+                .putExtra(SilentVpnService.EXTRA_CONFIG, JSONObject().put(key, family).toString())
+            assertEquals(android.app.Service.START_STICKY, service.onStartCommand(intent, 0, 1))
+            assertTrue(SilentVpnService.isRunning && WdttTunnelManager.tunnelReady.value)
+            assertEquals(0, transport.stops())
+        }
+    }
+
     @Test fun validationProbeAloneDoesNotStopAnExistingTransport() = withTransport { service, transport ->
         recover(service, "validated_after_gap")
         assertEquals("A validation probe flag alone killed the live VPN transport", 0, transport.stops())

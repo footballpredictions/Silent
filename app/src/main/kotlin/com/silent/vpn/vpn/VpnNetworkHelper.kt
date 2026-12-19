@@ -8,7 +8,6 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.telephony.TelephonyManager
 import com.silent.vpn.policy.NetworkRecoveryPolicy
-import com.silent.vpn.policy.OlcrtcRecoveryPolicy
 import com.silent.vpn.service.SilentVpnService
 import com.silent.vpn.util.DebugLog
 import kotlinx.coroutines.delay
@@ -64,7 +63,7 @@ object VpnNetworkHelper {
             if (owner < 0) unknownOwner = true
         }
         if (unknownOwner && !SilentVpnService.isRunning &&
-            !WdttTunnelManager.running.value && !OlcrtcTunnelManager.running.value
+            !WdttTunnelManager.running.value
         ) {
             "Android видит активную VPN-сеть, но не показывает её владельца. Проверьте раздел VPN в настройках."
         } else {
@@ -121,15 +120,12 @@ object VpnNetworkHelper {
         return fallback
     }
 
-    /** Silent VPN-сеть (WG или hev/olcrtc) — для HTTP, когда app в disallow. */
+    /** Silent VPN-сеть — для HTTP, когда app в disallow. */
     fun getSilentVpnNetwork(context: Context): Network? {
-        val olcrtcUp =
-            runCatching { OlcrtcTunnelManager.tunnelReady.value || OlcrtcTunnelManager.running.value }
-                .getOrDefault(false)
         val wdttUp = SilentVpnService.isRunning || WdttTunnelManager.tunnelReady.value
-        if (!olcrtcUp && !wdttUp) return null
+        if (!wdttUp) return null
         findOurVpnNetwork(context)?.let { return it }
-        if (!SilentVpnService.isRunning && !olcrtcUp) return null
+        if (!SilentVpnService.isRunning) return null
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         for (network in cm.allNetworks) {
             val caps = cm.getNetworkCapabilities(network) ?: continue
@@ -260,15 +256,15 @@ object VpnNetworkHelper {
     ): Boolean {
         val started = System.currentTimeMillis()
         val deadline = started + timeoutMs
-        val want = OlcrtcRecoveryPolicy.normalizePreferTransport(preferTransport)
+        val want = NetworkRecoveryPolicy.normalizePreferTransport(preferTransport)
         while (System.currentTimeMillis() < deadline) {
             val elapsed = System.currentTimeMillis() - started
             val fp = underlyingTransportFingerprint(context)
             val validated = hasUnderlyingInternet(context)
             val any = hasAnyUnderlyingInternet(context)
             if (
-                OlcrtcRecoveryPolicy.shouldAcceptUnderlyingReady(
-                    OlcrtcRecoveryPolicy.UnderlyingReadySample(
+                NetworkRecoveryPolicy.shouldAcceptUnderlyingReady(
+                    NetworkRecoveryPolicy.UnderlyingReadySample(
                         elapsedMs = elapsed,
                         fingerprint = fp,
                         validated = validated,
@@ -288,7 +284,7 @@ object VpnNetworkHelper {
             TAG,
             "awaitUnderlyingReady timeout prefer=$want fp=${underlyingTransportFingerprint(context)} any=$any",
         )
-        return OlcrtcRecoveryPolicy.shouldAcceptUnderlyingReadyOnTimeout(any)
+        return NetworkRecoveryPolicy.shouldAcceptUnderlyingReadyOnTimeout(any)
     }
 
     private fun hasUsableWifi(caps: NetworkCapabilities): Boolean {

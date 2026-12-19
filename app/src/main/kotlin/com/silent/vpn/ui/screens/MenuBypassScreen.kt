@@ -36,8 +36,6 @@ fun MenuBypassScreen(
     repo: SilentRepository,
     fg: Color,
     vpnState: VpnState,
-    @Suppress("UNUSED_PARAMETER")
-    onEnsureBypassApi: suspend (providers: Array<out String>) -> Boolean = { true },
     onBack: () -> Unit,
 ) {
     var selectedServerSlot by remember { mutableStateOf(SilentRepository.normalizePreferredServer(repo.getPreferredServer())) }

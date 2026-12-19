@@ -9,10 +9,8 @@ class VpnTileSessionPolicyTest {
         owner: Boolean = true,
         wdttRunning: Boolean = false,
         wdttReady: Boolean = false,
-        rtcRunning: Boolean = false,
-        rtcReady: Boolean = false,
         captcha: Boolean = false,
-    ) = VpnTileSessionPolicy.resolve(owner, wdttRunning, wdttReady, rtcRunning, rtcReady, captcha)
+    ) = VpnTileSessionPolicy.resolve(owner, wdttRunning, wdttReady, captcha)
 
     @Test
     fun `WDTT ready gap keeps on off switch enabled`() {
@@ -30,23 +28,15 @@ class VpnTileSessionPolicyTest {
     }
 
     @Test
-    fun `RTC recovery keeps session enabled until its owner stops`() {
-        assertTrue(state(rtcRunning = true, rtcReady = true).ready)
-        assertTrue(state(rtcRunning = true).enabled)
-        assertFalse(state(rtcRunning = true).ready)
-        assertFalse(state(owner = false, rtcRunning = true, rtcReady = true).enabled)
-    }
-
-    @Test
     fun `stale transport flags cannot resurrect a stopped session`() {
-        val stopped = state(owner = false, wdttRunning = true, wdttReady = true, rtcRunning = true, rtcReady = true)
+        val stopped = state(owner = false, wdttRunning = true, wdttReady = true)
         assertFalse(stopped.enabled)
         assertFalse(stopped.ready)
     }
 
     @Test
     fun `ready flag without running transport is connecting`() {
-        assertFalse(state(wdttReady = true, rtcReady = true).ready)
+        assertFalse(state(wdttReady = true).ready)
     }
 
     @Test

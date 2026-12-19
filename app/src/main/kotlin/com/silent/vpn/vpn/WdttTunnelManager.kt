@@ -207,16 +207,12 @@ object WdttTunnelManager {
     }
 
     /**
-     * UI «Лог VPN» + logcat. Для olcrtc/диагностики — всегда в панель.
+     * UI «Лог VPN» + logcat.
      * (Ранее traceApp писал только logcat → лог в приложении пустой.)
      */
     fun logUi(key: String, message: String, priority: Int = 2, isError: Boolean = false) {
         updateLog(key, message, priority, isError)
         if (isError) android.util.Log.w("App", message) else android.util.Log.i("App", message)
-        // Все olcrtc-* события → единый фильтр Logcat: tag:SVPN_OLC
-        if (key.startsWith("olcrtc") || key.contains("olcrtc", ignoreCase = true)) {
-            com.silent.vpn.util.OlcrtcDiag.fromUiKey(key, message, isError)
-        }
     }
 
     /** Совместимость: то же, что [logUi]. */

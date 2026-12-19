@@ -527,13 +527,9 @@ class NetworkRecoveryPolicyTest {
     }
 
     @Test
-    fun `olcrtc recovery reasons are real not spurious`() {
-        assertTrue(NetworkRecoveryPolicy.isRealNetworkRecoveryReason("olcrtc_peer_dead:x"))
-        assertTrue(NetworkRecoveryPolicy.isRealNetworkRecoveryReason("watchdog_olcrtc_down"))
-        assertTrue(NetworkRecoveryPolicy.isRealNetworkRecoveryReason("watchdog_olcrtc_stuck"))
-        assertTrue(NetworkRecoveryPolicy.isRealNetworkRecoveryReason("watchdog_olcrtc_socks"))
+    fun `transport switch is a real recovery reason`() {
         assertTrue(NetworkRecoveryPolicy.isRealNetworkRecoveryReason("transport_switch:mobile"))
-        assertFalse(NetworkRecoveryPolicy.isSpuriousRecoveryReason("watchdog_olcrtc_down"))
+        assertFalse(NetworkRecoveryPolicy.isSpuriousRecoveryReason("transport_switch:mobile"))
     }
 
     @Test
@@ -588,6 +584,96 @@ class NetworkRecoveryPolicyTest {
                 anyOnline = true,
                 validatedOnline = false,
             ),
+        )
+    }
+
+    @Test
+    fun `await underlying ready LTE airplane and prefer hold`() {
+        // Prefer cell, validated cell — сразу ok.
+        assertTrue(
+            NetworkRecoveryPolicy.shouldAcceptUnderlyingReady(
+                NetworkRecoveryPolicy.UnderlyingReadySample(
+                    elapsedMs = 100L,
+                    fingerprint = "cell",
+                    validated = true,
+                    anyInternet = true,
+                    preferTransport = "cell",
+                    preferHoldMs = 3_500L,
+                ),
+            ),
+        )
+        // Prefer wifi, но уже cell и hold ещё не вышел — не ok (ждём wifi).
+        assertFalse(
+            NetworkRecoveryPolicy.shouldAcceptUnderlyingReady(
+                NetworkRecoveryPolicy.UnderlyingReadySample(
+                    elapsedMs = 1_000L,
+                    fingerprint = "cell",
+                    validated = true,
+                    anyInternet = true,
+                    preferTransport = "wifi",
+                    preferHoldMs = 3_500L,
+                ),
+            ),
+        )
+        // После preferHold — принимаем любой validated (самолётик → LTE, wifi уже нет).
+        assertTrue(
+            NetworkRecoveryPolicy.shouldAcceptUnderlyingReady(
+                NetworkRecoveryPolicy.UnderlyingReadySample(
+                    elapsedMs = 3_600L,
+                    fingerprint = "cell",
+                    validated = true,
+                    anyInternet = true,
+                    preferTransport = "wifi",
+                    preferHoldMs = 3_500L,
+                ),
+            ),
+        )
+        // LTE без VALIDATED: any internet после 1.2с + preferHold.
+        assertFalse(
+            NetworkRecoveryPolicy.shouldAcceptUnderlyingReady(
+                NetworkRecoveryPolicy.UnderlyingReadySample(
+                    elapsedMs = 1_500L,
+                    fingerprint = "cell",
+                    validated = false,
+                    anyInternet = true,
+                    preferTransport = "cell",
+                    preferHoldMs = 3_500L,
+                ),
+            ),
+        )
+        assertTrue(
+            NetworkRecoveryPolicy.shouldAcceptUnderlyingReady(
+                NetworkRecoveryPolicy.UnderlyingReadySample(
+                    elapsedMs = 3_600L,
+                    fingerprint = "cell",
+                    validated = false,
+                    anyInternet = true,
+                    preferTransport = "cell",
+                    preferHoldMs = 3_500L,
+                ),
+            ),
+        )
+        assertTrue(NetworkRecoveryPolicy.shouldAcceptUnderlyingReadyOnTimeout(anyInternet = true))
+        assertFalse(NetworkRecoveryPolicy.shouldAcceptUnderlyingReadyOnTimeout(anyInternet = false))
+    }
+
+    @Test
+    fun `wifi cell targets match NetworkRecoveryPolicy`() {
+        assertEquals(
+            NetworkRecoveryPolicy.wifiCellTransportTarget("wifi", "cell"),
+            "mobile",
+        )
+        assertEquals(
+            NetworkRecoveryPolicy.preferTransportFromReason(
+                "transport_switch:${NetworkRecoveryPolicy.wifiCellTransportTarget("wifi", "cell")}",
+            ),
+            "cell",
+        )
+        assertEquals(
+            NetworkRecoveryPolicy.preferTransportFromReason(
+                "transport_switch:${NetworkRecoveryPolicy.wifiCellTransportTarget("cell", "wifi")}",
+            ),
+            "wifi",
         )
     }
 }

@@ -137,10 +137,6 @@ object NetworkRecoveryPolicy {
             base == "validated_after_gap" ||
             base == "internet_restored" ||
             base == "phone_call_end" ||
-            base == "olcrtc_peer_dead" ||
-            base == "watchdog_olcrtc_down" ||
-            base == "watchdog_olcrtc_stuck" ||
-            base == "watchdog_olcrtc_socks" ||
             base == "underlying_blackout" ||
             base == "rat_switch" ||
             base == "cell_gap_restored" ||
@@ -373,4 +369,60 @@ object NetworkRecoveryPolicy {
      */
     fun nextUnderlyingOnlineFlag(validatedOnline: Boolean, anyOnline: Boolean): Boolean =
         validatedOnline || anyOnline
+
+    data class UnderlyingReadySample(
+        val elapsedMs: Long,
+        val fingerprint: String,
+        val validated: Boolean,
+        val anyInternet: Boolean,
+        val preferTransport: String?,
+        val preferHoldMs: Long = 3_500L,
+    )
+
+    fun preferTransportFromReason(reason: String): String? = when {
+        reason.startsWith("transport_switch:wifi") ||
+            reason.startsWith("wifi_gap") ||
+            reason.startsWith("link_handover:wifi") -> "wifi"
+        reason.startsWith("transport_switch:mobile") ||
+            reason.startsWith("cell_gap") ||
+            reason.startsWith("rat_switch") ||
+            reason.startsWith("link_handover:cell") -> "cell"
+        else -> null
+    }
+
+    /** Нормализация prefer для awaitUnderlyingReady. */
+    fun normalizePreferTransport(preferTransport: String?): String? = when (preferTransport) {
+        "wifi", "eth" -> "wifi"
+        "mobile", "cell" -> "cell"
+        else -> null
+    }
+
+    /**
+     * Решение «сеть готова» без Android API — для тестов LTE/airplane/preferHold.
+     * Зеркалит VpnNetworkHelper.awaitUnderlyingReady.
+     */
+    fun shouldAcceptUnderlyingReady(sample: UnderlyingReadySample): Boolean {
+        val want = normalizePreferTransport(sample.preferTransport)
+        if (sample.validated) {
+            val match = when (want) {
+                "wifi" -> sample.fingerprint == "wifi" || sample.fingerprint == "eth"
+                "cell" -> sample.fingerprint == "cell"
+                else -> sample.fingerprint.isNotEmpty()
+            }
+            if (match || want == null || sample.elapsedMs >= sample.preferHoldMs) {
+                return true
+            }
+        }
+        // LTE после airplane часто без VALIDATED — any INTERNET после 1.2с + preferHold.
+        if (
+            sample.anyInternet &&
+            sample.elapsedMs >= 1_200L &&
+            (want == null || sample.elapsedMs >= sample.preferHoldMs)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    fun shouldAcceptUnderlyingReadyOnTimeout(anyInternet: Boolean): Boolean = anyInternet
 }

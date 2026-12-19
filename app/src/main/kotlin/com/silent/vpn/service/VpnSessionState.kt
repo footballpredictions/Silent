@@ -1,12 +1,10 @@
 package com.silent.vpn.service
 
-import com.silent.vpn.vpn.OlcrtcTunnelManager
 import com.silent.vpn.vpn.WdttTunnelManager
 import com.silent.vpn.vpn.captcha.ManlCaptchaWebViewManager
 
 /**
  * Единое состояние VPN-сессии — как [TunnelManager.running] в proxy-turn-vk-android.
- * Учитывает и WDTT, и debug-olcrtc (плитка / UI).
  */
 object VpnSessionState {
 
@@ -24,9 +22,7 @@ object VpnSessionState {
     @Volatile
     var initialOverlaySyncActive: Boolean = false
 
-    /** Туннель работает: WDTT (WG+libclient) или olcrtc (SOCKS+hev). */
     fun isActive(): Boolean {
-        if (OlcrtcTunnelManager.tunnelReady.value) return true
         return SilentVpnService.isRunning &&
             WdttTunnelManager.running.value &&
             WdttTunnelManager.isTransportReadyStrict()
@@ -35,7 +31,6 @@ object VpnSessionState {
     /** Идёт подключение или капча. */
     fun isBusy(): Boolean =
         isCaptchaPending() ||
-            (OlcrtcTunnelManager.running.value && !OlcrtcTunnelManager.tunnelReady.value) ||
             (SilentVpnService.isRunning &&
                 WdttTunnelManager.running.value &&
                 !WdttTunnelManager.tunnelReady.value)

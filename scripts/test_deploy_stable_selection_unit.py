@@ -67,6 +67,66 @@ class SelectionTests(unittest.TestCase):
         client.open_sftp.assert_not_called()
         restart.assert_not_called()
 
+    def test_failed_migration_restores_module_before_entrypoint_or_worker_changes(self):
+        client = MagicMock()
+        sftp = client.open_sftp.return_value.__enter__.return_value
+        sftp.stat.side_effect = FileNotFoundError(2, "missing")
+        remote = deploy_stable.REMOTE + "/app/schema_migrations.py"
+        with patch.object(deploy_stable, "_preflight"), \
+             patch.object(deploy_stable, "connect", return_value=client), \
+             patch.object(deploy_stable, "_verify_deploy_sources", return_value={}), \
+             patch.object(deploy_stable, "_prepare_schema", side_effect=RuntimeError("migration failed")), \
+             patch.object(deploy_stable, "_roll_api_workers") as rotate, \
+             patch.object(deploy_stable, "_restart_and_verify") as restart, \
+             self.assertRaisesRegex(RuntimeError, "migration failed"):
+            deploy_stable._deploy_selected_python(
+                ["app/main.py", "app/schema_migrations.py"], rolling_api=True, adopt_v1=True
+            )
+        self.assertEqual([x.args[1] for x in sftp.posix_rename.call_args_list], [remote])
+        sftp.remove.assert_called_once_with(remote)
+        rotate.assert_not_called()
+        restart.assert_not_called()
+
+    def test_schema_command_fails_closed(self):
+        client = MagicMock()
+        output = MagicMock()
+        output.channel.recv_exit_status.return_value = 1
+        client.exec_command.return_value = (None, output, MagicMock())
+        with self.assertRaisesRegex(RuntimeError, "migration"):
+            deploy_stable._prepare_schema(client, adopt_v1=False)
+        command = client.exec_command.call_args.args[0]
+        self.assertIn("python -m app.schema_migrations", command)
+        self.assertNotIn("--adopt-v1", command)
+
+    def test_adoption_requires_known_entrypoint(self):
+        client = MagicMock()
+        with patch.object(deploy_stable, "_remote_release_snapshot",
+                          return_value={"hashes": {"app/main.py": "unknown"}}), \
+             self.assertRaisesRegex(RuntimeError, "baseline"):
+            deploy_stable._prepare_schema(client, adopt_v1=True)
+        client.exec_command.assert_not_called()
+
+    def test_baseline_upgrade_verifies_schema_before_publishing_main(self):
+        client = MagicMock()
+        sftp = client.open_sftp.return_value.__enter__.return_value
+        order = []
+        sftp.posix_rename.side_effect = lambda tmp, target: order.append(target.rsplit("/", 1)[-1])
+        with patch.object(deploy_stable, "_preflight"), \
+             patch.object(deploy_stable, "connect", return_value=client), \
+             patch.object(deploy_stable, "_verify_deploy_sources", return_value={}), \
+             patch.object(deploy_stable, "_prepare_schema",
+                          side_effect=lambda *args, **kw: order.append(("schema", kw["adopt_v1"]))), \
+             patch.object(deploy_stable, "_roll_api_workers", side_effect=lambda *_: order.append("roll")), \
+             patch.object(deploy_stable, "_verify_admin_ui"), \
+             patch.object(deploy_stable, "_verify_registered_cell_allowlist"), \
+             patch.object(deploy_stable, "_record_deploy_manifest"), \
+             patch.object(deploy_stable, "_restart_and_verify") as restart:
+            deploy_stable._deploy_selected_python(
+                ["app/main.py", "app/schema_migrations.py"], rolling_api=True, adopt_v1=True
+            )
+        self.assertEqual(order, ["schema_migrations.py", ("schema", True), "main.py", "roll"])
+        restart.assert_not_called()
+
     def test_rolling_deploy_restores_sources_if_worker_rotation_fails(self):
         client = MagicMock()
         sftp = client.open_sftp.return_value.__enter__.return_value

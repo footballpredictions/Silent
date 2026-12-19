@@ -74,7 +74,7 @@ SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".pytest_cache"}
 # Tested fixes must not remain only in the local checkout while a partial
 # deployment restarts a different production baseline.
 CRITICAL_PYTHON = (
-    'app/main.py', 'app/api/admin.py', 'app/api/hive.py',
+    'app/main.py', 'app/schema_migrations.py', 'app/api/admin.py', 'app/api/hive.py',
     'app/services/hive_service.py', 'app/services/hive_slots.py',
     'app/services/wg_peer_gc.py', 'app/services/session_presence.py',
     'app/services/hive_online_snapshot.py', 'app/services/email_relays.py',
@@ -222,8 +222,34 @@ def _upload_cell_agent_source(sftp, client) -> None:
         print('cell-agent source', path.name)
 
 
-def _deploy_selected_python(paths: list[str], *, admin_ui: Path | None = None, cell_agent_source: bool = False, nginx_config: bool = False, vps_cleanup: bool = False, rolling_api: bool = False, tunnel_acl: bool = False) -> None:
+SCHEMA_MODULE = "app/schema_migrations.py"
+API_ENTRYPOINT = "app/main.py"
+# Legacy entrypoint that already ran the v1 DDL on every successful startup.
+LEGACY_V1_MAIN = "5d695afc4b36a03d80a3f4010549eb6dc064ec5465d0ffe936c2609838f4b67f"
+
+
+def _prepare_schema(client, *, adopt_v1: bool = False) -> None:
+    if adopt_v1:
+        current = _remote_release_snapshot(client, [API_ENTRYPOINT])
+        if current["hashes"].get(API_ENTRYPOINT) != LEGACY_V1_MAIN:
+            raise RuntimeError("Unknown schema baseline. Aborting before changing the API entrypoint.")
+    cmd = f"docker exec {shlex.quote(CONTAINER)} python -m app.schema_migrations"
+    if adopt_v1:
+        cmd += " --adopt-v1"
+    _, stdout, _ = client.exec_command(cmd + " 2>&1", timeout=90)
+    stdout.read()
+    if stdout.channel.recv_exit_status() != 0:
+        # Database exceptions can include credentials or values from user rows.
+        raise RuntimeError("API schema migration failed. Worker rotation was not started.")
+    print("Schema prepared:", "existing v1 verified" if adopt_v1 else "migration completed")
+
+
+def _deploy_selected_python(paths: list[str], *, admin_ui: Path | None = None, cell_agent_source: bool = False, nginx_config: bool = False, vps_cleanup: bool = False, rolling_api: bool = False, tunnel_acl: bool = False, adopt_v1: bool = False) -> None:
     paths = _selected_python_paths(paths)
+    if adopt_v1 and (not rolling_api or tunnel_acl or set(paths) != {SCHEMA_MODULE, API_ENTRYPOINT}):
+        raise ValueError("Adoption requires only the schema module and main.py in rolling mode")
+    # The entrypoint must remain on the working version until its dependencies and schema are ready.
+    paths.sort(key=lambda path: 2 if path == API_ENTRYPOINT else 1 if path == SCHEMA_MODULE else 0)
     if not paths:
         raise SystemExit("No Python files selected")
     _preflight()
@@ -258,6 +284,10 @@ def _deploy_selected_python(paths: list[str], *, admin_ui: Path | None = None, c
                 if rolling_api:
                     backups[remote] = f"{remote}.before-{stamp}" if existing else ""
                 print("selected Python", rel)
+                if rel == SCHEMA_MODULE:
+                    pending = [API_ENTRYPOINT] if API_ENTRYPOINT in paths else []
+                    _verify_deploy_sources(client, pending_paths=pending, verify_paths=[SCHEMA_MODULE])
+                    _prepare_schema(client, adopt_v1=adopt_v1)
             if admin_ui is not None:
                 _upload_admin_ui(sftp, client, admin_ui)
             if cell_agent_source:
@@ -310,7 +340,10 @@ def main() -> None:
     parser.add_argument("--rolling-api", action="store_true", help="Replace API workers one at a time for Python-only changes")
     parser.add_argument("--enable-tunnel-acl", action="store_true", help="Enable per-cell Nginx includes before rolling API deployment")
     parser.add_argument("--with-vps-cleanup", action="store_true", help="Install the safe host cleaner after backend verification")
+    parser.add_argument("--adopt-v1", action="store_true", help="First rolling upgrade from the verified legacy v1 API")
     args = parser.parse_args()
+    if args.adopt_v1 and not args.rolling_api:
+        parser.error("--adopt-v1 needs --rolling-api")
     if args.with_vps_cleanup and not args.python_only:
         parser.error('--with-vps-cleanup requires --python-only')
     if args.rolling_api and (
@@ -358,7 +391,7 @@ def main() -> None:
     if (not args.python_only or args.with_admin_ui) and not (dist / 'index.html').is_file():
         raise SystemExit("Сначала: cd admin-ui && npm run build")
     if args.python_only:
-        _deploy_selected_python(args.python_only, admin_ui=dist if args.with_admin_ui else None, cell_agent_source=args.with_cell_agent_source, nginx_config=args.with_nginx, vps_cleanup=args.with_vps_cleanup, rolling_api=args.rolling_api, tunnel_acl=args.enable_tunnel_acl)
+        _deploy_selected_python(args.python_only, admin_ui=dist if args.with_admin_ui else None, cell_agent_source=args.with_cell_agent_source, nginx_config=args.with_nginx, vps_cleanup=args.with_vps_cleanup, rolling_api=args.rolling_api, tunnel_acl=args.enable_tunnel_acl, adopt_v1=args.adopt_v1)
         return
     if args.with_admin_ui:
         parser.error("--with-admin-ui requires --python-only")
@@ -410,6 +443,10 @@ def main() -> None:
         print("upload docker/nginx.conf")
 
     sftp.close()
+    # Existing images may still have the legacy Uvicorn-only entrypoint.
+    if _remote_release_snapshot(client, [SCHEMA_MODULE])["container_running"]:
+        _verify_deploy_sources(client)
+        _prepare_schema(client)
     _restart_and_verify(client, expected_admin_index=dist / 'index.html')
     manifest = _verify_deploy_sources(client)
     manifest.update(broker_manifest)

@@ -86,6 +86,13 @@ type connectedUDPConn struct{ *net.UDPConn }
 
 func (c *connectedUDPConn) WriteTo(p []byte, _ net.Addr) (int, error) { return c.Write(p) }
 
+const (
+	dtlsHandshakeTimeout = 30 * time.Second
+	dtlsAlternateTimeout = 8 * time.Second
+)
+
+var errDTLSRelayTimeout = errors.New("DTLS relay handshake timed out")
+
 func RunSession(
 	ctx context.Context,
 	tp *TurnParams,
@@ -105,9 +112,14 @@ func RunSession(
 	if err != nil {
 		return false, err
 	}
+	mainTunnel := !strings.HasPrefix(deviceID, "boot:")
 	run := func(endpoint udpEndpoint, waitQuota bool) (bool, error) {
+		handshakeTimeout := dtlsHandshakeTimeout
+		if mainTunnel && len(endpoints) > 1 {
+			handshakeTimeout = dtlsAlternateTimeout
+		}
 		return runSessionOnTurnEndpoint(ctx, tp, peer, d, localPort, config,
-			sessionID, creds, deviceID, password, stats, endpoint, waitQuota)
+			sessionID, creds, deviceID, password, stats, endpoint, waitQuota, handshakeTimeout)
 	}
 	renew := func(current []udpEndpoint) ([]udpEndpoint, bool) {
 		if creds == nil || creds.Renew == nil {
@@ -122,6 +134,7 @@ func RunSession(
 			return nil, false
 		}
 		*creds = *next
+		endpoints = parsed
 		return parsed, true
 	}
 	return runOnGrantedTURNEndpoints(ctx, endpoints, func() bool { return creds.expired(time.Now()) }, renew, run)
@@ -147,13 +160,24 @@ func sameTURNEndpoints(left, right []udpEndpoint) bool {
 func runOnGrantedTURNEndpoints(ctx context.Context, endpoints []udpEndpoint, expired func() bool, renew func([]udpEndpoint) ([]udpEndpoint, bool), run func(udpEndpoint, bool) (bool, error)) (bool, error) {
 	for ctx.Err() == nil {
 		var blocked error
+		var handshakeFailure error
 		for _, endpoint := range endpoints {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
 			delivered, err := run(endpoint, false)
+			if errors.Is(err, errDTLSRelayTimeout) {
+				handshakeFailure = err
+				continue
+			}
 			var paused *turnAllocationPause
 			if !errors.As(err, &paused) {
 				return delivered, err
 			}
 			blocked = err
+		}
+		if handshakeFailure != nil {
+			return false, handshakeFailure
 		}
 		if renew != nil {
 			if next, ok := renew(endpoints); ok {
@@ -186,6 +210,7 @@ func runSessionOnTurnEndpoint(
 	stats *Stats,
 	endpoint udpEndpoint,
 	waitQuota bool,
+	handshakeTimeout time.Duration,
 ) (configDelivered bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -473,13 +498,18 @@ func runSessionOnTurnEndpoint(
 	}
 	defer dtlsConn.Close()
 
-	hctx, hcancel := context.WithTimeout(sessCtx, 30*time.Second)
+	hctx, hcancel := context.WithTimeout(sessCtx, handshakeTimeout)
 	log.Printf("[ВОРКЕР #%d] [DTLS] Рукопожатие (Handshake)...", sessionID)
 	err = dtlsConn.HandshakeContext(hctx)
+	handshakeTimedOut := errors.Is(hctx.Err(), context.DeadlineExceeded)
 	hcancel()
 	<-handshakeSem // RELEASE SEMAPHORE IMMEDIATELY AFTER HANDSHAKE
 
 	if err != nil {
+		if handshakeTimeout == dtlsAlternateTimeout && handshakeTimedOut && sessCtx.Err() == nil {
+			log.Printf("[ВОРКЕР #%d] [DTLS] Реле не ответило, пробуем запасной адрес", sessionID)
+			return false, fmt.Errorf("WRAP_AUTH_TIMEOUT: %w", errDTLSRelayTimeout)
+		}
 		if useWrap {
 			errStr := strings.ToLower(err.Error())
 			if strings.Contains(errStr, "deadline") || strings.Contains(errStr, "timeout") {

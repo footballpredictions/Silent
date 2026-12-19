@@ -192,6 +192,72 @@ func TestFullWorkerTargetWithLocalTURN(t *testing.T) {
 	t.Logf("registered %d/%d DTLS channels with %d live allocations", stats.activeConnections.Load(), target, server.AllocationCount())
 }
 
+func TestMainWorkerUsesAlternateAfterSilentDTLS(t *testing.T) {
+	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, silent := startLocalTURNServer(t, "127.0.0.1", silentRelay{socket}, nil)
+	goodServer, good := newLocalTURNServer(t, nil)
+	cert, err := selfsign.GenerateSelfSigned()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := dtls.Listen("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, &dtls.Config{
+		Certificates:         []tls.Certificate{cert},
+		ExtendedMasterSecret: dtls.RequireExtendedMasterSecret,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 13*time.Second)
+	var sessions sync.WaitGroup
+	sessions.Go(func() {
+		for {
+			conn, err := peer.Accept()
+			if err != nil {
+				return
+			}
+			sessions.Go(func() {
+				defer conn.Close()
+				if conn.(*dtls.Conn).HandshakeContext(ctx) == nil {
+					<-ctx.Done()
+				}
+			})
+		}
+	})
+	stats := &Stats{turnLimit: newTurnCapacity(1)}
+	dispatcher := &Dispatcher{}
+	dispatcher.workers.Store(&[]*WorkerSlot{})
+	result := make(chan error, 1)
+	sessions.Go(func() {
+		_, err := RunSession(ctx, &TurnParams{}, peer.Addr().(*net.UDPAddr), dispatcher, "9000", nil, 0,
+			&Credentials{User: "fixture", Pass: "fixture-pass", TurnURLs: []string{"turn:" + silent, "turn:" + good}},
+			"main-fixture", "fixture-pass", stats)
+		result <- err
+	})
+	defer func() {
+		cancel()
+		_ = peer.Close()
+		sessions.Wait()
+	}()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for stats.activeConnections.Load() == 0 {
+		select {
+		case err := <-result:
+			t.Fatalf("worker exited before reaching the alternate relay: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("allocated=%d active=%d: silent first TURN relay blocked the worker", stats.allocatedRelays.Load(), stats.activeConnections.Load())
+		case <-ticker.C:
+		}
+	}
+	if goodServer.AllocationCount() != 1 {
+		t.Fatal("the worker must be active through the second relay")
+	}
+}
+
 func newLocalTURNServer(t *testing.T, quota turn.QuotaHandler) (*turn.Server, string) {
 	return newLocalTURNServerOn(t, "127.0.0.1", quota)
 }

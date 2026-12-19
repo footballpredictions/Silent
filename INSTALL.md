@@ -42,6 +42,7 @@ python scripts/build_release.py
 
 Это единственная штатная команда сборки (из `openwrt/`). Нужны Python 3.11+,
 Go 1.26+ и исходники транспорта в соседней папке `pc/wdtt-go`.
+Для повторной сборки OpenWrt 1.0.180 с переходом на запасное TURN-реле используйте WDTT из коммита `7ca5772e00c2ddfe4c8eac02efb059b822e05b05` ветки `pc`.
 Скрипт пересобирает транспорт и создаёт в `dist/` четыре архива
 `silent-vpn-openwrt-ВЕРСИЯ-{aarch64,arm,mipsel,x86_64}.tar.gz`,
 `openwrt-packages.json` с размерами/контрольными суммами и `SHA256SUMS`.

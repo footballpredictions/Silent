@@ -64,7 +64,7 @@ struct SessionsApiPolicyTest {
         precondition(local?.serverIP != retry?.serverIP && retry != nil)
         precondition(BootstrapLaunch.configuration(hash: hash, fingerprint: "test-device", password: "", cell: 0) == nil)
         let payment = BootstrapLaunch.configuration(hash: hash, fingerprint: "test-device", password: "test-transport", cell: 1, payment: true)
-        precondition(payment?.paymentRouting == true && payment?.bootstrapDuration == 300 && local?.paymentRouting == nil)
+        precondition(payment?.paymentRouting == true && payment?.bootstrapDuration == 120 && local?.paymentRouting == nil)
         precondition(PaymentExitSwitch.Request(host: BootstrapLaunch.paymentHosts[1]).valid)
         precondition(!PaymentExitSwitch.Request(host: "192.0.2.99").valid)
         let badExit = Data("{\"command\":\"other-command\",\"host\":\"78.17.74.27\"}".utf8)
@@ -143,7 +143,9 @@ struct SessionsApiPolicyTest {
             precondition(error.code == .userAuthenticationRequired && attempts == [1])
         }
         precondition(PaymentRoute.isCheckoutURL(URL(string: "https://yoomoney.ru/quickpay/confirm.xml")!))
+        precondition(PaymentRoute.isCheckoutURL(URL(string: "https://pay.rollypay.io/pay/tok_example")!))
         precondition(!PaymentRoute.isCheckoutURL(URL(string: "https://yoomoney.ru.example/quickpay/confirm.xml")!))
+        precondition(!PaymentRoute.isCheckoutURL(URL(string: "https://panel.rollypay.io/")!))
         let config = VpnConfig(device_id: "device", wg_private_key: "test-private-key", wg_address: "10.66.66.2/32",
                                wg_dns: "1.1.1.1", server_ip: "192.0.2.1", server_port: 56000, server_public_key: "",
                                wdtt_password: "test-transport", vk_hashes: [hash], stream_count: 3, wg_mtu: 1200, selected_server: "server2")

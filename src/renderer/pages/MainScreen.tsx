@@ -444,18 +444,27 @@ export default function MainScreen({
     if (provider) setPaymentChoicePlan(null)
     try {
       const electron = (window as any).electronAPI
+      const prepareRoute = async () => {
+        const state = await electron?.vpnIsReady?.().catch(() => null)
+        if (!(state?.ready && !state?.bootstrap) && !await ensurePaymentBootstrapVpn()) {
+          throw new Error('Не удалось включить временный интернет для оплаты. Повторите.')
+        }
+      }
       if (!provider && profile?.subscription?.is_active) {
         const cached = profile.payment_previews?.[planId]
         const age = Date.now() - Date.parse(cached?.calculated_at || '')
-        const preview = cached && age >= 0 && age <= 300_000 ? cached
-          : (await api.post('/api/payments/preview', { plan_type: planId }, { timeout: 30_000 })).data
+        let preview = cached && age >= 0 && age <= 300_000 ? cached : null
+        if (!preview) {
+          await prepareRoute()
+          preview = (await api.post('/api/payments/preview', { plan_type: planId }, { timeout: 30_000 })).data
+        }
         if (!preview?.message) throw new Error('Не удалось получить расчёт продления')
-        if (!window.confirm(preview.message + '\n\nПерейти к оплате?')) return
+        if (!window.confirm(preview.message + '\n\nПерейти к оплате?')) {
+          if (isPaymentBootstrapActive()) await stopPaymentBootstrapVpn().catch(() => null)
+          return
+        }
       }
-      const state = await electron?.vpnIsReady?.().catch(() => null)
-      if (!(state?.ready && !state?.bootstrap) && !await ensurePaymentBootstrapVpn()) {
-        throw new Error('Не удалось включить временный интернет для оплаты. Повторите.')
-      }
+      await prepareRoute()
       if (!provider) {
         const { data } = await api.get('/api/payments/provider')
         if (data?.providers?.includes('yumoney') && data.providers.includes('rollypay')) {
@@ -471,7 +480,7 @@ export default function MainScreen({
       }
       startPaymentPoll(data.label)
     } catch (error: any) {
-      if (isPaymentBootstrapActive()) void stopPaymentBootstrapVpn().catch(() => null)
+      if (isPaymentBootstrapActive()) await stopPaymentBootstrapVpn().catch(() => null)
       const detail = error?.response?.data?.detail
       alert(typeof detail === 'string' ? detail : (error?.message || 'Не удалось начать оплату'))
     } finally {

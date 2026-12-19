@@ -5,6 +5,92 @@ const path = require('node:path')
 const vm = require('node:vm')
 const ts = require('typescript')
 
+function checkoutFixture({ cached = false, main = false, confirm = true, mixed = true } = {}) {
+  const source = fs.readFileSync(path.join(__dirname, '../src/renderer/pages/MainScreen.tsx'), 'utf8').replace(/\r\n/g, '\n')
+  const start = source.indexOf('  async function payForPlan(')
+  const end = source.indexOf('\n\n  useEffect', start)
+  const code = ts.transpileModule(source.slice(start, end), {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  }).outputText
+  const state = { events: [], active: false, choice: null, alert: null, starts: 0, stops: 0 }
+  const request = async (url, data) => {
+    assert.ok(main || state.active, 'All public API bases failed')
+    state.events.push(url)
+    if (url.endsWith('/preview')) return { data: { message: 'Расчёт продления' } }
+    if (url.endsWith('/provider')) return { data: mixed ? { provider: 'rollypay', providers: ['yumoney', 'rollypay'] } : { provider: 'yumoney' } }
+    if (url.endsWith('/init')) {
+      state.provider = data.provider
+      return { data: { url: 'https://example.test/checkout', label: 'fixture' } }
+    }
+    assert.fail(`Unexpected checkout request ${url}`)
+  }
+  const context = {
+    Date,
+    window: {
+      confirm: () => { state.events.push('confirm'); return confirm },
+      electronAPI: {
+        vpnIsReady: async () => ({ ready: main || state.active, bootstrap: state.active }),
+        openExternal: async () => { state.events.push('browser'); return true },
+      },
+    },
+    paymentBusyPlan: null,
+    setPaymentBusyPlan(value) { context.paymentBusyPlan = value },
+    setPaymentChoicePlan(value) { state.choice = value },
+    profile: { subscription: { is_active: true }, payment_previews: cached ? {
+      monthly: { message: 'Расчёт продления', calculated_at: new Date().toISOString() },
+    } : {} },
+    api: { get: request, post: request },
+    isPaymentBootstrapActive: () => state.active,
+    ensurePaymentBootstrapVpn: async () => {
+      if (!state.active) { state.active = true; state.starts++; state.events.push('temporary VPN') }
+      return true
+    },
+    stopPaymentBootstrapVpn: async () => { state.active = false; state.stops++; state.events.push('stop VPN') },
+    startPaymentPoll: () => { state.events.push('poll') },
+    alert: message => { state.alert = message },
+  }
+  vm.runInNewContext(code, context)
+  return { state, pay: (provider) => context.payForPlan('monthly', provider) }
+}
+
+test('uncached prepaid renewal establishes the temporary VPN before the preview and reuses it for checkout', async () => {
+  const { state, pay } = checkoutFixture()
+  await pay()
+  assert.equal(state.alert, null)
+  assert.equal(state.choice, 'monthly')
+  assert.deepEqual(state.events, ['temporary VPN', '/api/payments/preview', 'confirm', '/api/payments/provider'])
+  await pay('yumoney')
+  assert.equal(state.alert, null)
+  assert.equal(state.provider, 'yumoney')
+  assert.equal(state.starts, 1)
+  assert.deepEqual(state.events.slice(-3), ['/api/payments/init', 'browser', 'poll'])
+})
+
+test('cancelling a preview loaded through a temporary VPN releases it', async () => {
+  const { state, pay } = checkoutFixture({ confirm: false })
+  await pay()
+  assert.equal(state.alert, null)
+  assert.deepEqual(state.events, ['temporary VPN', '/api/payments/preview', 'confirm', 'stop VPN'])
+  assert.equal(state.active, false)
+})
+
+test('a fresh cached preview cancelled before payment does not start a temporary VPN', async () => {
+  const { state, pay } = checkoutFixture({ cached: true, confirm: false })
+  await pay()
+  assert.deepEqual(state.events, ['confirm'])
+  assert.equal(state.starts, 0)
+})
+
+test('a single-provider checkout on the main VPN never starts or stops a temporary VPN', async () => {
+  const { state, pay } = checkoutFixture({ main: true, mixed: false })
+  await pay()
+  assert.equal(state.alert, null)
+  assert.equal(state.choice, null)
+  assert.equal(state.starts, 0)
+  assert.equal(state.stops, 0)
+  assert.deepEqual(state.events, ['/api/payments/preview', 'confirm', '/api/payments/provider', '/api/payments/init', 'browser', 'poll'])
+})
+
 function paymentFixture(payment = { status: 'completed', subscription_applied: true, plan_type: 'monthly_5' }) {
   const source = fs.readFileSync(path.join(__dirname, '../src/renderer/pages/MainScreen.tsx'), 'utf8').replace(/\r\n/g, '\n')
   const start = source.indexOf('  const startPaymentPoll =')

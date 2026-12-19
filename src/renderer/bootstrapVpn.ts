@@ -404,38 +404,38 @@ export async function ensurePaymentBootstrapVpn(): Promise<boolean> {
     await disconnectBootstrapVpn()
     await waitUntilTunnelDown()
   }
-  let lease = await requestPaymentLease()
-  const started = Date.now()
+  let deadline = Date.now() + BOOTSTRAP_SESSION_MS
   const arm = () => {
     if (paymentTimer) clearTimeout(paymentTimer)
-    const cap = Math.min(BOOTSTRAP_SESSION_MS, (lease?.remaining_seconds ?? 120) * 1000)
     paymentTimer = setTimeout(() => { void stopPaymentBootstrapVpn().catch(() => null) },
-      Math.max(0, cap - (Date.now() - started)))
+      Math.max(0, deadline - Date.now()))
   }
-  const connect = async () => {
+  const connect = async (leaseDeviceRef?: string) => {
+    if (Date.now() >= deadline) return false
     paymentBootstrapHeld = true
     bootstrapExpired = false
     arm()
-    return ensureBootstrapVpn(true, lease?.device_ref)
+    return ensureBootstrapVpn(true, leaseDeviceRef)
   }
   try {
+    // The public API can be unreachable when the main VPN is off. Bring up
+    // the guest channel first and request the payment lease through its API.
     if (!await connect()) {
       await stopPaymentBootstrapVpn()
       return false
     }
-    if (lease === null) {
-      lease = await requestPaymentLease()
-      if (lease === null || !paymentBootstrapHeld) {
+    const lease = await requestPaymentLease()
+    if (lease === null || !isPaymentBootstrapActive() || Date.now() >= deadline) {
+      await stopPaymentBootstrapVpn()
+      return false
+    }
+    if (lease.device_ref) {
+      deadline = Math.min(deadline, Date.now() + (lease.remaining_seconds ?? 120) * 1000)
+      await disconnectBootstrapVpn()
+      await waitUntilTunnelDown()
+      if (!await connect(lease.device_ref)) {
         await stopPaymentBootstrapVpn()
         return false
-      }
-      if (lease.device_ref) {
-        await disconnectBootstrapVpn()
-        await waitUntilTunnelDown()
-        if (!await connect()) {
-          await stopPaymentBootstrapVpn()
-          return false
-        }
       }
     }
     return true

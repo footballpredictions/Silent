@@ -5,7 +5,7 @@ const vm = require('node:vm')
 const ts = require('typescript')
 
 function fixture() {
-  const state = { clock: 1000, starts: 0, stops: 0, routed: false, ready: true }
+  const state = { clock: 1000, starts: 0, stops: 0, routed: false, ready: true, leaseRoutes: [] }
   const storage = new Map()
   const context = {
     URL,
@@ -43,11 +43,16 @@ function fixture() {
     './clientTheme': { standbyApiBasesFromTheme: () => [] },
     './api': { getDeviceFingerprint: () => 'fixture-phone', default: {
       post: async (_path, _body) => {
+        state.leaseRoutes.push(state.routed)
+        if (!state.routed) {
+          state.clock += 20_000
+          throw { isAxiosError: true, message: 'All public API bases failed' }
+        }
         if (state.lease) return { data: state.lease }
         throw { response: { status: 404 } }
       },
     }, __esModule: true },
-    axios: { isAxiosError: error => !!error.response },
+    axios: { __esModule: true, default: { isAxiosError: error => !!error.response || error.isAxiosError === true } },
   }
   function load(name) {
     const exports = {}
@@ -148,9 +153,21 @@ test('payment lease preserves server time and disconnects without user interacti
   assert.equal(state.config.device_id, 'boot:pay:fixture')
   assert.equal(state.paymentDelay, 43000)
   assert.equal(await api.ensurePaymentBootstrapVpn(), true)
-  assert.equal(state.starts, 1)
+  assert.deepEqual(state.leaseRoutes, [true])
+  assert.equal(state.starts, 2)
   state.paymentExpiry()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(api.isPaymentBootstrapActive(), false)
-  assert.equal(state.stops, 1)
+  assert.equal(state.stops, 2)
+})
+
+test('payment with the public API blocked starts the temporary channel first and keeps it on a legacy 404', async () => {
+  const { state, api } = fixture()
+  assert.equal(await api.ensurePaymentBootstrapVpn(), true)
+  assert.deepEqual(state.leaseRoutes, [true])
+  assert.equal(state.clock, 1000, 'no public API timeout before starting the payment tunnel')
+  assert.equal(state.starts, 1)
+  assert.equal(state.stops, 0)
+  assert.equal(state.paymentDelay, 120_000)
+  await api.disconnectBootstrapVpn()
 })

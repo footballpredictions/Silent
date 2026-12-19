@@ -15,6 +15,8 @@ import { authStrings as s } from './authStrings'
 import { waitVpnReady } from './vpnReady'
 import { enableTunnelApi, clearTunnelApiBase, setBootstrapApiRouting } from './tunnelApi'
 import { syncLoginDataViaTunnel } from './syncBootstrapData'
+import api, { getDeviceFingerprint } from './api'
+import axios from 'axios'
 
 const PRE_LOGIN_FP_KEY = 'silent_pre_login_fp'
 const BOOTSTRAP_SESSION_MS = 2 * 60 * 1000
@@ -52,6 +54,7 @@ let statusListener: ((msg: string) => void) | null = null
 let lastBootstrapWgAddress: string | null = null
 let bootstrapEnsureGeneration = 0
 let paymentBootstrapHeld = false
+let paymentTimer: ReturnType<typeof setTimeout> | null = null
 
 export function setBootstrapStatusListener(fn: ((msg: string) => void) | null) {
   statusListener = fn
@@ -163,7 +166,7 @@ async function consumeFloodEscalateFlag(): Promise<boolean> {
 }
 
 /** Connect bootstrap VPN on login screen — reach backend before Silent login. */
-export async function ensureBootstrapVpn(payment = false): Promise<boolean> {
+export async function ensureBootstrapVpn(payment = false, leaseDeviceRef?: string): Promise<boolean> {
   if (bootstrapExpired) {
     pushLog('Bootstrap', 'session expired — re-bootstrap blocked')
     notifyStatus(s.bootstrapExpired)
@@ -209,8 +212,10 @@ export async function ensureBootstrapVpn(payment = false): Promise<boolean> {
     for (let attempt = 0; attempt < 3; attempt++) {
       if (runId !== bootstrapEnsureGeneration) return false
 
-      const bootCfg = attachVkCredLaunchParams(applyBootstrapWorkerCount(config, boot))
-      const dnsServers = getDnsOverrideServers()
+      const bootCfg = attachVkCredLaunchParams(applyBootstrapWorkerCount(
+        { ...config, ...(leaseDeviceRef ? { device_id: leaseDeviceRef } : {}) }, boot,
+      ))
+      const dnsServers = leaseDeviceRef ? undefined : getDnsOverrideServers()
       const bootWithDns = dnsServers
         ? { ...bootCfg, dns_override: dnsServers, wg_dns: dnsServers, server_ip: peer.ip, server_port: peer.port, payment_bootstrap: payment }
         : { ...bootCfg, server_ip: peer.ip, server_port: peer.port, payment_bootstrap: payment }
@@ -263,7 +268,7 @@ export async function ensureBootstrapVpn(payment = false): Promise<boolean> {
           pushLog('Bootstrap', 'VPN ready')
           lastBootstrapWgAddress = bootWithDns.assigned_ip || null
           cancelBootstrapSessionTimeout()
-          startBootstrapSessionTimeout(true)
+          if (!payment) startBootstrapSessionTimeout(true)
           SessionTrace.mark('Bootstrap.tunnelReady')
           return true
         }
@@ -360,6 +365,8 @@ export async function waitUntilTunnelDown(timeoutMs = 8000): Promise<void> {
 export async function disconnectBootstrapVpn(): Promise<void> {
   bootstrapEnsureGeneration += 1
   cancelBootstrapSessionTimeout()
+  if (paymentTimer) clearTimeout(paymentTimer)
+  paymentTimer = null
   bootstrapActive = false
   connectBootstrapHeld = false
   paymentBootstrapHeld = false
@@ -372,23 +379,70 @@ export function isPaymentBootstrapActive(): boolean {
   return paymentBootstrapHeld && bootstrapActive
 }
 
-/** Временный канал сохраняет трафик платёжной страницы и API до завершения оплаты. */
+async function requestPaymentLease(): Promise<{ device_ref?: string; remaining_seconds?: number } | null> {
+  try {
+    const response = await api.post('/api/payments/vpn-lease', {
+      device_fingerprint: getDeviceFingerprint(), resume_only: false,
+    }, { timeout: 4_000 })
+    const lease = response.data
+    if (!lease?.device_ref?.startsWith('boot:pay:') || !(lease.remaining_seconds > 0 && lease.remaining_seconds <= 120)) {
+      throw new Error('Сервер не подтвердил доступ к оплате')
+    }
+    return lease
+  } catch (error) {
+    if (axios.isAxiosError(error)) {
+      if (error.response?.status === 404) return {}
+      if (!error.response) return null
+    }
+    throw error
+  }
+}
+
 export async function ensurePaymentBootstrapVpn(): Promise<boolean> {
+  if (isPaymentBootstrapActive()) return true
   if (bootstrapActive && !paymentBootstrapHeld) {
     await disconnectBootstrapVpn()
     await waitUntilTunnelDown()
   }
-  paymentBootstrapHeld = true
-  bootstrapExpired = false
-  const ok = await ensureBootstrapVpn(true)
-  if (!ok) {
-    paymentBootstrapHeld = false
-    return false
+  let lease = await requestPaymentLease()
+  const started = Date.now()
+  const arm = () => {
+    if (paymentTimer) clearTimeout(paymentTimer)
+    const cap = Math.min(BOOTSTRAP_SESSION_MS, (lease?.remaining_seconds ?? 120) * 1000)
+    paymentTimer = setTimeout(() => { void stopPaymentBootstrapVpn().catch(() => null) },
+      Math.max(0, cap - (Date.now() - started)))
   }
-  cancelBootstrapSessionTimeout()
-  bootstrapSessionDeadline = 0
-  pushLog('Bootstrap', 'payment bootstrap held (no 2min timer)')
-  return true
+  const connect = async () => {
+    paymentBootstrapHeld = true
+    bootstrapExpired = false
+    arm()
+    return ensureBootstrapVpn(true, lease?.device_ref)
+  }
+  try {
+    if (!await connect()) {
+      await stopPaymentBootstrapVpn()
+      return false
+    }
+    if (lease === null) {
+      lease = await requestPaymentLease()
+      if (lease === null || !paymentBootstrapHeld) {
+        await stopPaymentBootstrapVpn()
+        return false
+      }
+      if (lease.device_ref) {
+        await disconnectBootstrapVpn()
+        await waitUntilTunnelDown()
+        if (!await connect()) {
+          await stopPaymentBootstrapVpn()
+          return false
+        }
+      }
+    }
+    return true
+  } catch (error) {
+    await stopPaymentBootstrapVpn().catch(() => null)
+    throw error
+  }
 }
 
 export async function stopPaymentBootstrapVpn(): Promise<void> {

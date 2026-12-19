@@ -257,6 +257,7 @@ export default function MainScreen({
   const [shopDeviceTier, setShopDeviceTier] = useState<3 | 5>(3)
   const [showSubscriptionShop, setShowSubscriptionShop] = useState(false)
   const [paymentBusyPlan, setPaymentBusyPlan] = useState<string | null>(null)
+  const [paymentChoicePlan, setPaymentChoicePlan] = useState<string | null>(null)
   const paymentPollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const paymentPollDeadlineRef = useRef(0)
   const paymentPollVersionRef = useRef(0)
@@ -436,6 +437,47 @@ export default function MainScreen({
       }
     }, 4000)
   }, [applyServerProfile, stopPaymentPoll])
+
+  async function payForPlan(planId: string, provider?: 'yumoney' | 'rollypay') {
+    if (paymentBusyPlan !== null) return
+    setPaymentBusyPlan(planId)
+    if (provider) setPaymentChoicePlan(null)
+    try {
+      const electron = (window as any).electronAPI
+      if (!provider && profile?.subscription?.is_active) {
+        const cached = profile.payment_previews?.[planId]
+        const age = Date.now() - Date.parse(cached?.calculated_at || '')
+        const preview = cached && age >= 0 && age <= 300_000 ? cached
+          : (await api.post('/api/payments/preview', { plan_type: planId }, { timeout: 30_000 })).data
+        if (!preview?.message) throw new Error('Не удалось получить расчёт продления')
+        if (!window.confirm(preview.message + '\n\nПерейти к оплате?')) return
+      }
+      const state = await electron?.vpnIsReady?.().catch(() => null)
+      if (!(state?.ready && !state?.bootstrap) && !await ensurePaymentBootstrapVpn()) {
+        throw new Error('Не удалось включить временный интернет для оплаты. Повторите.')
+      }
+      if (!provider) {
+        const { data } = await api.get('/api/payments/provider')
+        if (data?.providers?.includes('yumoney') && data.providers.includes('rollypay')) {
+          setPaymentChoicePlan(planId)
+          return
+        }
+      }
+      const { data } = await api.post('/api/payments/init', { plan_type: planId, provider }, { timeout: 30_000 })
+      if (!data?.url || !data?.label) throw new Error('Сервер не вернул ссылку на оплату')
+      if (await electron?.openExternal?.(data.url) === false) {
+        await electron?.copyToClipboard?.(data.url).catch(() => null)
+        throw new Error('Не удалось открыть браузер. Ссылка скопирована.')
+      }
+      startPaymentPoll(data.label)
+    } catch (error: any) {
+      if (isPaymentBootstrapActive()) void stopPaymentBootstrapVpn().catch(() => null)
+      const detail = error?.response?.data?.detail
+      alert(typeof detail === 'string' ? detail : (error?.message || 'Не удалось начать оплату'))
+    } finally {
+      setPaymentBusyPlan(null)
+    }
+  }
 
   useEffect(() => () => stopPaymentPoll(), [stopPaymentPoll])
 
@@ -1715,62 +1757,23 @@ export default function MainScreen({
                   <div className="text-sm font-semibold" style={{ color: fg }}>
                     {clientTheme?.subscription_choose_plan_title || 'Выберите тариф'}
                   </div>
-                  {SHOP_PLANS.filter(p => p.devices === shopDeviceTier).map(plan => (
+                  {paymentChoicePlan && (
+                    <div className="space-y-2 rounded-xl border p-3" style={{ borderColor: muted }}>
+                      <div className="text-sm font-semibold" style={{ color: fg }}>Способ оплаты</div>
+                      <button type="button" className="w-full rounded-lg py-3 text-sm font-semibold" style={{ background: '#7040be', color: '#fff' }}
+                        onClick={() => void payForPlan(paymentChoicePlan, 'yumoney')}>ЮMoney и карты</button>
+                      <button type="button" className="w-full rounded-lg py-3 text-sm font-semibold" style={{ background: '#097461', color: '#fff' }}
+                        onClick={() => void payForPlan(paymentChoicePlan, 'rollypay')}>СБП и криптовалюта</button>
+                      <button type="button" className="w-full rounded-lg py-2 text-sm" style={{ color: fg }} onClick={() => {
+                        setPaymentChoicePlan(null)
+                        void stopPaymentBootstrapVpn().catch(() => null)
+                      }}>Отмена</button>
+                    </div>
+                  )}
+                  {!paymentChoicePlan && SHOP_PLANS.filter(p => p.devices === shopDeviceTier).map(plan => (
                     <button key={plan.id}
                       disabled={paymentBusyPlan !== null}
-                      onClick={async () => {
-                        if (paymentBusyPlan !== null) return
-                        setPaymentBusyPlan(plan.id)
-                        try {
-                          const electron = (window as any).electronAPI
-                          if (profile?.subscription?.is_active) {
-                            const cached = profile.payment_previews?.[plan.id]
-                            const age = Date.now() - Date.parse(cached?.calculated_at || '')
-                            const preview = cached && age >= 0 && age <= 300_000 ? cached
-                              : (await api.post('/api/payments/preview', { plan_type: plan.id }, { timeout: 30_000 })).data
-                            if (!preview?.message) throw new Error('Не удалось получить расчёт продления')
-                            if (!window.confirm(preview.message + '\n\nПерейти к оплате?')) return
-                          }
-                          {
-                            const st = await electron?.vpnIsReady?.().catch(() => null)
-                            const mainUp = !!(st?.ready && !st?.bootstrap)
-                            if (!mainUp) {
-                              const bridged = await ensurePaymentBootstrapVpn()
-                              if (!bridged) {
-                                throw new Error('Не удалось включить временный интернет для оплаты. Повторите.')
-                              }
-                            }
-                            const initRes = await api.post(
-                              '/api/payments/init',
-                              { plan_type: plan.id },
-                              { timeout: 30_000 },
-                            )
-                            const url = initRes?.data?.url
-                            const label = initRes?.data?.label
-                            if (!url || !label) throw new Error('Сервер не вернул ссылку на оплату')
-                            const opened = await electron?.openExternal?.(url)
-                            if (opened === false) {
-                              try {
-                                await electron?.copyToClipboard?.(url)
-                              } catch { /* ignore */ }
-                              throw new Error('Не удалось открыть браузер. Ссылка скопирована — вставьте в Chrome/Edge вручную.')
-                            }
-                            startPaymentPoll(label)
-                            return
-                          }
-                        } catch (e: any) {
-                          if (isPaymentBootstrapActive()) void stopPaymentBootstrapVpn().catch(() => null)
-                          const d = e?.response?.data?.detail
-                          const msg = typeof d === 'string'
-                            ? d
-                            : Array.isArray(d)
-                              ? d.map((x: any) => x?.msg || x).filter(Boolean).join('; ')
-                              : (e?.message || 'Не удалось начать оплату')
-                          alert(msg)
-                        } finally {
-                          setPaymentBusyPlan(null)
-                        }
-                      }}
+                      onClick={() => void payForPlan(plan.id)}
                       className="w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-xs font-semibold transition-opacity hover:opacity-90"
                       style={{ background: palette.primaryBtnBg, color: palette.primaryBtnFg }}>
                       <span>{plan.label}</span>

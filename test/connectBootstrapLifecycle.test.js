@@ -13,6 +13,7 @@ function fixture() {
     crypto: { randomUUID: () => 'test-prelogin' },
     localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v) },
     setInterval: fn => { state.tick = fn; return 1 }, clearInterval() {},
+    setTimeout: (fn, delay) => { state.paymentExpiry = fn; state.paymentDelay = delay; return 2 }, clearTimeout() {},
     window: { electronAPI: {
       vpnConnect: async config => { state.starts++; state.config = config; state.peers = [...(state.peers || []), config.server_ip]; return {} },
       vpnDisconnect: async () => { state.stops++ },
@@ -40,6 +41,13 @@ function fixture() {
     './syncBootstrapData': { syncLoginDataViaTunnel: async () => ({}) },
     './themeStore': { getCachedTheme: () => null },
     './clientTheme': { standbyApiBasesFromTheme: () => [] },
+    './api': { getDeviceFingerprint: () => 'fixture-phone', default: {
+      post: async (_path, _body) => {
+        if (state.lease) return { data: state.lease }
+        throw { response: { status: 404 } }
+      },
+    }, __esModule: true },
+    axios: { isAxiosError: error => !!error.response },
   }
   function load(name) {
     const exports = {}
@@ -131,4 +139,18 @@ test('cancel while waiting for tunnel readiness invalidates the old recovery wit
   assert.equal(await connecting, false)
   assert.equal(api.isConnectBootstrapActive(), false)
   assert.equal(state.routed, false)
+})
+
+test('payment lease preserves server time and disconnects without user interaction', async () => {
+  const { state, api } = fixture()
+  state.lease = { device_ref: 'boot:pay:fixture', remaining_seconds: 43 }
+  assert.equal(await api.ensurePaymentBootstrapVpn(), true)
+  assert.equal(state.config.device_id, 'boot:pay:fixture')
+  assert.equal(state.paymentDelay, 43000)
+  assert.equal(await api.ensurePaymentBootstrapVpn(), true)
+  assert.equal(state.starts, 1)
+  state.paymentExpiry()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(api.isPaymentBootstrapActive(), false)
+  assert.equal(state.stops, 1)
 })

@@ -5,8 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from pydantic import BaseModel
-from typing import Optional
+from pydantic import BaseModel, Field
+from typing import Literal, Optional
 
 from app.database import get_db
 from app.models import User, PromoCode
@@ -31,11 +31,42 @@ router = APIRouter(prefix="/payments", tags=["payments"])
 class PaymentInitRequest(BaseModel):
     plan_type: str  # monthly, two_months, quarterly (+ yearly для старых клиентов)
     promo_code: Optional[str] = None
+    provider: Literal["yumoney", "rollypay"] | None = None
 
 
 class PromoCheckRequest(BaseModel):
     code: str
     plan_type: str
+
+
+class PaymentVpnLeaseRequest(BaseModel):
+    device_fingerprint: str = Field(min_length=1, max_length=255)
+    resume_only: bool = False
+
+
+@router.post("/vpn-lease")
+async def issue_payment_vpn_lease(
+    req: PaymentVpnLeaseRequest,
+    user: User = Depends(get_verified_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services import payment_vpn_lease
+
+    if not settings.PAYMENT_VPN_LEASE_ENABLED:
+        raise HTTPException(404)
+    fingerprint = req.device_fingerprint.strip()
+    if not fingerprint:
+        raise HTTPException(400, "Не удалось определить устройство для оплаты")
+    try:
+        lease = await payment_vpn_lease.issue(db, user, fingerprint, resume_only=req.resume_only)
+    except payment_vpn_lease.LeaseExpired:
+        raise HTTPException(410, "Начните новую попытку оплаты")
+    except payment_vpn_lease.LeaseInUse:
+        raise HTTPException(409, "На другом устройстве уже открыта оплата")
+    except payment_vpn_lease.LeaseQuotaExceeded as exc:
+        raise HTTPException(429, "Слишком много попыток оплаты. Повторите позже.",
+                            headers={"Retry-After": str(exc.retry_after)})
+    return JSONResponse(lease, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/preview")
@@ -62,6 +93,7 @@ async def init_payment(
         result = await create_payment_intent(
             db, user, req.plan_type, req.promo_code,
             app_version=request.headers.get("x-app-version"),
+            requested_provider=req.provider,
         )
         return result
     except ValueError as e:
@@ -237,10 +269,10 @@ async def rollypay_stub_page():
 @router.get("/provider")
 async def payment_provider(request: Request, db: AsyncSession = Depends(get_db)):
     """Какой способ оплаты открыть этому приложению. Секретов и номеров кошельков нет."""
-    from app.services.payment_provider import resolve_payment_provider
+    from app.services.payment_provider import get_payment_provider, payment_options
 
     return JSONResponse(
-        {"provider": await resolve_payment_provider(db, request.headers.get("x-app-version"))},
+        payment_options(await get_payment_provider(db), request.headers.get("x-app-version")),
         headers={"Cache-Control": "no-store"},
     )
 

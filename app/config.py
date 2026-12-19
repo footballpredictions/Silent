@@ -62,6 +62,7 @@ class Settings(BaseSettings):
     YUMONEY_AMOUNT_TOLERANCE: float = 0.93
     # TTL ожидания оплаты — после этого pending платёж считается просроченным
     YUMONEY_PAYMENT_TTL_MINUTES: int = 30
+    PAYMENT_VPN_LEASE_ENABLED: bool = False
     # RollyPay. Ключ и секрет только в env сервера, в репозиторий не класть.
     ROLLYPAY_API_KEY: str = ""
     ROLLYPAY_SIGNING_SECRET: str = ""

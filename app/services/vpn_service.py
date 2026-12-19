@@ -44,6 +44,8 @@ async def lookup_device_vpn_access(db: AsyncSession, device_ref: str) -> dict:
     """Subscription gate for GETCONF. No online/kick side effects."""
     from app.services.subscription_service import user_has_active_subscription
 
+    if device_ref.strip().startswith("boot:pay:"):
+        return {"ok": False, "subscription_active": False, "vpn_allowed": False}
     if is_bootstrap_device_ref(device_ref):
         return {"ok": True, "subscription_active": True, "vpn_allowed": True}
 

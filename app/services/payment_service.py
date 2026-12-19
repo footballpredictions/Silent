@@ -227,17 +227,19 @@ async def profile_payment_previews(db: AsyncSession, user: User) -> dict:
 
 async def create_payment_intent(
     db: AsyncSession, user: User, plan_type: str, promo_code: Optional[str] = None,
-    app_version: Optional[str] = None,
+    app_version: Optional[str] = None, requested_provider: Optional[str] = None,
 ) -> dict:
     renewal = await preview_payment(db, user, plan_type, promo_code)
     from app.services.payment_provider import ROLLYPAY, resolve_payment_provider
-    if await resolve_payment_provider(db, app_version) == ROLLYPAY:
+    if await resolve_payment_provider(db, app_version, requested_provider) == ROLLYPAY:
         return await _create_rollypay_intent(db, user, plan_type, renewal)
     amount, applied_code = renewal["amount"], renewal["promo_code"]
     if applied_code:
         from app.services.promo_service import reserve_first_payment_promo
         existing = await reserve_first_payment_promo(db, user, applied_code, plan_type, amount)
         if existing:
+            if existing.wallet == ROLLYPAY:
+                raise ValueError("Первая оплата со скидкой уже подготовлена в RollyPay. Завершите её или обратитесь в поддержку")
             await db.commit()
             return {
                 "url": build_payment_url(existing.plan_type, existing.yumoney_label, float(existing.amount), existing.wallet),

@@ -215,8 +215,8 @@ export default function PaymentWalletsPage({ token }: { token: string }) {
         <button type="button" role="radio" aria-checked={provider === 'mixed'} disabled={switching}
           onClick={() => void choose('mixed')}
           className={`rounded-xl border p-4 text-left ${provider === 'mixed' ? 'border-blue-500 bg-[#171717]' : 'border-[#292929] bg-[#111]'} disabled:opacity-50`}>
-          <span className="block font-medium text-white">Новым RollyPay, старым ЮMoney</span>
-          <span className="mt-1 block text-sm text-[#aaa]">Сборки 1.0.179 и новее получают RollyPay. iPhone и старые приложения получают ЮMoney.</span>
+          <span className="block font-medium text-white">Совместный режим</span>
+          <span className="mt-1 block text-sm text-[#aaa]">До 1.0.178 включительно — ЮMoney, в 1.0.179 — RollyPay. Android с 1.0.180 предлагает выбор.</span>
         </button>
       </div>
       <section aria-label="Пользовательское соглашение" className="space-y-3">

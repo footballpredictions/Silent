@@ -485,8 +485,16 @@ func getNextIP() string {
 	for _, dev := range db.Devices {
 		used[dev.IP] = true
 	}
+	if temporaryVPNPolicy != nil {
+		for ip := range temporaryVPNPolicy.guest {
+			used[ip] = true
+		}
+	}
 	// 10.66.0.0/16, сервер 10.66.66.1 — перебор 10.66.a.2–254
 	for a := 0; a <= 255; a++ {
+		if temporaryVPNPolicy != nil && a == 254 {
+			continue
+		}
 		for b := 2; b <= 254; b++ {
 			if a == 66 && b == 1 {
 				continue
@@ -1330,7 +1338,7 @@ func configureInterface(ifaceName string) error {
 	return nil
 }
 
-func buildClientConfig(serverPublic, clientPrivate, clientIP, clientPort string) string {
+func buildClientConfig(serverPublic, clientPrivate, clientIP, clientPort, clientDNS string) string {
 	return fmt.Sprintf(`[Interface]
 PrivateKey = %s
 Address = %s/32
@@ -1342,7 +1350,7 @@ PublicKey = %s
 AllowedIPs = 0.0.0.0/0
 Endpoint = 127.0.0.1:%s
 PersistentKeepalive = %d`,
-		clientPrivate, clientIP, dns, wgMTU,
+		clientPrivate, clientIP, clientDNS, wgMTU,
 		serverPublic, clientPort, keepalive,
 	)
 }
@@ -1392,6 +1400,12 @@ func main() {
 	wgDev, err := startUserspaceWG(keys, *wgPort)
 	if err != nil {
 		log.Fatalf("[WG] Запуск: %v", err)
+	}
+	if os.Getenv("WDTT_ENFORCE_TEMPORARY_VPN_POLICY") == "1" {
+		temporaryVPNPolicy, err = startPaymentFirewall()
+		if err != nil {
+			log.Fatalf("[PAYMENT VPN] policy initialization: %v", err)
+		}
 	}
 	if removed := cleanupExpiredPasswords(wgDev); removed > 0 {
 		log.Printf("[DB] Удалено истёкших паролей при старте: %d", removed)
@@ -1506,67 +1520,98 @@ func handleConn(ctx context.Context, clientConn net.Conn, wgEndpoint string, wgD
 			password = parts[2]
 		}
 
-		dbMutex.Lock()
-
-		// Проверяем пароль
-		isMainPass := password != "" && password == db.MainPassword
-		entry, isGenPass := db.Passwords[password]
-		valid := isMainPass || (isGenPass && !isPasswordExpired(entry))
-
-		// Для сгенерированных паролей — проверяем привязку к устройству
-		if valid && isGenPass && entry.DeviceID != "" && entry.DeviceID != deviceID {
-			// Пароль уже привязан к другому устройству
-			clientConn.Write([]byte("DENIED:device_mismatch"))
-			log.Printf("[WG] Отказ: пароль %s привязан к %s, запрос от %s", maskPassword(password), entry.DeviceID, deviceID)
+		if ref := strings.TrimSpace(deviceID); strings.HasPrefix(ref, paymentDevicePrefix) {
+			dbMutex.Lock()
+			isMainPass := password != "" && password == db.MainPassword
 			dbMutex.Unlock()
-		} else if valid {
-			dbMutex.Unlock()
-			if !deviceVpnAllowed(deviceID) {
-				denyNoSubscription(clientConn, deviceID, "GETCONF")
+			if !isMainPass {
+				clientConn.Write([]byte("DENIED:payment_lease"))
 				return
 			}
-			dbMutex.Lock()
-			connDeviceID = deviceID
-			connPassword = password
-			connIsMainPass = isMainPass
-
-			// Привязываем пароль к устройству при первом использовании
-			if isGenPass && entry.DeviceID == "" {
-				entry.DeviceID = deviceID
-				saveDB()
-				log.Printf("[WG] Пароль %s привязан к устройству %s", maskPassword(password), deviceID)
+			peer, err := temporaryVPNPolicy.open(ctx, ref, wgDev)
+			if err != nil {
+				clientConn.Write([]byte("DENIED:payment_lease"))
+				return
 			}
-
-			dev, exists := db.Devices[deviceID]
-			if !exists {
-				dev = &ClientDevice{DeviceID: deviceID, IP: getNextIP()}
-				privB64, pubB64, keyErr := generateKeyPair()
-				if keyErr == nil && dev.IP != "" {
-					dev.PrivKey = privB64
-					dev.PubKey = pubB64
-					db.Devices[deviceID] = dev
-					saveDB()
-					log.Printf("[WG] Новое устройство %s (IP: %s)", deviceID, dev.IP)
-				} else {
-					dev = nil
-				}
+			leaseCtx, cancel := context.WithDeadline(ctx, peer.deadline)
+			defer cancel()
+			ctx = leaseCtx
+			context.AfterFunc(ctx, func() { clientConn.SetDeadline(time.Now()) })
+			if _, err := clientConn.Write([]byte(buildClientConfig(keys.serverPublic, peer.device.PrivKey, peer.device.IP, clientPort, temporaryVPNPolicy.dns))); err != nil {
+				return
 			}
-			if dev != nil {
-				upsertPeerInWG(wgDev, dev)
-				clientConn.Write([]byte(buildClientConfig(keys.serverPublic, dev.PrivKey, dev.IP, clientPort)))
-			} else {
-				clientConn.Write([]byte("NOCONF"))
-			}
-			dbMutex.Unlock()
 		} else {
-			if isGenPass && isPasswordExpired(entry) {
-				clientConn.Write([]byte("DENIED:expired"))
-				log.Printf("[WG] Отказ: пароль %s истёк, от %s", maskPassword(password), deviceID)
+			dbMutex.Lock()
+
+			// Проверяем пароль
+			isMainPass := password != "" && password == db.MainPassword
+			entry, isGenPass := db.Passwords[password]
+			valid := isMainPass || (isGenPass && !isPasswordExpired(entry))
+
+			// Для сгенерированных паролей — проверяем привязку к устройству
+			if valid && isGenPass && entry.DeviceID != "" && entry.DeviceID != deviceID {
+				// Пароль уже привязан к другому устройству
+				clientConn.Write([]byte("DENIED:device_mismatch"))
+				log.Printf("[WG] Отказ: пароль %s привязан к %s, запрос от %s", maskPassword(password), entry.DeviceID, deviceID)
+				dbMutex.Unlock()
+			} else if valid {
+				dbMutex.Unlock()
+				if !deviceVpnAllowed(deviceID) {
+					denyNoSubscription(clientConn, deviceID, "GETCONF")
+					return
+				}
+				dbMutex.Lock()
+				connDeviceID = deviceID
+				connPassword = password
+				connIsMainPass = isMainPass
+
+				// Привязываем пароль к устройству при первом использовании
+				if isGenPass && entry.DeviceID == "" {
+					entry.DeviceID = deviceID
+					saveDB()
+					log.Printf("[WG] Пароль %s привязан к устройству %s", maskPassword(password), deviceID)
+				}
+
+				dev, exists := db.Devices[deviceID]
+				if !exists {
+					dev = &ClientDevice{DeviceID: deviceID, IP: getNextIP()}
+					privB64, pubB64, keyErr := generateKeyPair()
+					if keyErr == nil && dev.IP != "" {
+						dev.PrivKey = privB64
+						dev.PubKey = pubB64
+						db.Devices[deviceID] = dev
+						saveDB()
+						log.Printf("[WG] Новое устройство %s (IP: %s)", deviceID, dev.IP)
+					} else {
+						dev = nil
+					}
+				}
+				if dev != nil {
+					if err := temporaryVPNPolicy.restrictGuest(deviceID, dev.IP); err != nil {
+						dbMutex.Unlock()
+						clientConn.Write([]byte("DENIED:guest_policy"))
+						return
+					}
+					upsertPeerInWG(wgDev, dev)
+					clientDNS := dns
+					if temporaryVPNPolicy != nil && isBootstrapDeviceID(deviceID) {
+						clientDNS = temporaryVPNPolicy.dns
+					}
+					clientConn.Write([]byte(buildClientConfig(keys.serverPublic, dev.PrivKey, dev.IP, clientPort, clientDNS)))
+				} else {
+					clientConn.Write([]byte("NOCONF"))
+				}
+				dbMutex.Unlock()
 			} else {
-				clientConn.Write([]byte("DENIED:wrong_password"))
-				log.Printf("[WG] Отказ (неверный пароль) от %s", deviceID)
+				if isGenPass && isPasswordExpired(entry) {
+					clientConn.Write([]byte("DENIED:expired"))
+					log.Printf("[WG] Отказ: пароль %s истёк, от %s", maskPassword(password), deviceID)
+				} else {
+					clientConn.Write([]byte("DENIED:wrong_password"))
+					log.Printf("[WG] Отказ (неверный пароль) от %s", deviceID)
+				}
+				dbMutex.Unlock()
 			}
-			dbMutex.Unlock()
 		}
 
 		clientConn.SetReadDeadline(time.Now().Add(5 * time.Minute))

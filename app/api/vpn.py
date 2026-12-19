@@ -606,6 +606,21 @@ async def internal_access(
     return InternalOnlineResponse(**result)
 
 
+@router.post("/internal/payment-vpn-lease", include_in_schema=False)
+async def authorize_payment_vpn_lease(
+    req: InternalAccessRequest,
+    x_internal_secret: str = Header(default="", alias="X-Internal-Secret"),
+    db: AsyncSession = Depends(get_db),
+):
+    _require_internal_secret(x_internal_secret)
+    from app.services import payment_vpn_lease
+
+    lease = await payment_vpn_lease.authorize(db, req.device_id) if settings.PAYMENT_VPN_LEASE_ENABLED else None
+    if lease is None:
+        raise HTTPException(403, "Payment VPN lease unavailable")
+    return lease
+
+
 def _require_internal_secret(x_internal_secret: str) -> None:
     secret = (settings.INTERNAL_API_SECRET or "").strip()
     if not secret or not secrets.compare_digest(x_internal_secret, secret):

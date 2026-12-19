@@ -10,7 +10,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 
 from app.api.payments import router
 from app.api.admin import router as admin_router
@@ -73,6 +73,35 @@ class CheckoutTests(unittest.IsolatedAsyncioTestCase):
         canonical = "&".join(f"{key}={quote(value, safe='')}" for key, value in sorted(data.items()))
         data["sign"] = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
         return data
+
+    async def test_mixed_checkout_dispatches_each_choice_and_rejects_a_stale_choice(self):
+        setting = AppSetting(key="payment_provider", value="mixed")
+        self.db.add(setting)
+        await self.db.commit()
+        headers = {"X-App-Version": "1.0.180"}
+        options = await self.client.get("/api/payments/provider", headers=headers)
+        self.assertEqual(options.json()["providers"], ["yumoney", "rollypay"])
+        self.assertEqual(await self.db.scalar(select(func.count()).select_from(Payment)), 0)
+
+        with patch("app.services.rollypay_gateway.create_checkout", return_value={
+            "pay_url": "https://pay.rollypay.io/pay/fixture", "payment_id": "pay_fixture",
+        }) as rollypay:
+            for provider, expected_host in (("yumoney", "yoomoney.ru"), ("rollypay", "pay.rollypay.io")):
+                response = await self.client.post("/api/payments/init", headers=headers,
+                                                  json={"plan_type": "monthly", "provider": provider})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertTrue(response.json()["url"].startswith(f"https://{expected_host}/"))
+            rollypay.assert_awaited_once()
+
+            setting.value = "rollypay"
+            await self.db.commit()
+            options = await self.client.get("/api/payments/provider", headers=headers)
+            self.assertEqual(options.json(), {"provider": "rollypay"})
+            stale = await self.client.post("/api/payments/init", headers=headers,
+                                           json={"plan_type": "monthly", "provider": "yumoney"})
+            self.assertEqual(stale.status_code, 400)
+            rollypay.assert_awaited_once()
+            self.assertEqual(await self.db.scalar(select(func.count()).select_from(Payment)), 2)
 
     async def test_preview_pending_settlement_and_replay(self):
         preview = await self.client.post("/api/payments/preview", json={"plan_type": "monthly_5"})

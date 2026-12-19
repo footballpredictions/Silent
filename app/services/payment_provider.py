@@ -1,7 +1,6 @@
 """Выбранный способ оплаты. Секретов здесь нет: yumoney, rollypay или mixed.
 
-mixed — режим для разных сборок. Клиенту всегда уходит yumoney или rollypay,
-имя режима наружу не отдаётся: старое приложение не знает третьего значения.
+В mixed старые клиенты получают один провайдер, а новые могут выбрать его.
 """
 from __future__ import annotations
 
@@ -19,6 +18,7 @@ PROVIDERS = frozenset({YUMONEY, ROLLYPAY})
 MODES = frozenset({YUMONEY, ROLLYPAY, MIXED})
 # 1.0.179 — первые сборки с RollyPay. iPhone пока 1.0.171 и остаётся на ЮMoney.
 NEW_PAYMENT_CLIENT = (1, 0, 179)
+PAYMENT_CHOICE_CLIENT = (1, 0, 180)
 
 
 def normalize_provider(value: str | None) -> str:
@@ -31,15 +31,28 @@ def normalize_mode(value: str | None) -> str:
     return text if text in MODES else YUMONEY
 
 
-def provider_for_client(mode: str | None, app_version: str | None) -> str:
-    """Что реально открыть этому приложению. Пустая и старая версия — ЮMoney."""
+def payment_options(mode: str | None, app_version: str | None) -> dict:
+    """Keep the original provider field for clients without the chooser."""
     chosen = normalize_mode(mode)
     if chosen != MIXED:
-        return normalize_provider(chosen)
+        return {"provider": chosen}
     parsed = parse_client_version(app_version)
-    if parsed is not None and parsed >= NEW_PAYMENT_CLIENT:
-        return ROLLYPAY
-    return YUMONEY
+    result = {"provider": ROLLYPAY if parsed is not None and parsed >= NEW_PAYMENT_CLIENT else YUMONEY}
+    if parsed is not None and parsed >= PAYMENT_CHOICE_CLIENT:
+        result["providers"] = [YUMONEY, ROLLYPAY]
+    return result
+
+
+def provider_for_client(mode: str | None, app_version: str | None, requested: str | None = None) -> str:
+    options = payment_options(mode, app_version)
+    if requested is None:
+        return options["provider"]
+    parsed = parse_client_version(app_version)
+    if parsed is None or parsed < PAYMENT_CHOICE_CLIENT:
+        return options["provider"]
+    if requested in options.get("providers", [options["provider"]]):
+        return requested
+    raise ValueError("Способ оплаты изменился. Выберите тариф ещё раз.")
 
 
 async def get_payment_provider(db: AsyncSession) -> str:
@@ -47,8 +60,10 @@ async def get_payment_provider(db: AsyncSession) -> str:
     return normalize_mode(row.value if row else None)
 
 
-async def resolve_payment_provider(db: AsyncSession, app_version: str | None) -> str:
-    return provider_for_client(await get_payment_provider(db), app_version)
+async def resolve_payment_provider(
+    db: AsyncSession, app_version: str | None, requested: str | None = None,
+) -> str:
+    return provider_for_client(await get_payment_provider(db), app_version, requested)
 
 
 async def set_payment_provider(db: AsyncSession, provider: str) -> str:

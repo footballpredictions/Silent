@@ -101,11 +101,31 @@ esac
 [ "${#build}" -eq 64 ] || { echo 'Некорректная длина build_id пакета Keenetic.' >&2; exit 1; }
 jq -e --arg arch "$slot" --arg build "$build" '.platform=="keenetic" and .arch==$arch and .build_id==$build and (.size|type)=="number" and .size>0 and .size<=67108864 and (.unpacked_size|type)=="number" and .unpacked_size>0 and .unpacked_size<=268435456' "$STAGE/info.json" >/dev/null
 sv_preflight "$size" "$unpacked"
-url="https://github.com/silentvpn3/silentvpn3.github.io/releases/download/v$version/silent-vpn-keenetic-$version-$slot.tar.gz"
+fetch_verified_package() {
+    local url="$1" file="$2"
+    if wget -T 15 -O "$file" "$url"; then
+        if [ "$(wc -c < "$file" | tr -d ' ')" != "$size" ]; then
+            echo 'Размер пакета не совпал.' >&2
+        elif [ "$(sha256sum "$file" | awk '{print $1}')" != "$sha" ]; then
+            echo 'SHA256 пакета не совпал.' >&2
+        else
+            return 0
+        fi
+    fi
+    rm -f "$file"
+    return 1
+}
+
+filename="silent-vpn-keenetic-$version-$slot.tar.gz"
+archive="$STAGE/package.tar.gz"
 echo "Keenetic: скачивание $slot, версия $version"
-wget -O "$STAGE/package.tar.gz" "$url"
-[ "$(wc -c < "$STAGE/package.tar.gz" | tr -d ' ')" = "$size" ] || { echo 'Размер пакета не совпал'; exit 1; }
-[ "$(sha256sum "$STAGE/package.tar.gz" | awk '{print $1}')" = "$sha" ] || { echo 'SHA256 пакета не совпал'; exit 1; }
+if ! fetch_verified_package "https://silentvpn3.github.io/keenetic/$filename" "$archive"; then
+    echo 'Пробуем скачать пакет из GitHub Releases.'
+    fetch_verified_package "https://github.com/silentvpn3/silentvpn3.github.io/releases/download/v$version/$filename" "$archive" || {
+        echo 'Не удалось скачать и проверить пакет Keenetic.' >&2
+        exit 1
+    }
+fi
 prefix="silent-vpn-keenetic-$version"
 # Reject links, devices, traversal and foreign roots before extracting anything.
 tar -tzf "$STAGE/package.tar.gz" > "$STAGE/members"

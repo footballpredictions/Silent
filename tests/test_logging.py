@@ -9,6 +9,22 @@ from test_path_runtime import ROOT, SHELL
 
 @unittest.skipUnless(SHELL, 'POSIX shell required')
 class LoggingTests(unittest.TestCase):
+    def test_panel_log_starts_from_the_latest_main_connection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            (run / 'panel.log').write_text(
+                '14:05:01 ----- connect -----\n14:05:02 connect dns\n'
+                '14:06:41 ----- connect -----\n14:06:56 connect ok\n',
+                encoding='utf-8', newline='\n',
+            )
+            library = (ROOT / 'files/usr/lib/silent-vpn/common.sh').read_text(encoding='utf-8')
+            script = run / 'log.sh'
+            script.write_text('SV_RUN=.\n' + library + '\nsv_panel_log_show\n', encoding='utf-8', newline='\n')
+            result = subprocess.check_output([SHELL, str(script)], cwd=run, text=True, encoding='utf-8')
+            self.assertEqual(len(result.splitlines()), 2)
+            self.assertIn('14:06:41 Начало подключения', result)
+            self.assertIn('14:06:56 Подключено', result)
+
     def test_agent_log_is_silent_and_does_not_write_files_or_syslog(self):
         common = (ROOT / 'files/usr/lib/silent-vpn/common.sh').read_text(encoding='utf-8')
         with tempfile.TemporaryDirectory() as directory:

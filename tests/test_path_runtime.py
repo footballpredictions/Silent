@@ -480,6 +480,18 @@ cat "$SV_RUN/trace"
 ''', library='session.sh')
         self.assertEqual(events, ["fetch", "fetch", "stopped", "main"])
 
+    def test_connection_status_ignores_a_stopped_worker(self):
+        events = self.run_shell(r'''
+sv_connect_pending || echo idle
+touch "$SV_RUN/connecting"
+sv_connect_pending && echo starting
+echo $$ > "$SV_RUN/connecting"
+sv_connect_pending && echo running
+echo 99999999 > "$SV_RUN/connecting"
+sv_connect_pending || echo stopped
+''', library='session.sh')
+        self.assertEqual(events, ["idle", "starting", "running", "stopped"])
+
     def test_connect_diagnostics_after_handshake(self):
         events = self.run_shell(r'''
 . "$SV_LIB/common.sh"

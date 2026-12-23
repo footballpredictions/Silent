@@ -5,17 +5,23 @@
 # LAN clients only. Never install 0.0.0.0/1 on the main table: that blackholes the router itself.
 SV_LAN_TABLE="201"
 
-sv_path_safe_mtu() {
+sv_path_valid_mtu() {
 	case "$1" in
-		1200) echo 1280 ;;
-		""|*[!0-9]*|?????*) echo 1280 ;;
-		*) if [ "$1" -ge 1200 ] && [ "$1" -le 1420 ]; then echo "$1"; else echo 1280; fi ;;
+		""|*[!0-9]*|?????*) return 1 ;;
 	esac
+	[ "$1" -ge 1200 ] && [ "$1" -le 1420 ] || return 1
+	printf '%s\n' "$1"
 }
 
 sv_path_profile_mtu() {
+	local mtu slot peer
 	if [ -f "$SV_RUN/bootstrap" ]; then echo 1280; return; fi
-	sv_path_safe_mtu "$(jsonfilter -i "$1" -e '@.wg_mtu' 2>/dev/null)"
+	mtu="$(jsonfilter -i "$1" -e '@.wg_mtu' 2>/dev/null)"
+	if sv_path_valid_mtu "$mtu"; then return; fi
+	# Match the legacy slot fallback in the desktop client.
+	slot="$(jsonfilter -i "$1" -e '@.selected_server' 2>/dev/null)"
+	peer="$(jsonfilter -i "$1" -e '@.server_ip' 2>/dev/null)"
+	if [ "$slot" = server3 ] || [ "$peer" = 78.17.74.27 ]; then echo 1420; else echo 1200; fi
 }
 
 sv_path_ip() {
@@ -249,9 +255,17 @@ sv_path_apply_turn() {
 	ip addr flush dev "$SV_WG_IF"
 	[ -n "$addr" ] && ip addr add "$addr" dev "$SV_WG_IF"
 	sv_log "addr ${addr:-none}"
-	mtu="$(sv_path_safe_mtu "$(uci -q get network."$SV_WG_IF".mtu)")"
+	if [ "$boot" -eq 1 ]; then
+		mtu=1280
+	else
+		mtu="$(sv_path_valid_mtu "$(uci -q get network."$SV_WG_IF".mtu)")" || mtu=1200
+	fi
 	if ip link set dev "$SV_WG_IF" mtu "$mtu"; then
 		sv_log "tunnel mtu $mtu"
+	else
+		mtu="$(cat "/sys/class/net/$SV_WG_IF/mtu" 2>/dev/null)"
+		mtu="$(sv_path_valid_mtu "$mtu")" || mtu=1200
+		sv_log "tunnel mtu fallback $mtu"
 	fi
 	ip link set "$SV_WG_IF" up
 	sysctl -w net.ipv4.conf."$SV_WG_IF".rp_filter=2 >/dev/null 2>&1 || true
@@ -282,7 +296,7 @@ sv_path_apply_turn() {
 		return 0
 	fi
 	sv_log "connect firewall"
-	sv_path_fw_pass || { SV_CONNECT_STAGE=firewall; return 1; }
+	sv_path_fw_pass "$mtu" || { SV_CONNECT_STAGE=firewall; return 1; }
 	sv_path_kernel_fix || { SV_CONNECT_STAGE=kernel; return 1; }
 	sv_path_drop_blackhole
 	sv_log "connect lan"
@@ -320,10 +334,21 @@ sv_path_fw_drop_files() {
 		/usr/share/nftables.d/chain-post/mangle_forward/01-silent-mss.nft
 }
 
+sv_path_mss_rules() {
+	local mss=$(($1 - 40)) prefix="${2:-}" direction
+	for direction in oifname iifname; do
+		printf '%smeta nfproto ipv4 %s "%s" tcp flags & syn == syn tcp option maxseg size > %s tcp option maxseg size set %s comment "silent-vpn-mss"\n' \
+			"$prefix" "$direction" "$SV_WG_IF" "$mss" "$mss"
+	done
+}
+
+# QUIC needs a 1200-byte UDP payload plus IP and UDP headers (RFC 9000).
+sv_path_quic_needs_tcp() {
+	[ "$1" -lt 1280 ]
+}
+
 sv_path_fw_write() {
-	local dev dir snat
-	dev="$(uci -q get network.lan.device 2>/dev/null || true)"
-	[ -n "$dev" ] || dev="br-lan"
+	local dev="$1" mtu="$2" dir snat
 	snat="$(ip -4 -o addr show dev "$SV_WG_IF" 2>/dev/null | awk '{print $4; exit}')"
 	snat="${snat%%/*}"
 	dir="/usr/share/nftables.d/chain-pre"
@@ -335,14 +360,15 @@ sv_path_fw_write() {
 	fi
 	# Accept both ways. A reply that conntrack calls invalid never matches
 	# "established", and fw4 then drops it after the bytes already hit svpath.
-	# UDP/443 is HTTP/3: it does not fit the tunnel MTU, so the browser must use TCP.
-	printf '%s\n%s\n%s\n' \
-		"iifname \"$dev\" oifname \"$SV_WG_IF\" udp dport 443 reject comment \"silent-vpn-quic\"" \
-		"iifname \"$dev\" oifname \"$SV_WG_IF\" counter accept comment \"silent-vpn\"" \
-		"iifname \"$SV_WG_IF\" oifname \"$dev\" counter accept comment \"silent-vpn\"" \
-		> "$dir/forward/01-silent-fwd.nft"
-	printf '%s\n' "oifname \"$SV_WG_IF\" tcp flags syn tcp option maxseg size set 1160 comment \"silent-vpn-mss\"" \
-		> /usr/share/nftables.d/chain-post/mangle_forward/01-silent-mss.nft
+	{
+		if sv_path_quic_needs_tcp "$mtu"; then
+			printf '%s\n' "iifname \"$dev\" oifname \"$SV_WG_IF\" udp dport 443 reject comment \"silent-vpn-quic\""
+		fi
+		printf '%s\n' \
+			"iifname \"$dev\" oifname \"$SV_WG_IF\" counter accept comment \"silent-vpn\"" \
+			"iifname \"$SV_WG_IF\" oifname \"$dev\" counter accept comment \"silent-vpn\""
+	} > "$dir/forward/01-silent-fwd.nft"
+	sv_path_mss_rules "$mtu" > /usr/share/nftables.d/chain-post/mangle_forward/01-silent-mss.nft
 	sv_log "fw files lan=$dev snat=${snat:-masq}"
 }
 
@@ -406,14 +432,13 @@ sv_path_kernel_restore() {
 }
 
 sv_path_kernel_fix() {
-	local err ipng
+	local ipng
 	sv_path_kernel_save || { sv_log "kernel snapshot failed"; return 1; }
 	sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || sv_log "ip_forward set failed"
 	sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
 	sysctl -w net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
 	sysctl -w net.ipv4.conf."$SV_WG_IF".rp_filter=2 >/dev/null 2>&1 || true
 	nft flush flowtable inet fw4 ft >/dev/null 2>&1 || true
-	err="$(nft insert rule inet fw4 mangle_forward oifname "$SV_WG_IF" tcp flags syn tcp option maxseg size set 1200 2>&1)" || sv_log "mss: ${err:-no mangle_forward}"
 	sv_log "forward=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null) rp_all=$(cat /proc/sys/net/ipv4/conf/all/rp_filter 2>/dev/null) rp_if=$(cat /proc/sys/net/ipv4/conf/$SV_WG_IF/rp_filter 2>/dev/null)"
 	sv_log "addr $(ip -4 addr show dev "$SV_WG_IF" 2>&1 | sed -n 's/^ *inet /inet /p' | tr '\n' ' ')"
 	ipng="$(ping -I "$SV_WG_IF" -c 1 -W 4 1.1.1.1 2>&1)" || {
@@ -444,22 +469,25 @@ sv_status_dump() {
 }
 
 sv_path_fw_insert() {
-	local dev="$1" err
+	local dev="$1" mtu="$2" err
 	err="$(nft insert rule inet fw4 srcnat oifname "$SV_WG_IF" masquerade comment \"silent-vpn\" 2>&1)" || sv_log "nft srcnat: ${err:-fail}"
 	err="$(nft insert rule inet fw4 forward iifname "$dev" oifname "$SV_WG_IF" counter accept comment \"silent-vpn\" 2>&1)" || sv_log "nft forward out: ${err:-fail}"
 	err="$(nft insert rule inet fw4 forward iifname "$SV_WG_IF" oifname "$dev" counter accept comment \"silent-vpn\" 2>&1)" || sv_log "nft forward back: ${err:-fail}"
 	# insert prepends: put reject last so it precedes the outbound accept.
-	err="$(nft insert rule inet fw4 forward iifname "$dev" oifname "$SV_WG_IF" udp dport 443 reject comment \"silent-vpn-quic\" 2>&1)" || sv_log "nft quic: ${err:-fail}"
+	if sv_path_quic_needs_tcp "$mtu"; then
+		err="$(nft insert rule inet fw4 forward iifname "$dev" oifname "$SV_WG_IF" udp dport 443 reject comment \"silent-vpn-quic\" 2>&1)" || sv_log "nft quic: ${err:-fail}"
+	fi
+	err="$(sv_path_mss_rules "$mtu" 'add rule inet fw4 mangle_forward ' | nft -f - 2>&1)" || sv_log "nft mss: ${err:-fail}"
 }
 
 sv_path_fw_pass() {
-	local dev
+	local mtu="$1" dev
 	dev="$(uci -q get network.lan.device 2>/dev/null || true)"
 	[ -n "$dev" ] || dev="br-lan"
 	sv_path_offload_off
-	sv_path_fw_write || sv_log "fw files not written"
+	sv_path_fw_write "$dev" "$mtu" || sv_log "fw files not written"
 	# Live rules first. A full fw4 reload drops the panel request and adds seconds.
-	sv_path_fw_insert "$dev"
+	sv_path_fw_insert "$dev" "$mtu"
 	if sv_path_fw_seen; then
 		sv_log "nat: ok"
 		return 0

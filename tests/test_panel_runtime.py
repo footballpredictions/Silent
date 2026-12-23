@@ -58,6 +58,54 @@ function panel({local = storage(), tab = storage(new Map([['sv-panel-session','1
 
 @unittest.skipUnless(NODE, "Node required for real panel runtime scenarios")
 class PanelRuntimeTests(unittest.TestCase):
+    def test_connection_waits_through_status_timeouts_and_restarts_the_log(self):
+        self.run_panel(r'''
+let polls = 0, connectCalls = 0;
+const p = panel({
+  delay:(fn)=>queueMicrotask(fn),
+  api:{
+    connect:async()=>{ connectCalls++; return {started:true}; },
+    status:async()=>{
+      assert.equal(p.state.connecting,true);
+      polls++;
+      if (polls === 1) return {connected:false, connecting:true};
+      if (polls === 2) throw Object.assign(new Error('status deadline'), {name:'AbortError'});
+      if (polls === 3) throw Object.assign(new Error('HTTP 503'), {status:503});
+      if (polls <= 5) return {connected:false, connecting:false};
+      return {connected:true, connecting:false};
+    },
+  }
+});
+p.state.profile={...profile, subscription:{is_active:true}};
+p.state.logText='14:00:00 Старый сеанс';
+await p.toggleVpn();
+assert.equal(connectCalls,1);
+assert.equal(polls,6);
+assert.equal(p.state.connected,true);
+assert.equal(p.state.error,'');
+assert.equal(p.state.logText,'');
+''')
+
+    def test_connection_stays_pending_while_the_router_still_reports_progress(self):
+        self.run_panel(r'''
+let now=0, polls=0;
+const p=panel({
+  delay:(fn)=>{ now+=10_000; queueMicrotask(fn); },
+  api:{
+    connect:async()=>({started:true}),
+    status:async()=> (++polls === 24)
+      ? {connected:true, connecting:false}
+      : {connected:false, connecting:true},
+  }
+});
+p.clock.now=()=>now;
+p.state.profile={...profile, subscription:{is_active:true}};
+await p.toggleVpn();
+assert.equal(p.state.connected,true);
+assert.equal(polls,24);
+assert.equal(p.state.error,'');
+''')
+
     def test_restoring_account_waits_for_a_slow_temporary_channel(self):
         self.run_panel(r'''
 let finishGate, profileRequests = 0;

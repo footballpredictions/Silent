@@ -75,6 +75,7 @@ if grep -q real-token "$SV_RUN/call-in.json" "$SV_RUN/panel.log" 2>/dev/null; th
 sv_mkdir() { :; }
 sv_http_allow_lan() { return 0; }
 sv_session_active() { return 0; }
+sv_connect_pending() { return 1; }
 sv_connect_full() { echo body >> "$SV_RUN/trace"; sleep 3; }
 PATH_INFO=/connect
 REQUEST_METHOD=POST

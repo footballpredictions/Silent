@@ -17,7 +17,34 @@ touch "$SV_RUN/bootstrap"
 RECOMMENDED=1420
 sv_path_profile_mtu fixture
 ''', library='path.sh')
-        self.assertEqual(lines, ['1420', '1280', '1280', '1280', '1280', '1280', '1280', '1280'])
+        self.assertEqual(lines, ['1420', '1200', '1280', '1200', '1200', '1200', '1200', '1280'])
+
+    def test_legacy_desktop_slot_defaults_without_a_profile_mtu(self):
+        lines = self.run_shell(r'''
+jsonfilter() {
+    case "$4" in
+        '@.selected_server') printf '%s\n' "$slot" ;;
+        '@.server_ip') printf '%s\n' "$peer" ;;
+    esac
+}
+slot=server4 peer=192.0.2.4 sv_path_profile_mtu fixture
+slot=server3 peer=192.0.2.3 sv_path_profile_mtu fixture
+slot='' peer=78.17.74.27 sv_path_profile_mtu fixture
+''', library='path.sh')
+        self.assertEqual(lines, ['1200', '1420', '1420'])
+
+    def test_firewall_clamps_ipv4_mss_and_rejects_quic_only_below_1280(self):
+        for mtu, mss in ((1200, 1160), (1280, 1240), (1420, 1380)):
+            with self.subTest(mtu=mtu):
+                lines = self.run_shell(f'mtu={mtu}\n' + r'''
+sv_path_mss_rules "$mtu"
+if sv_path_quic_needs_tcp "$mtu"; then echo tcp; else echo quic; fi
+''', library='path.sh')
+                self.assertEqual(lines[-1], 'tcp' if mtu == 1200 else 'quic')
+                self.assertEqual(len(lines), 3)
+                for direction, rule in zip(('oifname', 'iifname'), lines):
+                    self.assertIn(f'meta nfproto ipv4 {direction} "svpath"', rule)
+                    self.assertIn(f'maxseg size > {mss} tcp option maxseg size set {mss}', rule)
 
     def test_connect_uses_profile_of_the_server_selected_after_caching(self):
         lines = self.run_shell(r'''

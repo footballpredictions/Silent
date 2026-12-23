@@ -80,10 +80,14 @@ sv_connect_error() {
 }
 
 sv_panel_log_show() {
-	# Short lines for the panel. BusyBox awk is not used: a failed filter made the log look empty.
+	# Display the latest main connection. Keep filtering sensitive output below.
 	[ -s "$SV_RUN/panel.log" ] || { echo "Лог пуст"; return; }
 	local reason
-	while IFS= read -r raw || [ -n "$raw" ]; do
+	awk '
+		substr($0, index($0, " ") + 1) == "----- connect -----" { start = NR }
+		{ lines[NR] = $0 }
+		END { for (i = start ? start : 1; i <= NR; i++) print lines[i] }
+	' "$SV_RUN/panel.log" | while IFS= read -r raw || [ -n "$raw" ]; do
 		stamp="${raw%% *}"
 		msg="${raw#"$stamp "}"
 		line=""
@@ -142,7 +146,7 @@ sv_panel_log_show() {
 		esac
 		[ -n "$line" ] || continue
 		printf '%s %s\n' "$stamp" "$line"
-	done < "$SV_RUN/panel.log"
+	done
 }
 
 sv_log() {

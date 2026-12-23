@@ -38,6 +38,17 @@ sv_session_active() {
 	[ -s "$SV_VAR/access_token" ]
 }
 
+sv_connect_pending() {
+	local pid
+	[ -f "$SV_RUN/connecting" ] || return 1
+	read -r pid < "$SV_RUN/connecting" || [ -f "$SV_RUN/connecting" ] || return 1
+	case "$pid" in
+		"") return 0 ;; # CGI has acknowledged the request and is starting its worker.
+		*[!0-9]*|0|1) return 1 ;;
+	esac
+	kill -0 "$pid" 2>/dev/null
+}
+
 sv_session_connected() {
 	local pid
 	[ -f "$SV_RUN/connected" ] && [ -f "$SV_RUN/path.up" ] || return 1
@@ -308,9 +319,17 @@ sv_prepare_cancel() {
 }
 
 sv_connect_full() {
-	local SV_CONNECT_STAGE=""
+	local SV_CONNECT_STAGE="" pid=$$ rest
 	rm -f "$SV_RUN/connect.error"
-	touch "$SV_RUN/connecting"
+	if [ -r /proc/self/stat ]; then
+		read -r pid rest < /proc/self/stat || pid=$$
+	fi
+	printf '%s\n' "$pid" > "$SV_RUN/connecting" || return 1
+	if sv_session_connected; then
+		rm -f "$SV_RUN/connecting"
+		return 0
+	fi
+	sv_log "----- connect -----"
 	if ! sv_gate_wait; then
 		echo busy > "$SV_RUN/connect.error"
 		sv_log "connect failed busy"
@@ -325,11 +344,6 @@ sv_connect_full() {
 
 sv_connect_body() {
 	local cfg slot_list
-	sv_log "----- connect -----"
-	if sv_session_connected; then
-		sv_log "основной уже включён"
-		return 0
-	fi
 	if sv_cached_config_ready "$SV_VAR/vpn-config.json"; then
 		cfg="$SV_VAR/vpn-config.json"
 		sv_log "config from cache"

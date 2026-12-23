@@ -173,6 +173,7 @@ let serverPickVersion = 0;
 let pricingVersion = 0;
 let promoRequestVersion = 0;
 let connectionVersion = 0;
+let logVersion = 0;
 let profileRequest = null;
 let devicesVersion = 0;
 let deviceMutation = false;
@@ -1275,29 +1276,30 @@ function fetchDropped(error) {
   return text === "Failed to fetch" || text === "Load failed" || text === "NetworkError when attempting to fetch resource.";
 }
 
+function routerRequestInterrupted(error) {
+  return fetchDropped(error) || error?.name === "AbortError" || error?.name === "TimeoutError" ||
+    [502, 503, 504].includes(error?.status);
+}
+
 /** Tunnel setup restarts DNS and the firewall, which resets this request. */
 async function readTunnel(wantConnected) {
-  const start = Date.now();
-  let deadline = start + 45000;
+  const statusTimeout = 45000;
+  let deadline = Date.now() + statusTimeout;
   let last = null;
-  let idle = 0;
   while (Date.now() < deadline) {
     try {
       const status = await api.status();
-      last = status;
-      if (status && status.connecting) {
-        // A router can need 180 s for setup plus time to roll back a failed attempt.
-        if (wantConnected) deadline = start + 210000;
-        idle = 0;
-        await sleep(700);
-        continue;
+      if (typeof status?.connected === "boolean" || status?.connecting === true) {
+        last = status;
+        if (wantConnected) {
+          if (status.connected || (!status.connecting && status.connect_error)) return status;
+          if (status.connecting) deadline = Date.now() + statusTimeout;
+        } else if (status.connected === false && !status.connecting) {
+          return status;
+        }
       }
-      if (!!status?.connected === !!wantConnected) return status;
-      if (wantConnected && status?.connect_error) return status;
-      idle += 1;
-      if (idle >= 2) return status;
     } catch (error) {
-      if (!fetchDropped(error)) throw error;
+      if (!routerRequestInterrupted(error)) throw error;
     }
     await sleep(700);
   }
@@ -1340,19 +1342,20 @@ async function toggleVpn() {
   }
   state.connecting = true;
   state.error = "";
+  ++logVersion;
+  state.logText = "";
   render();
   const started = Date.now();
   try {
     try { await api.connect(); }
-    catch (error) { if (!fetchDropped(error)) throw error; }
+    catch (error) { if (!routerRequestInterrupted(error)) throw error; }
     const status = await readTunnel(true);
     const snakeMs = typeof SNAKE_MIN_VISIBLE_MS === "number" ? SNAKE_MIN_VISIBLE_MS : 0;
     const wait = Math.max(0, snakeMs - (Date.now() - started));
     if (wait) await new Promise((r) => setTimeout(r, wait));
     state.connected = !!(status && status.connected);
     if (state.connected) state.error = "";
-    else if (!status) state.error = "Роутер не ответил. Проверьте связь с панелью и откройте лог VPN.";
-    else if (status.connecting) state.error = "Роутер ещё подключается. Проверьте ход подключения в логе VPN.";
+    else if (!status || status.connecting) state.error = "Роутер перестал отвечать. Проверьте связь с панелью и откройте лог VPN.";
     else state.error = status.connect_error || "Роутер не подтвердил подключение. Откройте лог VPN.";
   } catch (e) {
     state.error = fetchDropped(e) ? "Связь с панелью прервана. Проверьте лог VPN." : (e.message || "Не удалось получить состояние VPN.");
@@ -1366,13 +1369,16 @@ async function toggleVpn() {
 
 async function refreshLog() {
   if (!LOG_ENABLED || (!state.logOpen && !state.logTimer)) return;
+  const version = logVersion;
   try {
     const text = await fetchLogText();
+    if (version !== logVersion) return;
     if (text !== state.logText) {
       state.logText = text;
       if (state.logOpen) render();
     }
   } catch (e) {
+    if (version !== logVersion) return;
     state.logText = e.message || String(e);
     if (state.logOpen) render();
   }
@@ -1404,6 +1410,7 @@ async function clearLog() {
     render();
     return;
   }
+  ++logVersion;
   state.logText = "";
   await refreshLog();
 }

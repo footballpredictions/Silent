@@ -327,11 +327,24 @@ sv_hive_disconnect() {
 }
 
 sv_hive_preferred() {
-	local key="$1" fp json
+	local key="$1" fp json out selected
+	case "$key" in ''|*[!a-z0-9:-]*) return 1 ;; esac
 	fp="$(sv_fingerprint)"
 	json="$(printf '{"device_fingerprint":"%s","preferred_server":"%s","app_version":"%s"}' \
 		"$fp" "$key" "$SV_VERSION")"
-	sv_hive_post "/api/vpn/servers/select" "$json"
+	out="$(sv_hive_post "/api/vpn/servers/select" "$json")" || return 1
+	selected="$(jsonfilter -i "$out" -e '@.selected_server' 2>/dev/null)" || selected=""
+	if ! printf '%s\n' "$selected" | grep -Eq '^server[1-9][0-9]*$'; then
+		rm -f "$out"
+		return 1
+	fi
+	if ! uci -q set silent-vpn.main.preferred_server="$selected" || ! uci -q commit silent-vpn; then
+		uci -q revert silent-vpn.main.preferred_server || true
+		rm -f "$out"
+		return 1
+	fi
+	rm -f "$SV_VAR/vpn-config.json"
+	printf '%s\n' "$out"
 }
 
 sv_hive_referral() {

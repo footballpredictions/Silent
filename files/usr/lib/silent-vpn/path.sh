@@ -250,7 +250,9 @@ sv_path_apply_turn() {
 	[ -n "$addr" ] && ip addr add "$addr" dev "$SV_WG_IF"
 	sv_log "addr ${addr:-none}"
 	mtu="$(sv_path_safe_mtu "$(uci -q get network."$SV_WG_IF".mtu)")"
-	ip link set dev "$SV_WG_IF" mtu "$mtu"
+	if ip link set dev "$SV_WG_IF" mtu "$mtu"; then
+		sv_log "tunnel mtu $mtu"
+	fi
 	ip link set "$SV_WG_IF" up
 	sysctl -w net.ipv4.conf."$SV_WG_IF".rp_filter=2 >/dev/null 2>&1 || true
 	sv_path_ensure_fw

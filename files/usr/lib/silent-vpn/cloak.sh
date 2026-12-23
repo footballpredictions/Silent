@@ -46,6 +46,20 @@ sv_cloak_launch() {
 			WDTT_VK_ACCESS_TOKEN="$(cat "$SV_VAR/vk-token")"
 			export WDTT_VK_ACCESS_TOKEN
 		fi
+		# Keep raw output in a pipe. Only validated counters reach the panel.
+		local output=/dev/null diag_dir="" diag_pid=""
+		if [ -r "$SV_LIB/transport-log.awk" ]; then
+			diag_dir="$(mktemp -d "$SV_RUN/cloak-log.XXXXXX")" || diag_dir=""
+			if [ -n "$diag_dir" ] && mkfifo "$diag_dir/output"; then
+				output="$diag_dir/output"
+				(
+					awk -v target="$n" -f "$SV_LIB/transport-log.awk" || cat >/dev/null
+				) < "$output" | while IFS= read -r summary; do
+					sv_log "$summary"
+				done &
+				diag_pid=$!
+			fi
+		fi
 		"$SV_CLOAK_BIN" \
 			-peer "$peer" \
 			-vk "$hashes" \
@@ -54,13 +68,15 @@ sv_cloak_launch() {
 			-listen 127.0.0.1:9000 \
 			-n "$n" \
 			-vk-auth-mode "$mode" \
-			>/dev/null 2>&1 &
+			>"$output" 2>&1 &
 		# BusyBox ash execs a final foreground command. Without an explicit
 		# child + wait, spass inherits CGI as its parent and exits on the next
 		# parent watchdog tick after uhttpd sends the connection response.
 		transport_pid=$!
-		trap 'kill "$transport_pid" 2>/dev/null; wait "$transport_pid" 2>/dev/null; exit 0' TERM INT
-		wait "$transport_pid"
+		trap 'kill "$transport_pid" 2>/dev/null || true' TERM INT
+		wait "$transport_pid" 2>/dev/null || true
+		if [ -n "$diag_pid" ]; then wait "$diag_pid" 2>/dev/null || true; fi
+		if [ -n "$diag_dir" ]; then rm -f "$diag_dir/output"; rmdir "$diag_dir"; fi
 	) </dev/null >/dev/null 2>&1 &
 	echo $! > "$SV_CLOAK_PID"
 	sv_log "cloak started pid=$(cat "$SV_CLOAK_PID") peer=$peer streams=$n mode=$mode"

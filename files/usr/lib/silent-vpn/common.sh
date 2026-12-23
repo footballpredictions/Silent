@@ -82,12 +82,12 @@ sv_panel_log_show() {
 	# Short lines for the panel. BusyBox awk is not used: a failed filter made the log look empty.
 	[ -s "$SV_RUN/panel.log" ] || { echo "Лог пуст"; return; }
 	local reason
-	prev=""
 	while IFS= read -r raw || [ -n "$raw" ]; do
 		stamp="${raw%% *}"
 		msg="${raw#"$stamp "}"
 		line=""
 		case "$msg" in
+			"Потоки — "*|"Повторы транспорта — "*) line="$msg" ;;
 			"gate failed "*)
 				reason="$(sv_connect_description "${msg#gate failed }")" || continue
 				line="Ошибка временного канала. $reason" ;;
@@ -121,6 +121,8 @@ sv_panel_log_show() {
 			*"конфиги получены"*) line="Конфиги получены" ;;
 			*"конфиги не получены"*) line="Конфиги не получены" ;;
 			*"config from cache"*) line="Конфиг из сохранённого" ;;
+			"config cache rejected") line="Сохранённый конфиг не подходит. Запрашиваем новый" ;;
+			"tunnel mtu "[1-9][0-9][0-9][0-9]) line="MTU туннеля ${msg##* }" ;;
 			*"public api silent"*) line="Улей недоступен, берём временный канал" ;;
 			*"выход из аккаунта"*) line="Выход из аккаунта" ;;
 			*"connect ok"*) line="Подключено" ;;
@@ -133,10 +135,7 @@ sv_panel_log_show() {
 			*"nat: FAILED"*|*"firewall reload failed"*|*"kernel snapshot failed"*) line="Не удалось включить сеть" ;;
 		esac
 		[ -n "$line" ] || continue
-		out="$stamp $line"
-		[ "$out" = "$prev" ] && continue
-		prev="$out"
-		printf '%s\n' "$out"
+		printf '%s %s\n' "$stamp" "$line"
 	done < "$SV_RUN/panel.log"
 }
 

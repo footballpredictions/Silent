@@ -110,6 +110,9 @@ OP=log-clear
                 '19:57:36 основной канал workers=63 hashes=6\n'
                 '19:57:36 cloak started pid=1 peer=1.2.3.4:56000 streams=63 mode=teams\n'
                 '19:57:36 сервер 87.58.213.193:56000\n'
+                '19:57:36 config cache rejected\n'
+                '19:57:37 tunnel mtu 1420\n'
+                '19:57:38 tunnel mtu 1420 SECRETKEY\n'
                 '19:57:40 туннель ответил\n'
                 '19:57:50 connect ok\n',
                 encoding='utf-8', newline='\n')
@@ -128,5 +131,7 @@ OP=log-clear
             self.assertIn('19:56:39 Конфиги получены', result.stdout)
             self.assertIn('19:57:36 Основной канал, 63 воркера, 6 хешей', result.stdout)
             self.assertIn('19:57:36 Сервер 87.58.213.193:56000', result.stdout)
+            self.assertIn('19:57:36 Сохранённый конфиг не подходит. Запрашиваем новый', result.stdout)
+            self.assertIn('19:57:37 MTU туннеля 1420', result.stdout)
             self.assertIn('19:57:40 Туннель ответил', result.stdout)
             self.assertIn('19:57:50 Подключено', result.stdout)

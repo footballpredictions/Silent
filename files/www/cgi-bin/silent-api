@@ -355,21 +355,18 @@ case "$OP" in
 		;;
 	server)
 		require_session
+		if [ -f "$SV_RUN/connecting" ]; then
+			json_out 409 '{"detail":"Дождитесь завершения подключения перед сменой сервера"}'
+			exit 0
+		fi
 		key="$(printf '%s' "$BODY" | jsonfilter -e '@.key' 2>/dev/null || echo server1)"
 		[ -n "$key" ] || key="server1"
-		uci -q set silent-vpn.main.preferred_server="$key"
-		uci -q commit silent-vpn
 		sv_hive_register_device >/dev/null 2>&1 || true
-		f="$(sv_hive_preferred "$key")"
-		if [ -s "$f" ] && jsonfilter -i "$f" -e '@.selected_server' >/dev/null 2>&1; then
+		if f="$(sv_hive_preferred "$key")" && [ -s "$f" ]; then
 			json_out 200 "$(cat "$f")"
+			rm -f "$f"
 		else
-			f="$(sv_hive_servers)"
-			if [ -s "$f" ]; then
-				json_out 200 "$(cat "$f")"
-			else
-				json_out 200 "$(printf '{"selected_server":"%s","servers":[]}' "$key")"
-			fi
+			json_out 502 '{"detail":"Не удалось подтвердить выбор сервера"}'
 		fi
 		;;
 	promo)

@@ -66,6 +66,18 @@ sv_config_ready() {
 	jsonfilter -i "$1" -e '@.wg_private_key' >/dev/null 2>&1
 }
 
+sv_cached_config_ready() {
+	local cfg="$1" preferred selected
+	[ -s "$cfg" ] && sv_config_ready "$cfg" || return 1
+	preferred="$(sv_uci_get main.preferred_server)"
+	[ -n "$preferred" ] || return 0
+	selected="$(jsonfilter -i "$cfg" -e '@.selected_server' 2>/dev/null)" || return 1
+	case "$preferred" in queen|main) preferred=server1 ;; esac
+	case "$selected" in queen|main) selected=server1 ;; esac
+	# An older background fetch can finish after the server switch.
+	[ "$selected" = "$preferred" ]
+}
+
 sv_fetch_config() {
 	local cfg
 	cfg="$(sv_hive_register_device)"
@@ -215,7 +227,7 @@ sv_gate_up() {
 sv_prepare_fetch() {
 	local cfg
 	# The file is a few kilobytes and connect already uses it. Do not download it again.
-	if [ -s "$SV_VAR/vpn-config.json" ] && sv_config_ready "$SV_VAR/vpn-config.json"; then
+	if sv_cached_config_ready "$SV_VAR/vpn-config.json"; then
 		return 0
 	fi
 	if sv_session_connected; then
@@ -307,10 +319,11 @@ sv_connect_body() {
 	local cfg slot_list
 	sv_log "----- connect -----"
 	rm -f "$SV_RUN/bootstrap"
-	if [ -s "$SV_VAR/vpn-config.json" ] && sv_config_ready "$SV_VAR/vpn-config.json"; then
+	if sv_cached_config_ready "$SV_VAR/vpn-config.json"; then
 		cfg="$SV_VAR/vpn-config.json"
 		sv_log "config from cache"
 	else
+		if [ -s "$SV_VAR/vpn-config.json" ]; then sv_log "config cache rejected"; fi
 		cfg="$(sv_hive_register_device)"
 		if ! sv_config_ready "$cfg"; then
 			sv_log "public api silent, temporary tunnel n=$SV_BOOTSTRAP_WORKERS"

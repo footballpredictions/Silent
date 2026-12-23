@@ -547,6 +547,16 @@ body.has-chrome { --sv-chrome: 36px; }
   color: #93c5fd;
   font: 11px/16px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+.log-count {
+  flex: none;
+  min-width: 22px;
+  border-radius: 8px;
+  padding: 1px 4px;
+  background: rgba(30, 58, 95, .55);
+  color: #93c5fd;
+  text-align: center;
+  font: 700 10px/14px ui-monospace, monospace;
+}
 .log-line {
   flex: 1;
   min-width: 0;

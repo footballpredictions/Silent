@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 const base = process.argv[1];
 const modules = {};
-for (const file of ['servers', 'subscription', 'theme']) {
+for (const file of ['servers', 'subscription', 'theme', 'slang']) {
   modules[file] = await import('data:text/javascript;base64,' +
     Buffer.from(fs.readFileSync(`${base}/web/js/${file}.js`)).toString('base64'));
 }
@@ -38,7 +38,7 @@ function panel({local = storage(), tab = storage(new Map([['sv-panel-session','1
     sessionStorage:tab, location:{hostname:'router.test'},
     window:win, open:win.open,
     setTimeout, clearTimeout, setInterval:fn=>{timers.push(fn);return timers.length;},
-    clearInterval(){}, ...modules.servers, ...modules.subscription,
+    clearInterval(){}, ...modules.servers, ...modules.subscription, ...modules.slang,
     palette:modules.theme.palette, applyPalette(){}, mountToggleSnake(){}, toggleMarkup:()=>'',
     api:{status:async()=>({session:true,connected:true}), theme:async()=>({}),
       servers:async()=>({}), dns:async()=>({}), exclusions:async()=>({}),
@@ -50,7 +50,7 @@ function panel({local = storage(), tab = storage(new Map([['sv-panel-session','1
       logout:async()=>({ok:true}), renameDevice:async()=>({}), deleteDevice:async()=>({}),
       ...api},
   });
-  vm.runInContext(source + '\nwindow.open = open;\nglobalThis.panel={state,boot,login,logout,handle,toggleVpn,logEntries,clock:Date};', context);
+  vm.runInContext(source + '\nwindow.open = open;\nglobalThis.panel={state,boot,login,logout,handle,toggleVpn,logEntries,logTextForCopy,clock:Date};', context);
   return {...context.panel, app, timers, listeners, api:context.api, document, win};
 }
 '''
@@ -139,6 +139,12 @@ p.api.status=async()=>{
 await p.toggleVpn();
 assert.equal(p.state.error,'Ошибка подключения. DNS TCP 15353 занят');
 const rows=p.logEntries('10:00:01 DNS\n10:00:03 Ошибка\n10:00:07 DNS');
+const grouped=p.logEntries('10:00:01 DNS\n10:00:02 DNS\n10:00:03 Ошибка\n10:00:07 DNS');
+assert.deepEqual(Array.from(grouped, row=>[row.time,row.lastTime,row.count]),[
+  ['10:00:01','10:00:02',2],['10:00:03','10:00:03',1],['10:00:07','10:00:07',1],
+]);
+assert.match(p.logTextForCopy('10:00:01 DNS\n10:00:02 DNS'), /10:00:01–10:00:02 DNS \(×2\)/);
+assert.match(p.logTextForCopy('10:00:01 DTLS'), /10:00:01 хендшейк/);
 assert.equal(rows.length,3);
 assert.equal(rows[2].time,'10:00:07');
 ''')

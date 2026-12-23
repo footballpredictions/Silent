@@ -23,7 +23,7 @@ class TransportPlanTests(unittest.TestCase):
         self.assertIn("SV_TEAMS_BOOTSTRAP_SLOT", CLOAK)
         self.assertIn("SV_BOOTSTRAP_WORKERS:-9", COMMON)
         self.assertIn("vkteams", COMMON)
-        self.assertIn("temporary tunnel", SESSION)
+        self.assertIn("sv_bootstrap_attempt", SESSION)
         self.assertIn("AllowedIPs = 10.66.66.0/24", PATH)
         self.assertIn("bootstrap path up (api only)", PATH)
 
@@ -43,12 +43,14 @@ class TransportPlanTests(unittest.TestCase):
 
     def test_splash_prepare_fetches_config_without_starting_the_main_tunnel(self):
         fetch = SESSION.split("sv_prepare_fetch()", 1)[1].split("sv_prepare_start()", 1)[0]
-        self.assertLess(fetch.index("sv_bootstrap_down"), fetch.rindex('cp "$cfg" "$SV_VAR/vpn-config.json"'))
+        self.assertIn("sv_gate_up", fetch)
+        self.assertNotIn("sv_bootstrap_down", fetch)
         self.assertNotIn("sv_cloak_start ", fetch)
         self.assertIn("конфиги получены", SESSION)
         self.assertIn("конфиги не получены", SESSION)
         connect = SESSION.split("sv_connect_full()", 1)[1]
-        self.assertLess(connect.index("vpn-config.json"), connect.index("sv_hive_register_device"))
+        self.assertLess(connect.index("vpn-config.json"), connect.index("sv_bootstrap_up"))
+        self.assertLess(connect.index("sv_bootstrap_up"), connect.index("sv_fetch_config"))
 
     def test_logout_raises_the_temporary_channel(self):
         logout = SESSION.split("sv_panel_logout()", 1)[1].split("sv_session_active()", 1)[0]

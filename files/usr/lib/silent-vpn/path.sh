@@ -212,7 +212,7 @@ sv_path_wait_gateway() {
 }
 
 sv_path_apply_turn() {
-	local src addr hs i mtu
+	local src addr hs i mtu ready="${1:-}"
 	src="/etc/silent-vpn/wg-turn.conf"
 	[ -s "$src" ] || { SV_CONNECT_STAGE=conf; sv_log "no turn conf"; return 1; }
 	if [ -x /usr/libexec/ip-full ]; then
@@ -277,7 +277,7 @@ sv_path_apply_turn() {
 	# Temporary tunnel carries only the hive API. LAN stays on the normal route.
 	if [ -f "$SV_RUN/bootstrap" ]; then
 		ip route replace 10.66.66.1/32 dev "$SV_WG_IF" || { SV_CONNECT_STAGE=api_route; return 1; }
-		touch "$SV_RUN/path.up"
+		[ "$ready" = defer-ready ] || touch "$SV_RUN/path.up"
 		sv_log "bootstrap path up (api only)"
 		return 0
 	fi

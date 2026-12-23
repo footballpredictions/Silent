@@ -407,6 +407,7 @@ sv_gate_up || exit 1
         events = self.run_shell(r'''
 . "$SV_LIB/common.sh"
 sv_cloak_start_bootstrap() { :; }
+SV_BOOTSTRAP_STANDBY="$SV_BOOTSTRAP_PEER"
 sv_cloak_wait() { echo start >> "$SV_RUN/starts"; sleep 1; SV_CONNECT_STAGE=settings; return 1; }
 sv_bootstrap_down() { :; }
 sv_gate_up > "$SV_RUN/first" &
@@ -423,9 +424,66 @@ sv_gate_up
         self.assertEqual(sum("конфигурацию" in line for line in events), 3, events)
         self.assertIn('"ready":true', events[-1])
 
+    def test_temporary_channel_retries_after_getconf_or_api_timeout(self):
+        for failure in ("settings", "api"):
+            with self.subTest(failure=failure):
+                events = self.run_shell("failure=" + failure + "\n" + r'''
+SV_BOOTSTRAP_PEER=192.0.2.1:56000
+SV_BOOTSTRAP_STANDBY=192.0.2.2:56000
+sv_cloak_start_bootstrap() { echo "$1" | tee -a "$SV_RUN/trace" > "$SV_RUN/peer"; }
+sv_cloak_wait() {
+    if [ "$failure" = settings ] && [ "$(cat "$SV_RUN/peer")" = "$SV_BOOTSTRAP_PEER" ]; then
+        SV_CONNECT_STAGE=settings
+        return 1
+    fi
+}
+sv_path_apply_turn() { [ "$1" = defer-ready ]; }
+sv_hive_wget() {
+    [ "$2" = "$SV_TUNNEL_API/api/users/me" ] && [ ! -f "$SV_RUN/path.up" ] || return 1
+    if [ "$(cat "$SV_RUN/peer")" = "$SV_BOOTSTRAP_PEER" ]; then echo 000; else echo 401; fi
+}
+sv_bootstrap_down() { echo stopped >> "$SV_RUN/trace"; rm -f "$SV_RUN/bootstrap" "$SV_RUN/path.up"; }
+sv_bootstrap_up || exit 1
+[ -f "$SV_RUN/bootstrap" ] && [ -f "$SV_RUN/path.up" ] || exit 1
+cat "$SV_RUN/trace"
+''', library='session.sh')
+                cleanup = ["stopped"] if failure == "api" else []
+                self.assertEqual(events, ["192.0.2.1:56000", *cleanup, "192.0.2.2:56000"])
+
+    def test_prepare_and_connect_reuse_the_ready_temporary_channel(self):
+        events = self.run_shell(r'''
+touch "$SV_RUN/bootstrap" "$SV_RUN/path.up"
+echo fixture > "$SV_VAR/access_token"
+echo $$ > "$SV_RUN/cloak.pid"
+sv_tunnel_api_ready() { return 0; }
+sv_bootstrap_up() { echo relaunched >> "$SV_RUN/trace"; return 1; }
+sv_bootstrap_down() { echo stopped >> "$SV_RUN/trace"; rm -f "$SV_RUN/bootstrap"; }
+sv_hive_register_device() {
+    [ -f "$SV_RUN/bootstrap" ] || return 1
+    echo fetch >> "$SV_RUN/trace"
+    echo "$SV_RUN/new-config"
+}
+sv_uci_get() { :; }
+jsonfilter() { echo fixture; }
+sv_cloak_start() { [ ! -f "$SV_RUN/bootstrap" ] || return 1; echo main >> "$SV_RUN/trace"; }
+sv_cloak_wait() { :; }
+sv_path_up_from_json() { :; }
+sv_hive_connect() { :; }
+echo 'sv_ru_apply() { :; }' > "$SV_LIB/ru-direct.sh"
+echo fixture > "$SV_RUN/new-config"
+sv_prepare_fetch || exit 1
+[ -f "$SV_RUN/bootstrap" ] || exit 1
+sv_prepare_cancel >/dev/null
+rm "$SV_VAR/vpn-config.json"
+sv_connect_full || exit 1
+cat "$SV_RUN/trace"
+''', library='session.sh')
+        self.assertEqual(events, ["fetch", "fetch", "stopped", "main"])
+
     def test_connect_diagnostics_after_handshake(self):
         events = self.run_shell(r'''
 . "$SV_LIB/common.sh"
+sv_bootstrap_up() { :; }
 sv_hive_register_device() { echo config; }
 jsonfilter() { echo 1; }
 sv_cloak_start() { :; }
@@ -449,6 +507,7 @@ sv_connect_error
         for stage in ("start", "wait", "path"):
             with self.subTest(stage=stage):
                 events = self.run_shell(r'''
+sv_bootstrap_up() { :; }
 sv_hive_register_device() { echo config; }
 jsonfilter() { echo fixture; }
 sv_cloak_start() { echo start; [ "''' + stage + r'''" != start ]; }

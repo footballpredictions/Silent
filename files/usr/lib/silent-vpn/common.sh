@@ -33,6 +33,7 @@ sv_mkdir() {
 sv_connect_description() {
 	case "$1" in
 		login_api) echo "API входа не ответил. Повторный запуск канала" ;;
+		bootstrap_api) echo "Туннель ответил, но API через него недоступен" ;;
 		busy) echo "Временный канал ещё запускается" ;;
 		bootstrap) echo "Не удалось запустить временный канал" ;;
 		config) echo "Сервер не вернул настройки туннеля" ;;
@@ -122,6 +123,11 @@ sv_panel_log_show() {
 			*"конфиги не получены"*) line="Конфиги не получены" ;;
 			*"config from cache"*) line="Конфиг из сохранённого" ;;
 			"config cache rejected") line="Сохранённый конфиг не подходит. Запрашиваем новый" ;;
+			"config via bootstrap") line="Запрашиваем конфиг через действующий временный канал" ;;
+			"bootstrap retry "*)
+				reason="$(sv_connect_description "${msg#bootstrap retry }")" || continue
+				line="$reason. Пробуем резервную соту"
+				;;
 			"tunnel mtu "[1-9][0-9][0-9][0-9]) line="MTU туннеля ${msg##* }" ;;
 			*"public api silent"*) line="Улей недоступен, берём временный канал" ;;
 			*"выход из аккаунта"*) line="Выход из аккаунта" ;;

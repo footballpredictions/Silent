@@ -58,7 +58,7 @@ sv_connect_abort() {
 	# Remove LAN policy before stopping transport, including partial startup.
 	sv_path_clear
 	sv_cloak_stop
-	rm -f "$SV_RUN/connected" "$SV_VAR/vpn-config.json"
+	rm -f "$SV_RUN/connected" "$SV_RUN/bootstrap" "$SV_RUN/gate.stale" "$SV_VAR/vpn-config.json"
 	return 1
 }
 
@@ -71,9 +71,8 @@ sv_cached_config_ready() {
 	[ -s "$cfg" ] && sv_config_ready "$cfg" || return 1
 	preferred="$(sv_uci_get main.preferred_server)"
 	[ -n "$preferred" ] || return 0
-	selected="$(jsonfilter -i "$cfg" -e '@.selected_server' 2>/dev/null)" || return 1
-	case "$preferred" in queen|main) preferred=server1 ;; esac
-	case "$selected" in queen|main) selected=server1 ;; esac
+	preferred="$(sv_server_slot "$preferred")" || return 1
+	selected="$(sv_hive_selected_slot "$cfg")" || return 1
 	# An older background fetch can finish after the server switch.
 	[ "$selected" = "$preferred" ]
 }
@@ -88,15 +87,37 @@ sv_fetch_config() {
 	printf '%s' "$cfg"
 }
 
-sv_bootstrap_up() {
-	rm -f "$SV_RUN/gate.stale"
+sv_bootstrap_attempt() {
+	local peer="$1" out code
 	touch "$SV_RUN/bootstrap"
 	SV_CONNECT_STAGE=transport
-	sv_cloak_start_bootstrap || return 1
+	sv_cloak_start_bootstrap "$peer" || return 1
 	SV_CONNECT_STAGE=listener
 	sv_cloak_wait || return 1
 	SV_CONNECT_STAGE=path
-	sv_path_apply_turn || return 1
+	sv_path_apply_turn defer-ready || return 1
+	SV_CONNECT_STAGE=bootstrap_api
+	out="$(mktemp "$SV_RUN/probe.XXXXXX")" || return 1
+	code="$(sv_hive_wget GET "$SV_TUNNEL_API/api/users/me" "" "$out" 4)"
+	rm -f "$out"
+	case "$code" in 2*|401) touch "$SV_RUN/path.up" ;; *) return 1 ;; esac
+}
+
+sv_bootstrap_up() {
+	local standby="${SV_BOOTSTRAP_STANDBY:-78.17.74.27:56000}" stage
+	rm -f "$SV_RUN/gate.stale" "$SV_RUN/path.up"
+	if sv_bootstrap_attempt "$SV_BOOTSTRAP_PEER"; then return 0; fi
+	[ "$standby" != "$SV_BOOTSTRAP_PEER" ] || return 1
+	stage="$SV_CONNECT_STAGE"
+	case "$stage" in
+		listener|settings|handshake|gateway|bootstrap_api) ;;
+		*) return 1 ;;
+	esac
+	sv_log "bootstrap retry $stage"
+	if [ "$stage" = bootstrap_api ]; then
+		sv_bootstrap_down
+	fi
+	sv_bootstrap_attempt "$standby"
 }
 
 sv_bootstrap_down() {
@@ -182,7 +203,7 @@ sv_gate_up() {
 	fi
 	if ! mkdir "$SV_RUN/gate.lock" 2>/dev/null; then
 		sv_gate_wait || { sv_gate_failure busy; return 1; }
-		if sv_login_channel_ready; then
+		if [ -f "$SV_RUN/connecting" ] || sv_login_channel_ready; then
 			echo '{"ready":true,"line":"канал уже включён"}'
 			return 0
 		fi
@@ -222,36 +243,26 @@ sv_gate_up() {
 	sv_gate_failure "$code"
 }
 
-# Download the tunnel config before the menu. A live VPN is left as it is.
-# The temporary channel is API-only and is always taken down before return.
+# Download the tunnel config before the menu. The API-only channel stays
+# available for account requests and the switch to the main tunnel.
 sv_prepare_fetch() {
 	local cfg
 	# The file is a few kilobytes and connect already uses it. Do not download it again.
 	if sv_cached_config_ready "$SV_VAR/vpn-config.json"; then
 		return 0
 	fi
-	if sv_session_connected; then
-		cfg="$(sv_fetch_config)"
-		sv_config_ready "$cfg" || return 1
-		cp "$cfg" "$SV_VAR/vpn-config.json" || return 1
-		return 0
-	fi
-	sv_session_active || return 1
-	sv_gate_wait || return 1
-	if [ -f "$SV_RUN/bootstrap" ] && sv_tunnel_api_ready; then
-		sv_log "конфиги через уже включённый временный канал"
-	elif ! sv_bootstrap_up; then
-		sv_bootstrap_down
-		return 1
+	if ! sv_session_connected; then
+		sv_session_active || return 1
+		(sv_gate_up >/dev/null) || return 1
+		sv_login_channel_ready || return 1
 	fi
 	cfg="$(sv_fetch_config)"
-	sv_bootstrap_down
 	sv_config_ready "$cfg" || return 1
 	cp "$cfg" "$SV_VAR/vpn-config.json"
 }
 
 sv_prepare_start() {
-	local pid
+	local pid rest
 	if ! sv_session_active && ! sv_session_connected; then
 		sv_log "конфиги не получены"
 		sv_prepare_write done false "конфиги не получены"
@@ -260,7 +271,7 @@ sv_prepare_start() {
 	fi
 	if [ -d "$SV_RUN/prepare.lock" ]; then
 		pid="$(cat "$SV_RUN/prepare.lock/pid" 2>/dev/null)"
-		case "$pid" in ''|*[!0-9]*) pid="" ;; esac
+		case "$pid" in ''|*[!0-9]*|0|1) pid="" ;; esac
 		if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
 			sv_prepare_status
 			return
@@ -271,9 +282,9 @@ sv_prepare_start() {
 	sv_prepare_write running false ""
 	(
 		trap '' HUP
-		trap 'if [ -f "$SV_RUN/bootstrap" ]; then sv_bootstrap_down; fi' TERM INT
-		echo "$$" > "$SV_RUN/prepare.lock/pid"
-		touch "$SV_RUN/prepare.lock/started"
+		trap 'exit 1' TERM INT
+		read -r pid rest < /proc/self/stat || exit 1
+		echo "$pid" > "$SV_RUN/prepare.lock/pid"
 		if sv_prepare_fetch; then
 			sv_log "конфиги получены"
 			sv_prepare_write done true "конфиги получены"
@@ -289,10 +300,7 @@ sv_prepare_start() {
 sv_prepare_cancel() {
 	local pid
 	pid="$(cat "$SV_RUN/prepare.lock/pid" 2>/dev/null)"
-	case "$pid" in ''|*[!0-9]*) ;; *) kill "$pid" 2>/dev/null || true ;; esac
-	if [ -f "$SV_RUN/bootstrap" ]; then
-		sv_bootstrap_down
-	fi
+	case "$pid" in ''|*[!0-9]*|0|1) ;; *) kill "$pid" 2>/dev/null || true ;; esac
 	sv_log "конфиги не получены"
 	sv_prepare_write done false "конфиги не получены"
 	rm -rf "$SV_RUN/prepare.lock"
@@ -318,29 +326,35 @@ sv_connect_full() {
 sv_connect_body() {
 	local cfg slot_list
 	sv_log "----- connect -----"
-	rm -f "$SV_RUN/bootstrap"
+	if sv_session_connected; then
+		sv_log "основной уже включён"
+		return 0
+	fi
 	if sv_cached_config_ready "$SV_VAR/vpn-config.json"; then
 		cfg="$SV_VAR/vpn-config.json"
 		sv_log "config from cache"
 	else
 		if [ -s "$SV_VAR/vpn-config.json" ]; then sv_log "config cache rejected"; fi
-		cfg="$(sv_hive_register_device)"
-		if ! sv_config_ready "$cfg"; then
-			sv_log "public api silent, temporary tunnel n=$SV_BOOTSTRAP_WORKERS"
+		if [ -f "$SV_RUN/bootstrap" ] && sv_login_channel_ready; then
+			sv_log "config via bootstrap"
+		else
+			sv_log "включается временный канал"
 			if ! sv_bootstrap_up; then
-				sv_bootstrap_down
 				sv_connect_abort "bootstrap"
 				return 1
 			fi
-			cfg="$(sv_fetch_config)"
-			sv_bootstrap_down
+			sv_log "временный канал включён n=$SV_BOOTSTRAP_WORKERS"
 		fi
+		cfg="$(sv_fetch_config)"
 	fi
 	if sv_config_ready "$cfg"; then
 		sv_log "сервер $(jsonfilter -i "$cfg" -e '@.server_ip' 2>/dev/null):$(jsonfilter -i "$cfg" -e '@.server_port' 2>/dev/null)"
 	else
 		sv_connect_abort "config"
 		return 1
+	fi
+	if [ -f "$SV_RUN/bootstrap" ]; then
+		sv_bootstrap_down
 	fi
 	jsonfilter -i "$cfg" -e '@.device_id' > "$SV_VAR/device_id" 2>/dev/null || true
 	slot_list="$SV_TEAMS_MAIN_SLOTS"

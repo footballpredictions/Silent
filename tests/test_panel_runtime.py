@@ -24,7 +24,7 @@ const storage = (values = new Map()) => ({
   removeItem: key => values.delete(key),
 });
 const profile = {email:'fixture@example.test', display_id:42, devices:[], max_devices:3};
-function panel({local = storage(), tab = storage(new Map([['sv-panel-session','1']])), api = {}} = {}) {
+function panel({local = storage(), tab = storage(new Map([['sv-panel-session','1']])), api = {}, delay = setTimeout} = {}) {
   const node = () => ({innerHTML:'', classList:{add(){},remove(){}},
     querySelectorAll:()=>[], querySelector:()=>null});
   const app = node(), timers = [], listeners = {};
@@ -37,7 +37,7 @@ function panel({local = storage(), tab = storage(new Map([['sv-panel-session','1
   const context = vm.createContext({console, document, localStorage:local,
     sessionStorage:tab, location:{hostname:'router.test'},
     window:win, open:win.open,
-    setTimeout, clearTimeout, setInterval:fn=>{timers.push(fn);return timers.length;},
+    setTimeout:delay, clearTimeout, setInterval:fn=>{timers.push(fn);return timers.length;},
     clearInterval(){}, ...modules.servers, ...modules.subscription, ...modules.slang,
     palette:modules.theme.palette, applyPalette(){}, mountToggleSnake(){}, toggleMarkup:()=>'',
     api:{status:async()=>({session:true,connected:true}), theme:async()=>({}),
@@ -58,6 +58,57 @@ function panel({local = storage(), tab = storage(new Map([['sv-panel-session','1
 
 @unittest.skipUnless(NODE, "Node required for real panel runtime scenarios")
 class PanelRuntimeTests(unittest.TestCase):
+    def test_restoring_account_waits_for_a_slow_temporary_channel(self):
+        self.run_panel(r'''
+let finishGate, profileRequests = 0;
+const p = panel({
+  delay:(fn, ms)=>ms <= 100 ? queueMicrotask(fn) : setTimeout(fn, ms),
+  api:{
+    status:async()=>({session:true, connected:false, channel:false}),
+    gate:()=>new Promise(done=>{ finishGate=done; }),
+    profile:async()=>{ profileRequests++; return profile; },
+  }
+});
+const booting = p.boot();
+await new Promise(setImmediate);
+assert.equal(profileRequests,0);
+finishGate({ready:true});
+await booting;
+assert.equal(profileRequests,1);
+assert.equal(p.state.profile.email,profile.email);
+''')
+
+    def test_server_pick_ignores_stale_refresh_and_waits_for_confirmation(self):
+        self.run_panel(r'''
+let finishRefresh, finishPick, requests = 0;
+const p = panel({api:{
+  status:async()=>({session:true, connected:false}),
+  servers:async()=>({selected_server:'server4', servers:[]}),
+  pickServer:()=>{ requests++; return new Promise(done=>{ finishPick=done; }); },
+}});
+await p.boot();
+p.api.servers=()=>new Promise(done=>{ finishRefresh=done; });
+await p.handle('page',{dataset:{page:'servers'}});
+const selection=p.handle('server',{dataset:{key:'server5'}});
+assert.equal(p.state.servers.selected_server,'server4');
+assert.equal(requests,1);
+const duplicate=p.handle('server',{dataset:{key:'server1'}});
+assert.equal(requests,1);
+finishPick({selected_server:'server5', servers:[]});
+await selection;
+await duplicate;
+finishRefresh({selected_server:'server1', servers:[]});
+await Promise.resolve();
+assert.equal(p.state.servers.selected_server,'server5');
+p.api.servers=async()=>({detail:'Сервер временно недоступен'});
+await p.handle('page',{dataset:{page:'servers'}});
+assert.equal(p.state.servers.selected_server,'server5');
+p.api.pickServer=async()=>({selected_server:'server1', servers:[]});
+await p.handle('server',{dataset:{key:'server3'}});
+assert.equal(p.state.servers.selected_server,'server5');
+assert.ok(p.app.innerHTML.includes('Не удалось подтвердить выбор сервера'));
+''')
+
     def test_session_mutation_is_not_undone_by_an_older_profile(self):
         self.run_panel(r'''
 let resolveOld;const original={...profile,devices_count:1,devices:[{id:'other',device_name:'Old',is_connected:true}]};

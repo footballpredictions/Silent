@@ -103,12 +103,12 @@ sv_cloak_start() {
 }
 
 sv_cloak_start_bootstrap() {
-	local hashes="$SV_TEAMS_BOOTSTRAP_SLOT" mode="teams"
+	local peer="${1:-$SV_BOOTSTRAP_PEER}" hashes="$SV_TEAMS_BOOTSTRAP_SLOT" mode="teams"
 	if [ -s "$SV_VAR/vk-token" ] && [ -s "$SV_VAR/vk-calls" ]; then
 		hashes="$(awk 'NF { print; exit }' "$SV_VAR/vk-calls")"
 		mode="vk-account"
 	fi
-	sv_cloak_launch "$SV_BOOTSTRAP_PEER" "$hashes" "$SV_BOOTSTRAP_PASSWORD" "boot:$(sv_fingerprint)" "$SV_BOOTSTRAP_WORKERS" "$mode"
+	sv_cloak_launch "$peer" "$hashes" "$SV_BOOTSTRAP_PASSWORD" "boot:$(sv_fingerprint)" "$SV_BOOTSTRAP_WORKERS" "$mode"
 }
 
 sv_cloak_wait() {

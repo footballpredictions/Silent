@@ -40,6 +40,7 @@ jsonfilter() {
 sv_fingerprint() { echo fixture; }
 sv_hive_post() { echo "$SV_RUN/accepted"; }
 sv_hive_register_device() { echo "$SV_RUN/accepted"; }
+sv_bootstrap_up() { :; }
 sv_hive_connect() { :; }
 sv_cloak_start() { printf 'peer %s\n' "$(cat "$1")"; }
 sv_cloak_wait() { :; }
@@ -65,11 +66,13 @@ uci() {
         -q:commit) : ;;
     esac
 }
-jsonfilter() { return 1; }
+jsonfilter() { cat "$2"; }
 sv_fingerprint() { echo fixture; }
 sv_hive_post() { echo "$SV_RUN/rejected"; }
-printf 'rejected\n' > "$SV_RUN/rejected"
-if sv_hive_preferred server3 >/dev/null; then echo unexpected-success; fi
+for reply in rejected server1; do
+    printf '%s\n' "$reply" > "$SV_RUN/rejected"
+    if sv_hive_preferred server3 >/dev/null; then echo unexpected-success; fi
+done
 cat "$SV_RUN/preferred" "$SV_VAR/vpn-config.json"
 ''', library='session.sh')
         self.assertEqual(lines, ['server4', 'server4'])

@@ -84,6 +84,27 @@ REQUEST_METHOD=POST
             self.assertIn('"started":true', output)
             self.assertNotIn('Failed to fetch', output)
 
+    def test_servers_cgi_rejects_an_api_error_without_inventing_a_selection(self):
+        source = (ROOT / "files/www/cgi-bin/silent-api").read_text(encoding="utf-8")
+        source = source.replace('SV_LIB="/usr/lib/silent-vpn"', '')
+        for name in ("common", "hive", "session"):
+            source = source.replace(f'. "$SV_LIB/{name}.sh"', '')
+        with tempfile.TemporaryDirectory() as directory:
+            output = self.run_script(directory, r'''
+sv_mkdir() { :; }
+sv_http_allow_lan() { return 0; }
+sv_session_active() { return 0; }
+sv_hive_selected_slot() { return 1; }
+sv_hive_servers() {
+    printf '{"detail":"Сервер временно недоступен"}' > "$SV_RUN/api.json"
+    printf '%s\n' "$SV_RUN/api.json"
+}
+PATH_INFO=/servers
+REQUEST_METHOD=GET
+''' + source)
+        self.assertIn("Status: 502", output)
+        self.assertNotIn("selected_server", output)
+
     def test_disconnect_cgi_reports_failed_cleanup(self):
         source = (ROOT / 'files/www/cgi-bin/silent-api').read_text(encoding='utf-8')
         source = source.replace('SV_LIB="/usr/lib/silent-vpn"', '')

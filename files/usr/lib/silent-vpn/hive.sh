@@ -326,15 +326,28 @@ sv_hive_disconnect() {
 	sv_hive_post "/api/vpn/disconnect" "$json"
 }
 
+sv_server_slot() {
+	case "$1" in
+		queen|main) printf '%s\n' server1 ;;
+		*) printf '%s\n' "$1" | grep -Ex 'server[1-9][0-9]*' ;;
+	esac
+}
+
+sv_hive_selected_slot() {
+	local selected
+	selected="$(jsonfilter -i "$1" -e '@.selected_server' 2>/dev/null)" || return 1
+	sv_server_slot "$selected"
+}
+
 sv_hive_preferred() {
 	local key="$1" fp json out selected
-	case "$key" in ''|*[!a-z0-9:-]*) return 1 ;; esac
+	key="$(sv_server_slot "$key")" || return 1
 	fp="$(sv_fingerprint)"
 	json="$(printf '{"device_fingerprint":"%s","preferred_server":"%s","app_version":"%s"}' \
 		"$fp" "$key" "$SV_VERSION")"
 	out="$(sv_hive_post "/api/vpn/servers/select" "$json")" || return 1
-	selected="$(jsonfilter -i "$out" -e '@.selected_server' 2>/dev/null)" || selected=""
-	if ! printf '%s\n' "$selected" | grep -Eq '^server[1-9][0-9]*$'; then
+	selected="$(sv_hive_selected_slot "$out")" || selected=""
+	if [ "$selected" != "$key" ]; then
 		rm -f "$out"
 		return 1
 	fi

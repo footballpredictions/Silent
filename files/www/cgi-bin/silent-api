@@ -317,11 +317,12 @@ case "$OP" in
 	servers)
 		require_session
 		f="$(sv_hive_servers)"
-		if [ -s "$f" ]; then
+		if [ -s "$f" ] && sv_hive_selected_slot "$f" >/dev/null; then
 			json_out 200 "$(cat "$f")"
 		else
-			json_out 200 '{"selected_server":"server1","servers":[]}'
+			json_out 502 '{"detail":"Не удалось получить выбор сервера"}'
 		fi
+		rm -f "$f"
 		;;
 	pay-provider)
 		require_session
@@ -355,13 +356,27 @@ case "$OP" in
 		;;
 	server)
 		require_session
+		if [ "$REQUEST_METHOD" != POST ]; then
+			json_out 405 '{"detail":"Method not allowed"}'
+			exit 0
+		fi
 		if [ -f "$SV_RUN/connecting" ]; then
 			json_out 409 '{"detail":"Дождитесь завершения подключения перед сменой сервера"}'
 			exit 0
 		fi
-		key="$(printf '%s' "$BODY" | jsonfilter -e '@.key' 2>/dev/null || echo server1)"
-		[ -n "$key" ] || key="server1"
-		sv_hive_register_device >/dev/null 2>&1 || true
+		key="$(printf '%s' "$BODY" | jsonfilter -e '@.key' 2>/dev/null)"
+		if ! key="$(sv_server_slot "$key")"; then
+			json_out 400 '{"detail":"Укажите сервер"}'
+			exit 0
+		fi
+		if ! sv_gate_up >/dev/null; then
+			json_out 503 '{"detail":"Временный канал для выбора сервера не включился. Проверьте лог VPN."}'
+			exit 0
+		fi
+		if [ -f "$SV_RUN/connecting" ]; then
+			json_out 409 '{"detail":"Дождитесь завершения подключения перед сменой сервера"}'
+			exit 0
+		fi
 		if f="$(sv_hive_preferred "$key")" && [ -s "$f" ]; then
 			json_out 200 "$(cat "$f")"
 			rm -f "$f"

@@ -194,6 +194,7 @@ EOF
 failure=''' + failure + r'''
 if [ "$failure" = lock ]; then mkdir "$SV_RUN/ru.lock"; echo $$ > "$SV_RUN/ru.lock/pid"; fi
 sleep() { :; }
+sv_bootstrap_up() { :; }
 sv_hive_register_device() { echo fixture; }
 jsonfilter() { echo fixture; }
 sv_cloak_start() { :; }

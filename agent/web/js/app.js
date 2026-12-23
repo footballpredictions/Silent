@@ -659,7 +659,7 @@ function detailText(detail) {
 function logLineClass(line) {
   if (/не включ|не получ|не уда|не откры|ошиб|нет ответа|HTTP [45]\d\d/i.test(line)) return "bad";
   if (/Подключено|получен|включён|напрямую|DNS|Конфиг/i.test(line)) return "ok";
-  if (/Включается|Отключение|снят/i.test(line)) return "info";
+  if (/Включается|Отключение|снят|^Потоки —|^Повторы транспорта —/i.test(line)) return "info";
   return "";
 }
 
@@ -668,16 +668,36 @@ function logEntries(raw) {
   for (const line of String(raw || "").split("\n")) {
     const match = line.match(/^(\d\d:\d\d:\d\d)\s+/);
     const text = line.slice(match?.[0].length || 0).trim();
-    if (text && text !== "Лог пуст") rows.push({ time: match?.[1] || "", text });
+    if (!text || text === "Лог пуст") continue;
+    const time = match?.[1] || "";
+    const previous = rows[rows.length - 1];
+    if (previous?.text === text) {
+      previous.count++;
+      previous.lastTime = time;
+    } else {
+      rows.push({ time, lastTime: time, text, count: 1 });
+    }
   }
   return rows;
+}
+
+function logTime(row) {
+  return row.lastTime && row.lastTime !== row.time ? row.time + "–" + row.lastTime : row.time;
+}
+
+function logTextForCopy(raw) {
+  return logEntries(raw).map(row => {
+    const time = logTime(row);
+    const count = row.count > 1 ? " (×" + row.count + ")" : "";
+    return (time ? time + " " : "") + maskLog(row.text) + count;
+  }).join("\n");
 }
 
 function logOverlay() {
   if (!LOG_ENABLED || !state.logOpen) return "";
   const rows = logEntries(state.logText);
   const body = rows.length
-    ? rows.map((row) => `<div class="log-row"><span class="log-time">${row.time}</span><span class="log-line ${logLineClass(row.text)}">${esc(maskLog(row.text))}</span></div>`).join("")
+    ? rows.map((row) => `<div class="log-row"><span class="log-time" title="${logTime(row)}">${row.time || "—"}</span>${row.count > 1 ? `<span class="log-count" aria-label="Повторы: ${row.count}">×${row.count}</span>` : ""}<span class="log-line ${logLineClass(row.text)}">${esc(maskLog(row.text))}</span></div>`).join("")
     : `<p class="log-empty">Лог пуст</p>`;
   return `<div class="log-mask" data-act="log-close">
     <div class="log-card" data-act="log-card">
@@ -1351,7 +1371,7 @@ async function refreshLog() {
 }
 
 async function copyLog() {
-  const text = maskLog(state.logText || "") || "(пусто)";
+  const text = logTextForCopy(state.logText) || "(пусто)";
   const area = document.createElement("textarea");
   area.value = text;
   document.body.appendChild(area);

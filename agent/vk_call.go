@@ -145,9 +145,6 @@ func (a *Agent) panelLog(msg string) {
 	line := time.Now().Format("15:04:05") + " " + msg
 	a.logMu.Lock()
 	defer a.logMu.Unlock()
-	if n := len(a.logLines); n > 0 && a.logLines[n-1][9:] == msg {
-		return
-	}
 	a.logLines = append(a.logLines, line)
 	if len(a.logLines) > 200 {
 		a.logLines = a.logLines[len(a.logLines)-200:]

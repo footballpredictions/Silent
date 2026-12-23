@@ -238,6 +238,8 @@ func (a *Agent) startTransport(ctx context.Context, peer, hashes, password, devi
 	proc := exec.Command(filepath.Join(a.root, "spass"), spassArgsMode(peer, hashes, password, deviceID, workers, mode)...)
 	proc.Dir = filepath.Dir(a.path)
 	proc.Env = append(os.Environ(), "GOMAXPROCS=2")
+	diag := newTransportLog(workers, a.panelLog)
+	proc.Stdout, proc.Stderr = diag, diag
 	if len(extraEnv) > 0 {
 		proc.Env = append(proc.Env, extraEnv...)
 	}
@@ -245,7 +247,11 @@ func (a *Agent) startTransport(ctx context.Context, peer, hashes, password, devi
 		return wgConfig{}, nil, err
 	}
 	done := make(chan error, 1)
-	go func() { done <- proc.Wait() }()
+	go func() {
+		err := proc.Wait()
+		diag.flushRetries()
+		done <- err
+	}()
 	a.stopTunnel = func() {
 		_ = proc.Process.Kill()
 		select {

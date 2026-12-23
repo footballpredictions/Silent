@@ -54,6 +54,7 @@ class ReleasePackTests(unittest.TestCase):
             library.mkdir(parents=True)
             helper = library / "common.sh"
             helper.write_bytes(b"# sourced helper\r\nready() { echo ready; }\r\n")
+            (library / "transport-log.awk").write_bytes(b"BEGIN { print 1 }\r\n")
             (library / "ru-direct.domains").write_bytes(b"ozon.ru\r\nozone.ru\r\nwbbasket.ru\r\n")
             binary = library / "wdtt-client.x86_64"
             binary_data = b"\x7fELF\r\n\x00\xff"
@@ -65,7 +66,8 @@ class ReleasePackTests(unittest.TestCase):
             write_tarball(root, dest)
             with tarfile.open(dest, "r:gz") as tar:
                 for name in ("install.sh", "files/usr/lib/silent-vpn/common.sh", "files/www/cgi-bin/silent-api",
-                             "files/usr/lib/silent-vpn/ru-direct.domains"):
+                             "files/usr/lib/silent-vpn/ru-direct.domains",
+                             "files/usr/lib/silent-vpn/transport-log.awk"):
                     member = tar.getmember("silent-vpn/" + name)
                     data = tar.extractfile(member).read()
                     self.assertNotIn(b"\r\n", data, name)

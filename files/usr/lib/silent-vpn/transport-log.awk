@@ -8,6 +8,13 @@ BEGIN { ready = -1; last_ready = -2; last_active = -1 }
         sub(/^.*: /, "", n)
         sub(/\)$/, "", n)
         if (n + 0 <= target) ready = n + 0
+    } else if (line ~ /^\[ДИСП\] Пакетная запись: до [0-9]+ датаграмм$/) {
+        sub(/^\[ДИСП\] /, "", line)
+        print line
+        fflush()
+    } else if (line == "[ДИСП] Пакетная запись недоступна") {
+        print "Пакетная запись недоступна. Передача по одной датаграмме"
+        fflush()
     } else if (line ~ /^\[ДИСП\] Приёмный буфер: [0-9]+ КиБ$/) {
         sub(/^.*: /, "", line)
         printf "Буфер сокета 9000 — %.0f КиБ\n", line + 0

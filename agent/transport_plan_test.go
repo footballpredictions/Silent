@@ -9,10 +9,14 @@ import (
 
 func TestRouterModeOnlyForMainTunnel(t *testing.T) {
 	t.Setenv("SV_WDTT_ROUTER", "1")
+	t.Setenv("SV_WDTT_ROUTER_WRITERS", "8")
 	for workers, want := range map[int]string{mainWorkers: "1", bootstrapWorkers: "0"} {
 		cmd := exec.Command("spass")
 		cmd.Env = transportEnv(workers, []string{"WDTT_VK_ACCESS_TOKEN=fixture"})
 		env := cmd.Environ()
+		if slices.Contains(env, "SV_WDTT_ROUTER_WRITERS=8") != (workers == mainWorkers) {
+			t.Fatalf("unexpected WireGuard writers for %d workers", workers)
+		}
 		if !slices.Contains(env, "SV_WDTT_ROUTER="+want) || !slices.Contains(env, "WDTT_VK_ACCESS_TOKEN=fixture") {
 			t.Fatalf("unexpected transport environment for %d workers", workers)
 		}

@@ -10,6 +10,7 @@ func TestTransportLogCountsAndSanitizesWorkerProgress(t *testing.T) {
 	var lines []string
 	d := newTransportLog(63, func(line string) { lines = append(lines, line) })
 	chunks := []string{
+		"[ДИСП] Запись в WireGuard: 8 горутин\n",
 		"[ДИСП] Приёмный буфер: 2048 КиБ\n",
 		"[ДИСП] Пакетная запись: до 16 датаграмм\n",
 		"[ДИСП] Пакетная запись: до 16 датаграмм TOKEN_SECRET\n",
@@ -36,6 +37,7 @@ func TestTransportLogCountsAndSanitizesWorkerProgress(t *testing.T) {
 	}
 	d.flushRetries()
 	want := []string{
+		"Запись в WireGuard: 8 горутин",
 		"Буфер сокета 9000 — 2048 КиБ",
 		"Пакетная запись: до 16 датаграмм",
 		"Пакетная запись недоступна. Передача по одной датаграмме",

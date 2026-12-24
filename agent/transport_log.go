@@ -66,6 +66,11 @@ func (d *transportLog) observe(raw string) {
 		d.log(match[1])
 		return
 	}
+	const desktopWriters = "Запись в WireGuard: 8 горутин"
+	if msg == "[ДИСП] "+desktopWriters {
+		d.log(desktopWriters)
+		return
+	}
 	if msg == "[ДИСП] Пакетная запись недоступна" {
 		d.log("Пакетная запись недоступна. Передача по одной датаграмме")
 		return

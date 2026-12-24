@@ -10,10 +10,12 @@ func transportEnv(workers int, extra []string) []string {
 	env := append(os.Environ(), extra...)
 	// Override inherited settings for both the main and temporary channels.
 	router := "0"
+	writers := "1"
 	if workers == mainWorkers {
 		router = "1"
+		writers = "8"
 	}
-	return append(env, "GOMAXPROCS=2", "SV_WDTT_ROUTER="+router)
+	return append(env, "GOMAXPROCS=2", "SV_WDTT_ROUTER="+router, "SV_WDTT_ROUTER_WRITERS="+writers)
 }
 
 func spassArgs(peer, hashes, password, deviceID string, workers int) []string {

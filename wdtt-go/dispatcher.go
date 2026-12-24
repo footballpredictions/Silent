@@ -94,12 +94,15 @@ func NewDispatcher(ctx context.Context, localConn net.PacketConn, stats *Stats) 
 	empty := make([]*WorkerSlot, 0)
 	d.workers.Store(&empty)
 
-	d.wg.Add(1 + writeLoopWorkers)
+	d.wg.Add(1)
 	go d.readLoop()
-	for i := 0; i < writeLoopWorkers; i++ {
-		go d.writeLoop()
+	if !d.startRouterWriter() {
+		d.wg.Add(writeLoopWorkers)
+		for i := 0; i < writeLoopWorkers; i++ {
+			go d.writeLoop()
+		}
+		log.Printf("[ДИСП] profile: chunk=%d writers=%d returnCh=%d (Telegram latency experiment)", chunkSize, writeLoopWorkers, returnChBuf)
 	}
-	log.Printf("[ДИСП] profile: chunk=%d writers=%d returnCh=%d (Telegram latency experiment)", chunkSize, writeLoopWorkers, returnChBuf)
 	return d
 }
 

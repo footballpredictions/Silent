@@ -166,7 +166,7 @@ func RunSession(
 
 	// Relay ↔ Pipe proxy (with RTP obfuscation)
 	var relayWg sync.WaitGroup
-	relayWg.Add(2)
+	relayWg.Add(1)
 
 	useWrap := len(tp.WrapKey) == wrapKeyLen
 
@@ -184,46 +184,53 @@ func RunSession(
 	})
 	defer stopRelay()
 
-	// relay → pipeA (UNWRAP: strip RTP header + decrypt)
-	go func() {
-		defer relayWg.Done()
-		defer sessCancel()
-		// Max incoming: RTP header (12) + AEAD tag (16) + padding.
-		readBufLen := readBufSize + 80
-		buf := make([]byte, readBufLen)
-		plain := make([]byte, readBufSize)
-		for {
-			n, _, readErr := relay.ReadFrom(buf)
-			if readErr != nil {
-				return
-			}
-			payload := buf[:n]
-			if useWrap {
-				if !obfsIsRTPPacket(payload) {
-					log.Printf("[СЕССИЯ #%d] OBFS unwrap: unexpected packet (n=%d)", sessionID, n)
-					continue
-				}
-				m, wrapErr := obfsUnwrapPacket(tp.WrapKey, payload, plain)
-				if wrapErr != nil {
-					log.Printf("[СЕССИЯ #%d] OBFS unwrap: %v (n=%d)", sessionID, wrapErr, n)
-					continue
-				}
-				payload = plain[:m]
-			}
-			if _, writeErr := pipeA.WriteTo(payload, peer); writeErr != nil {
-				return
-			}
+	var dtlsTransport net.PacketConn = pipeB
+	var directReceive *routerRelayReceive
+	if d.router != nil {
+		directReceive = &routerRelayReceive{
+			PacketConn: pipeB, relay: relay, session: sessCtx, peer: pipeB.RemoteAddr(),
+			key: tp.WrapKey, sessionID: sessionID,
 		}
-	}()
+		dtlsTransport = directReceive
+	} else {
+		relayWg.Add(1)
+		go func() {
+			defer relayWg.Done()
+			defer sessCancel()
+			buf := make([]byte, readBufSize+80)
+			plain := make([]byte, readBufSize)
+			for {
+				n, _, readErr := relay.ReadFrom(buf)
+				if readErr != nil {
+					return
+				}
+				payload := buf[:n]
+				if useWrap {
+					m, ok := unwrapRelayPacket(sessionID, tp.WrapKey, payload, plain)
+					if !ok {
+						continue
+					}
+					payload = plain[:m]
+				}
+				if _, writeErr := pipeA.WriteTo(payload, peer); writeErr != nil {
+					return
+				}
+			}
+		}()
+	}
 
 	// pipeA → relay (WRAP: add RTP header + encrypt)
 	go func() {
 		defer relayWg.Done()
-		defer sessCancel()
 		b := make([]byte, readBufSize)
 		for {
 			n, _, readErr := pipeA.ReadFrom(b)
 			if readErr != nil {
+				// DTLS can close its transport while unwinding a handshake
+				// deadline. Let the handshake caller classify that timeout.
+				if directReceive == nil || !directReceive.closed.Load() {
+					sessCancel()
+				}
 				return
 			}
 			out := b[:n]
@@ -232,12 +239,14 @@ func RunSession(
 					wrapped, wrapErr := obfsWrapPacket(tp.WrapKey, out, obfsCfg, obfsWriteState)
 					if wrapErr != nil {
 						log.Printf("[СЕССИЯ #%d] OBFS wrap: %v", sessionID, wrapErr)
+						sessCancel()
 						return
 					}
 					out = wrapped
 				}
 			}
 			if _, writeErr := relay.WriteTo(out, peer); writeErr != nil {
+				sessCancel()
 				return
 			}
 		}
@@ -265,7 +274,7 @@ func RunSession(
 		// No ServerName (SNI) — less detectable by DPI
 	}
 
-	dtlsConn, err := dtls.Client(pipeB, peer, dtlsCfg)
+	dtlsConn, err := dtls.Client(dtlsTransport, peer, dtlsCfg)
 	if err != nil {
 		<-handshakeSem
 		return false, fmt.Errorf("DTLS клиент: %w", err)

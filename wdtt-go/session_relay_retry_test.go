@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -53,6 +55,14 @@ func TestMainSessionRetryDoesNotWaitThirtySecondsForSilentRelay(t *testing.T) {
 	sessionRelayRetryFixture(t, true, 13*time.Second, "main-fixture", true)
 }
 
+func TestRouterSessionUsesRelayRetryAfterHandshakeTimeout(t *testing.T) {
+	t.Setenv("SV_WDTT_ROUTER", "1")
+	err := sessionRelayRetryFixture(t, true, 13*time.Second, "main-fixture", true)
+	if !errors.Is(err, errDTLSRelayTimeout) {
+		t.Fatalf("main tunnel lost the short-retry error: %v", err)
+	}
+}
+
 func TestSessionChildHandshakeTimeoutRecovery(t *testing.T) {
 	if os.Getenv("SILENT_TEST_FULL_HANDSHAKE") != "1" {
 		t.Skip("opt-in validation of the unchanged 30-second temporary VPN timeout")
@@ -60,9 +70,12 @@ func TestSessionChildHandshakeTimeoutRecovery(t *testing.T) {
 	sessionRelayRetryFixture(t, true, 35*time.Second, "boot:fixture", true)
 }
 
-func sessionRelayRetryFixture(t *testing.T, wrap bool, firstBudget time.Duration, deviceID string, expectInternalTimeout bool) {
+func sessionRelayRetryFixture(t *testing.T, wrap bool, firstBudget time.Duration, deviceID string, expectInternalTimeout bool) error {
 	t.Helper()
 	local := getLanIPv4()
+	if local == nil && runtime.GOOS == "linux" {
+		local = net.IPv4(127, 0, 0, 1)
+	}
 	if local == nil {
 		t.Skip("no physical IPv4 for local TURN fixture")
 	}
@@ -167,6 +180,7 @@ func sessionRelayRetryFixture(t *testing.T, wrap bool, firstBudget time.Duration
 	if !ready {
 		t.Fatal("retry stayed on the same allocated relay with lost DTLS; healthy alternate UDP relay was never used")
 	}
+	return firstErr
 }
 
 // A real RTP/AEAD gateway in front of the fixture DTLS server, like the deployed peer.

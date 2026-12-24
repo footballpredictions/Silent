@@ -45,6 +45,8 @@ const state = {
   menu: typeof window.matchMedia === "function" && window.matchMedia("(min-width: 861px)").matches,
   page: null,
   servers: null,
+  serverPickPending: false,
+  serverError: "",
   referralInfo: null,
   promoCode: "",
   promoMsg: "",
@@ -167,9 +169,11 @@ function canRestoreSession() {
 }
 
 let sessionVersion = 0;
+let serverPickVersion = 0;
 let pricingVersion = 0;
 let promoRequestVersion = 0;
 let connectionVersion = 0;
+let logVersion = 0;
 let profileRequest = null;
 let devicesVersion = 0;
 let deviceMutation = false;
@@ -330,7 +334,7 @@ async function waitForConfigs() {
       const status = await api.prepareStatus();
       if (!status || status.phase === "done" || status.phase === "error") return;
       if (Date.now() >= deadline) {
-        try { await api.prepareCancel(); } catch { /* the router tears the temporary channel down */ }
+        try { await api.prepareCancel(); } catch { /* the config fetch may already be done */ }
         return;
       }
       await sleep(400);
@@ -737,13 +741,15 @@ function routerPage() {
 
 function serversPage() {
   const list = displayVpnServers(state.servers?.servers);
-  const selected = normalizeSlot(state.servers?.selected_server || "server1");
+  const selected = state.servers?.selected_server;
   const locked = state.connected || state.connecting;
   return `<h2>Выбор сервера</h2>
     <p class="hint" style="margin-bottom:14px">Слоты 1–5 всегда на месте. Живые IP подтягиваются с Улья сами.</p>
     ${locked ? `<p class="hint" style="margin-bottom:12px">Переключение недоступно: VPN активен.</p>` : ""}
+    ${state.serverPickPending ? '<p class="hint" role="status">Подтверждаем выбор сервера…</p>' : ""}
+    ${state.serverError ? `<p class="err" role="alert">${esc(state.serverError)}</p>` : ""}
     ${list.map((s) => `
-      <button class="opt ${s.key === selected ? "on" : ""}" data-act="server" data-key="${esc(s.key)}" ${locked ? "disabled" : ""}>
+      <button class="opt ${s.key === selected ? "on" : ""}" data-act="server" data-key="${esc(s.key)}" ${locked || state.serverPickPending ? "disabled" : ""}>
         <span class="opt-dot"></span>
         <span>${esc(s.title)}</span>
       </button>`).join("")}`;
@@ -1225,6 +1231,9 @@ async function stopCallIn() {
 
 async function logout() {
   ++sessionVersion;
+  state.servers = null;
+  state.serverPickPending = false;
+  state.serverError = "";
   clearPanelSession();
   ++paymentPollVersion;
   state.paymentStatus = "idle";
@@ -1267,29 +1276,30 @@ function fetchDropped(error) {
   return text === "Failed to fetch" || text === "Load failed" || text === "NetworkError when attempting to fetch resource.";
 }
 
+function routerRequestInterrupted(error) {
+  return fetchDropped(error) || error?.name === "AbortError" || error?.name === "TimeoutError" ||
+    [502, 503, 504].includes(error?.status);
+}
+
 /** Tunnel setup restarts DNS and the firewall, which resets this request. */
 async function readTunnel(wantConnected) {
-  const start = Date.now();
-  let deadline = start + 45000;
+  const statusTimeout = 45000;
+  let deadline = Date.now() + statusTimeout;
   let last = null;
-  let idle = 0;
   while (Date.now() < deadline) {
     try {
       const status = await api.status();
-      last = status;
-      if (status && status.connecting) {
-        // A router can need 180 s for setup plus time to roll back a failed attempt.
-        if (wantConnected) deadline = start + 210000;
-        idle = 0;
-        await sleep(700);
-        continue;
+      if (typeof status?.connected === "boolean" || status?.connecting === true) {
+        last = status;
+        if (wantConnected) {
+          if (status.connected || (!status.connecting && status.connect_error)) return status;
+          if (status.connecting) deadline = Date.now() + statusTimeout;
+        } else if (status.connected === false && !status.connecting) {
+          return status;
+        }
       }
-      if (!!status?.connected === !!wantConnected) return status;
-      if (wantConnected && status?.connect_error) return status;
-      idle += 1;
-      if (idle >= 2) return status;
     } catch (error) {
-      if (!fetchDropped(error)) throw error;
+      if (!routerRequestInterrupted(error)) throw error;
     }
     await sleep(700);
   }
@@ -1297,7 +1307,7 @@ async function readTunnel(wantConnected) {
 }
 
 async function toggleVpn() {
-  if (state.connecting || state.disconnecting) return;
+  if (state.connecting || state.disconnecting || state.serverPickPending) return;
   if (!state.connected && !hasVpnAccess(state.profile)) {
     state.page = "subscription";
     render();
@@ -1332,19 +1342,20 @@ async function toggleVpn() {
   }
   state.connecting = true;
   state.error = "";
+  ++logVersion;
+  state.logText = "";
   render();
   const started = Date.now();
   try {
     try { await api.connect(); }
-    catch (error) { if (!fetchDropped(error)) throw error; }
+    catch (error) { if (!routerRequestInterrupted(error)) throw error; }
     const status = await readTunnel(true);
     const snakeMs = typeof SNAKE_MIN_VISIBLE_MS === "number" ? SNAKE_MIN_VISIBLE_MS : 0;
     const wait = Math.max(0, snakeMs - (Date.now() - started));
     if (wait) await new Promise((r) => setTimeout(r, wait));
     state.connected = !!(status && status.connected);
     if (state.connected) state.error = "";
-    else if (!status) state.error = "Роутер не ответил. Проверьте связь с панелью и откройте лог VPN.";
-    else if (status.connecting) state.error = "Роутер ещё подключается. Проверьте ход подключения в логе VPN.";
+    else if (!status || status.connecting) state.error = "Роутер перестал отвечать. Проверьте связь с панелью и откройте лог VPN.";
     else state.error = status.connect_error || "Роутер не подтвердил подключение. Откройте лог VPN.";
   } catch (e) {
     state.error = fetchDropped(e) ? "Связь с панелью прервана. Проверьте лог VPN." : (e.message || "Не удалось получить состояние VPN.");
@@ -1358,13 +1369,16 @@ async function toggleVpn() {
 
 async function refreshLog() {
   if (!LOG_ENABLED || (!state.logOpen && !state.logTimer)) return;
+  const version = logVersion;
   try {
     const text = await fetchLogText();
+    if (version !== logVersion) return;
     if (text !== state.logText) {
       state.logText = text;
       if (state.logOpen) render();
     }
   } catch (e) {
+    if (version !== logVersion) return;
     state.logText = e.message || String(e);
     if (state.logOpen) render();
   }
@@ -1396,6 +1410,7 @@ async function clearLog() {
     render();
     return;
   }
+  ++logVersion;
   state.logText = "";
   await refreshLog();
 }
@@ -1417,30 +1432,32 @@ async function loadReferral() {
 }
 
 async function loadServers() {
+  const version = sessionVersion;
+  const pickVersion = serverPickVersion;
+  const current = () => version === sessionVersion && pickVersion === serverPickVersion && !state.serverPickPending;
+  if (!current()) return;
   try {
     const raw = await api.servers();
-    applyServerPayload(raw);
-    render();
-  } catch {
-    applyServerPayload(state.servers);
-    render();
+    if (!current()) return;
+    state.serverError = applyServerPayload(raw) ? "" : "Не удалось получить выбор сервера";
+  } catch (e) {
+    if (!current()) return;
+    state.serverError = e.message || "Не удалось получить выбор сервера";
   }
+  if (state.page === "servers") render();
 }
 
 function applyServerPayload(raw) {
-  const list = Array.isArray(raw?.servers)
-    ? raw.servers
-    : Array.isArray(raw)
-      ? raw
-      : [];
-  const servers = displayVpnServers(list);
-  const selected = normalizeSlot(raw?.selected_server || "server1");
+  const selected = normalizeSlot(raw?.selected_server);
+  if (!/^server[1-9]\d*$/.test(selected)) return false;
+  const servers = displayVpnServers(raw.servers || state.servers?.servers);
   state.servers = {
     ...(raw || {}),
     servers,
     selected_server: selected,
     selected_title: selectedTitle(selected, servers),
   };
+  return true;
 }
 
 function applyExtras(payload) {
@@ -1457,7 +1474,7 @@ function applyExtras(payload) {
 }
 
 async function hydrateAfterAuth() {
-  try { applyServerPayload(await api.servers()); } catch { applyServerPayload(null); }
+  await loadServers();
   try {
     const dns = await api.dns();
     state.dnsPreset = dns.preset || "server";
@@ -1623,9 +1640,26 @@ async function pollPayment(label, version) {
 }
 
 async function pickServer(key) {
-  const res = await api.pickServer(key);
-  applyServerPayload(res);
+  if (state.serverPickPending || state.connected || state.connecting) return;
+  const version = sessionVersion;
+  ++serverPickVersion;
+  state.serverPickPending = true;
+  state.serverError = "";
   render();
+  try {
+    const res = await api.pickServer(key);
+    if (version !== sessionVersion) return;
+    if (normalizeSlot(res?.selected_server) !== key || !applyServerPayload(res)) {
+      state.serverError = "Не удалось подтвердить выбор сервера";
+    }
+  } catch (e) {
+    if (version === sessionVersion) state.serverError = e.message || "Не удалось подтвердить выбор сервера";
+  } finally {
+    if (version === sessionVersion) {
+      state.serverPickPending = false;
+      render();
+    }
+  }
 }
 
 function noteChannel(status, gate) {
@@ -1687,7 +1721,7 @@ async function boot() {
   let gateDone = false;
   let status = null;
   let statusDone = false;
-  (async () => {
+  const gateRun = (async () => {
     gate = await requestGate();
     gateDone = true;
     if (version !== sessionVersion) return;
@@ -1713,11 +1747,7 @@ async function boot() {
       state.restoreAvailable = true;
       state.session = status.session;
       state.password = "";
-      // The open animation is the only moment this session can fetch through the
-      // temporary channel. Opening the menu first made the requests miss it.
-      if (!gateDone) {
-        for (let i = 0; i < 80 && !gateDone; i++) await sleep(100);
-      }
+      if (!authReady() && !gateDone) await gateRun;
       if (version !== sessionVersion) return;
       noteChannel(status, gate);
       if (!await loadProfile(version, status)) return;
@@ -1727,7 +1757,7 @@ async function boot() {
     } else {
       state.session = null;
       state.profile = null;
-      applyServerPayload(null);
+      state.servers = null;
     }
   } catch (e) {
     if (version !== sessionVersion) return;

@@ -12,6 +12,9 @@ var (
 	wdttReady  = regexp.MustCompile(`^\[ДИСП\] Воркер #[0-9]+ (?:зарегистрирован \(всего:|отключён \(осталось:) ([0-9]+)\)$`)
 	wdttActive = regexp.MustCompile(`^\[СТАТИСТИКА\] Активных: ([0-9]+) \| Трафик: `)
 	wdttWorker = regexp.MustCompile(`^\[ВОРКЕР #[0-9]+\] `)
+	wdttBuffer = regexp.MustCompile(`^\[ДИСП\] Приёмный буфер: ([0-9]+) КиБ$`)
+	wdttDrops  = regexp.MustCompile(`^\[ДИСП\] Переполнение очереди: ([0-9]+)$`)
+	wdttBatch  = regexp.MustCompile(`^\[ДИСП\] (Пакетная запись: до [0-9]+ датаграмм)$`)
 )
 
 // transportLog consumes the process stream without retaining raw output or secrets.
@@ -51,6 +54,22 @@ func (d *transportLog) Write(p []byte) (int, error) {
 
 func (d *transportLog) observe(raw string) {
 	msg := strings.TrimLeft(raw, "0123456789/:. ")
+	if match := wdttBuffer.FindStringSubmatch(msg); match != nil {
+		d.log("Буфер сокета 9000 — " + match[1] + " КиБ")
+		return
+	}
+	if match := wdttDrops.FindStringSubmatch(msg); match != nil {
+		d.log("Очередь VPN — отброшено пакетов " + match[1])
+		return
+	}
+	if match := wdttBatch.FindStringSubmatch(msg); match != nil {
+		d.log(match[1])
+		return
+	}
+	if msg == "[ДИСП] Пакетная запись недоступна" {
+		d.log("Пакетная запись недоступна. Передача по одной датаграмме")
+		return
+	}
 	if match := wdttReady.FindStringSubmatch(msg); match != nil {
 		if n, err := strconv.Atoi(match[1]); err == nil && n <= d.target {
 			d.ready = n

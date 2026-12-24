@@ -24,7 +24,7 @@ const storage = (values = new Map()) => ({
   removeItem: key => values.delete(key),
 });
 const profile = {email:'fixture@example.test', display_id:42, devices:[], max_devices:3};
-function panel({local = storage(), tab = storage(new Map([['sv-panel-session','1']])), api = {}} = {}) {
+function panel({local = storage(), tab = storage(new Map([['sv-panel-session','1']])), api = {}, delay = setTimeout} = {}) {
   const node = () => ({innerHTML:'', classList:{add(){},remove(){}},
     querySelectorAll:()=>[], querySelector:()=>null});
   const app = node(), timers = [], listeners = {};
@@ -34,12 +34,13 @@ function panel({local = storage(), tab = storage(new Map([['sv-panel-session','1
     sessionStorage:tab, location:{hostname:'router.test'},
     window:{addEventListener:(name, fn)=>{listeners[name]=fn;},
       prompt:(msg, initial)=>(initial && String(initial).trim()) || 'Renamed', confirm:()=>true},
-    setTimeout, clearTimeout, setInterval:fn=>{timers.push(fn);return timers.length;},
+    setTimeout:delay, clearTimeout, setInterval:fn=>{timers.push(fn);return timers.length;},
     clearInterval(){}, ...modules.servers, ...modules.subscription, ...modules.slang,
     palette:()=>({}), applyPalette(){}, mountToggleSnake(){}, toggleMarkup:()=>'',
     api:{status:async()=>({session:true,connected:true}), theme:async()=>({}),
       servers:async()=>({}), dns:async()=>({}), exclusions:async()=>({}),
       profile:async()=>profile, login:async()=>({profile,connected:true}),
+      gate:async()=>({ready:true,line:'временный канал включён'}),
       prepareStart:async()=>({phase:'done',configs:true,line:'конфиги получены'}),
       prepareStatus:async()=>({phase:'done',configs:true,line:'конфиги получены'}),
       prepareCancel:async()=>({phase:'done',configs:false,line:'конфиги не получены'}),
@@ -54,6 +55,105 @@ function panel({local = storage(), tab = storage(new Map([['sv-panel-session','1
 
 @unittest.skipUnless(NODE, "Node required for real panel runtime scenarios")
 class PanelRuntimeTests(unittest.TestCase):
+    def test_connection_waits_through_status_timeouts_and_restarts_the_log(self):
+        self.run_panel(r'''
+let polls = 0, connectCalls = 0;
+const p = panel({
+  delay:(fn)=>queueMicrotask(fn),
+  api:{
+    connect:async()=>{ connectCalls++; return {started:true}; },
+    status:async()=>{
+      assert.equal(p.state.connecting,true);
+      polls++;
+      if (polls === 1) return {connected:false, connecting:true};
+      if (polls === 2) throw Object.assign(new Error('status deadline'), {name:'AbortError'});
+      if (polls === 3) throw Object.assign(new Error('HTTP 503'), {status:503});
+      if (polls <= 5) return {connected:false, connecting:false};
+      return {connected:true, connecting:false};
+    },
+  }
+});
+p.state.profile={...profile, subscription:{is_active:true}};
+p.state.logText='14:00:00 Старый сеанс';
+await p.toggleVpn();
+assert.equal(connectCalls,1);
+assert.equal(polls,6);
+assert.equal(p.state.connected,true);
+assert.equal(p.state.error,'');
+assert.equal(p.state.logText,'');
+''')
+
+    def test_connection_stays_pending_while_the_router_still_reports_progress(self):
+        self.run_panel(r'''
+let now=0, polls=0;
+const p=panel({
+  delay:(fn)=>{ now+=10_000; queueMicrotask(fn); },
+  api:{
+    connect:async()=>({started:true}),
+    status:async()=> (++polls === 24)
+      ? {connected:true, connecting:false}
+      : {connected:false, connecting:true},
+  }
+});
+p.clock.now=()=>now;
+p.state.profile={...profile, subscription:{is_active:true}};
+await p.toggleVpn();
+assert.equal(p.state.connected,true);
+assert.equal(polls,24);
+assert.equal(p.state.error,'');
+''')
+
+    def test_restoring_account_waits_for_a_slow_temporary_channel(self):
+        self.run_panel(r'''
+let finishGate, profileRequests = 0;
+const p = panel({
+  delay:(fn, ms)=>ms <= 100 ? queueMicrotask(fn) : setTimeout(fn, ms),
+  api:{
+    status:async()=>({session:true, connected:false, channel:false}),
+    gate:()=>new Promise(done=>{ finishGate=done; }),
+    profile:async()=>{ profileRequests++; return profile; },
+  }
+});
+const booting = p.boot();
+await new Promise(setImmediate);
+assert.equal(profileRequests,0);
+finishGate({ready:true});
+await booting;
+assert.equal(profileRequests,1);
+assert.equal(p.state.profile.email,profile.email);
+''')
+
+    def test_server_pick_ignores_stale_refresh_and_waits_for_confirmation(self):
+        self.run_panel(r'''
+let finishRefresh, finishPick, requests = 0;
+const p = panel({api:{
+  status:async()=>({session:true, connected:false}),
+  servers:async()=>({selected_server:'server4', servers:[]}),
+  pickServer:()=>{ requests++; return new Promise(done=>{ finishPick=done; }); },
+}});
+await p.boot();
+p.api.servers=()=>new Promise(done=>{ finishRefresh=done; });
+await p.handle('page',{dataset:{page:'servers'}});
+const selection=p.handle('server',{dataset:{key:'server5'}});
+assert.equal(p.state.servers.selected_server,'server4');
+assert.equal(requests,1);
+const duplicate=p.handle('server',{dataset:{key:'server1'}});
+assert.equal(requests,1);
+finishPick({selected_server:'server5', servers:[]});
+await selection;
+await duplicate;
+finishRefresh({selected_server:'server1', servers:[]});
+await Promise.resolve();
+assert.equal(p.state.servers.selected_server,'server5');
+p.api.servers=async()=>({detail:'Сервер временно недоступен'});
+await p.handle('page',{dataset:{page:'servers'}});
+assert.equal(p.state.servers.selected_server,'server5');
+p.api.pickServer=async()=>({selected_server:'server1', servers:[]});
+await p.handle('server',{dataset:{key:'server3'}});
+assert.equal(p.state.servers.selected_server,'server5');
+assert.ok(p.app.innerHTML.includes('Не удалось подтвердить выбор сервера'));
+''')
+
     def test_session_mutation_is_not_undone_by_an_older_profile(self):
         self.run_panel(r'''
 let resolveOld;const original={...profile,devices_count:1,devices:[{id:'other',device_name:'Old',is_connected:true}]};

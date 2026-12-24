@@ -2,8 +2,19 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 )
+
+func transportEnv(workers int, extra []string) []string {
+	env := append(os.Environ(), extra...)
+	// Override inherited settings for both the main and temporary channels.
+	router := "0"
+	if workers == mainWorkers {
+		router = "1"
+	}
+	return append(env, "GOMAXPROCS=2", "SV_WDTT_ROUTER="+router)
+}
 
 func spassArgs(peer, hashes, password, deviceID string, workers int) []string {
 	return spassArgsMode(peer, hashes, password, deviceID, workers, "teams")

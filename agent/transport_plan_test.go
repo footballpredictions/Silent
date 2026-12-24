@@ -1,9 +1,23 @@
 package main
 
 import (
+	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestRouterModeOnlyForMainTunnel(t *testing.T) {
+	t.Setenv("SV_WDTT_ROUTER", "1")
+	for workers, want := range map[int]string{mainWorkers: "1", bootstrapWorkers: "0"} {
+		cmd := exec.Command("spass")
+		cmd.Env = transportEnv(workers, []string{"WDTT_VK_ACCESS_TOKEN=fixture"})
+		env := cmd.Environ()
+		if !slices.Contains(env, "SV_WDTT_ROUTER="+want) || !slices.Contains(env, "WDTT_VK_ACCESS_TOKEN=fixture") {
+			t.Fatalf("unexpected transport environment for %d workers", workers)
+		}
+	}
+}
 
 func TestSpassArgsUseTeamsPlan(t *testing.T) {
 	main := spassArgs("203.0.113.10:56000", teamsMainSlots, "secret", "device", mainWorkers)

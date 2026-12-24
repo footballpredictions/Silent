@@ -69,6 +69,9 @@ func (a *Agent) connect(parent context.Context) (err error) {
 		return fmt.Errorf("Дождитесь завершения обновления")
 	}
 	stage := "Проверка настроек сети"
+	a.logMu.Lock()
+	a.logLines = nil
+	a.logMu.Unlock()
 	a.panelLog("Начало подключения, Keenetic " + version)
 	ctx, cancel := context.WithTimeout(parent, 180*time.Second)
 	a.mu.Lock()
@@ -169,6 +172,7 @@ func (a *Agent) connect(parent context.Context) (err error) {
 		return err
 	}
 	stage = "Настройка основного туннеля"
+	a.panelLog(fmt.Sprintf("MTU канала %d", wc.MTU))
 	if err = a.bringWG(ctx, wc, done); err != nil {
 		return err
 	}
@@ -237,12 +241,9 @@ func (a *Agent) startTransport(ctx context.Context, peer, hashes, password, devi
 	_ = os.Remove(turnPath)
 	proc := exec.Command(filepath.Join(a.root, "spass"), spassArgsMode(peer, hashes, password, deviceID, workers, mode)...)
 	proc.Dir = filepath.Dir(a.path)
-	proc.Env = append(os.Environ(), "GOMAXPROCS=2")
+	proc.Env = transportEnv(workers, extraEnv)
 	diag := newTransportLog(workers, a.panelLog)
 	proc.Stdout, proc.Stderr = diag, diag
-	if len(extraEnv) > 0 {
-		proc.Env = append(proc.Env, extraEnv...)
-	}
 	if err := proc.Start(); err != nil {
 		return wgConfig{}, nil, err
 	}

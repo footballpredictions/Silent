@@ -40,8 +40,11 @@ const (
 )
 
 type WorkerSlot struct {
-	ID     int
-	SendCh chan []byte
+	ID        int
+	SendCh    chan []byte
+	urgent    chan []byte
+	spill     chan []byte
+	urgentRun int
 }
 
 type Dispatcher struct {
@@ -57,6 +60,7 @@ type Dispatcher struct {
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
 	stats      *Stats
+	router     *routerDispatch
 }
 
 // pickWorkerIndex — следующий chunk на другом слоте (stride), без привязки к порядку Register.
@@ -80,6 +84,7 @@ func NewDispatcher(ctx context.Context, localConn net.PacketConn, stats *Stats) 
 	dctx, dcancel := context.WithCancel(ctx)
 	d := &Dispatcher{
 		localConn: localConn,
+		router:    newRouterDispatch(stats),
 		ReturnCh:  make(chan []byte, returnChBuf),
 		ctx:       dctx,
 		cancel:    dcancel,
@@ -108,6 +113,10 @@ func (d *Dispatcher) Shutdown() {
 func (d *Dispatcher) Register(w *WorkerSlot) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.router != nil {
+		w.urgent = make(chan []byte, 32)
+		w.spill = d.router.spill
+	}
 	oldWorkers := d.workers.Load()
 	newWorkers := make([]*WorkerSlot, len(*oldWorkers)+1)
 	copy(newWorkers, *oldWorkers)
@@ -168,6 +177,10 @@ func (d *Dispatcher) readLoop() {
 		}
 
 		ws := *workersPtr
+		if d.router != nil {
+			d.router.enqueue(ws, pkt)
+			continue
+		}
 		nw := len(ws)
 
 		sent := false

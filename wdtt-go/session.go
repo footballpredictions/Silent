@@ -327,9 +327,13 @@ func RunSession(
 	log.Printf("[ВОРКЕР #%d] [READY] Туннель готов к работе ✓", sessionID)
 
 	// Регистрация в диспетчере
+	queueSize := workerSendBuf
+	if d.router != nil {
+		queueSize = 128
+	}
 	slot := &WorkerSlot{
 		ID:     sessionID,
-		SendCh: make(chan []byte, workerSendBuf),
+		SendCh: make(chan []byte, queueSize),
 	}
 	d.Register(slot)
 	defer d.Unregister(slot)
@@ -381,20 +385,16 @@ func RunSession(
 		defer proxyWg.Done()
 		defer sessCancel()
 		for {
-			select {
-			case <-sessCtx.Done():
+			pkt, ok := slot.nextPacket(sessCtx)
+			if !ok {
 				return
-			case pkt, ok := <-slot.SendCh:
-				if !ok {
-					return
-				}
-				_ = dtlsConn.SetWriteDeadline(time.Now().Add(sessionReadTimeout))
-				_, writeErr := dtlsConn.Write(pkt)
-				putPktBuf(pkt)
-				if writeErr != nil {
-					log.Printf("[ВОРКЕР #%d] Ошибка Writer: %v", sessionID, writeErr)
-					return
-				}
+			}
+			_ = dtlsConn.SetWriteDeadline(time.Now().Add(sessionReadTimeout))
+			_, writeErr := dtlsConn.Write(pkt)
+			putPktBuf(pkt)
+			if writeErr != nil {
+				log.Printf("[ВОРКЕР #%d] Ошибка Writer: %v", sessionID, writeErr)
+				return
 			}
 		}
 	}()

@@ -7,6 +7,7 @@ import (
 )
 
 type Stats struct {
+	routerDrops       atomic.Int64
 	ActiveConnections int32
 	TotalBytesUp      int64
 	TotalBytesDown    int64
@@ -31,6 +32,9 @@ func (s *Stats) RunLoop(shutdown <-chan struct{}) {
 			totalMB := float64(up+down) / (1024.0 * 1024.0)
 
 			log.Printf("[СТАТИСТИКА] Активных: %d | Трафик: %.2f МБ", active, totalMB)
+			if dropped := s.routerDrops.Swap(0); dropped > 0 {
+				log.Printf("[ДИСП] Переполнение очереди: %d", dropped)
+			}
 		}
 	}
 }

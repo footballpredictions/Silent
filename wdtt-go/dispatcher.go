@@ -84,7 +84,7 @@ func NewDispatcher(ctx context.Context, localConn net.PacketConn, stats *Stats) 
 	dctx, dcancel := context.WithCancel(ctx)
 	d := &Dispatcher{
 		localConn: localConn,
-		router:    newRouterDispatch(stats),
+		router:    newRouterDispatch(stats, localConn),
 		ReturnCh:  make(chan []byte, returnChBuf),
 		ctx:       dctx,
 		cancel:    dcancel,
@@ -156,7 +156,7 @@ func (d *Dispatcher) readLoop() {
 
 		pkt := getPktBuf(2048)
 
-		n, addr, err := d.localConn.ReadFrom(pkt)
+		n, err := d.readPacket(pkt)
 		if err != nil {
 			putPktBuf(pkt)
 			if d.ctx.Err() != nil {
@@ -167,7 +167,6 @@ func (d *Dispatcher) readLoop() {
 		}
 		pkt = pkt[:n]
 
-		d.clientAddr.Store(&addr)
 		atomic.AddInt64(&d.stats.TotalBytesUp, int64(n))
 
 		workersPtr := d.workers.Load()

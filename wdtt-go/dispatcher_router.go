@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net"
+	"net/netip"
 	"os"
 	"time"
 )
@@ -15,16 +17,42 @@ const (
 // Only the main OpenWrt tunnel opts in. A single reader owns both cursors.
 type routerDispatch struct {
 	stats                                     *Stats
+	udp                                       *net.UDPConn
+	peer                                      netip.AddrPort
 	spill                                     chan []byte
 	shortSeq, batchSeq, batchCount, batchSlot int
 	batchStart                                time.Time
 }
 
-func newRouterDispatch(stats *Stats) *routerDispatch {
+func newRouterDispatch(stats *Stats, conn net.PacketConn) *routerDispatch {
 	if os.Getenv("SV_WDTT_ROUTER") != "1" {
 		return nil
 	}
-	return &routerDispatch{stats: stats, spill: make(chan []byte, 512)}
+	r := &routerDispatch{stats: stats, spill: make(chan []byte, 512)}
+	if udp, ok := conn.(*net.UDPConn); ok {
+		r.udp = udp
+		configureRouterReceiver(udp)
+	}
+	return r
+}
+
+func (d *Dispatcher) readPacket(buf []byte) (int, error) {
+	if r := d.router; r != nil && r.udp != nil {
+		n, peer, err := r.udp.ReadFromUDPAddrPort(buf)
+		if err == nil && r.peer != peer {
+			// Only the read loop updates the peer. Writers get an immutable
+			// address, even when a new local WireGuard port takes over.
+			var addr net.Addr = net.UDPAddrFromAddrPort(peer)
+			d.clientAddr.Store(&addr)
+			r.peer = peer
+		}
+		return n, err
+	}
+	n, addr, err := d.localConn.ReadFrom(buf)
+	if err == nil {
+		d.clientAddr.Store(&addr)
+	}
+	return n, err
 }
 
 func (r *routerDispatch) enqueue(workers []*WorkerSlot, pkt []byte) {

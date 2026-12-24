@@ -12,6 +12,9 @@ BEGIN { ready = -1; last_ready = -2; last_active = -1 }
         sub(/^\[ДИСП\] /, "", line)
         print line
         fflush()
+    } else if (line == "[ДИСП] Запись в WireGuard: 8 горутин") {
+        print "Запись в WireGuard: 8 горутин"
+        fflush()
     } else if (line == "[ДИСП] Пакетная запись недоступна") {
         print "Пакетная запись недоступна. Передача по одной датаграмме"
         fflush()

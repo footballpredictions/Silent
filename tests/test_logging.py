@@ -14,7 +14,9 @@ class LoggingTests(unittest.TestCase):
             run = Path(directory)
             (run / 'panel.log').write_text(
                 '14:05:01 ----- connect -----\n14:05:02 connect dns\n'
-                '14:06:41 ----- connect -----\n14:06:56 connect ok\n',
+                '14:06:41 ----- connect -----\n'
+                '14:06:50 Замер VPN — ↓ 40.0 ↑ 2.0 Мбит/с\n'
+                '14:06:56 connect ok\n',
                 encoding='utf-8', newline='\n',
             )
             library = (ROOT / 'files/usr/lib/silent-vpn/common.sh').read_text(encoding='utf-8')

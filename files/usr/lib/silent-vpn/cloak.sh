@@ -47,13 +47,14 @@ sv_cloak_launch() {
 			export WDTT_VK_ACCESS_TOKEN
 		fi
 		# Keep raw output in a pipe. Only validated counters reach the panel.
-		local output=/dev/null diag_dir="" diag_pid=""
+		local output=/dev/null diag_dir="" diag_pid="" stats_if=""
+		[ -f "$SV_RUN/bootstrap" ] || stats_if="$SV_WG_IF"
 		if [ -r "$SV_LIB/transport-log.awk" ]; then
 			diag_dir="$(mktemp -d "$SV_RUN/cloak-log.XXXXXX")" || diag_dir=""
 			if [ -n "$diag_dir" ] && mkfifo "$diag_dir/output"; then
 				output="$diag_dir/output"
 				(
-					awk -v target="$n" -f "$SV_LIB/transport-log.awk" || cat >/dev/null
+					awk -v target="$n" -v iface="$stats_if" -v root=/proc -f "$SV_LIB/transport-log.awk" || cat >/dev/null
 				) < "$output" | while IFS= read -r summary; do
 					sv_log "$summary"
 				done &

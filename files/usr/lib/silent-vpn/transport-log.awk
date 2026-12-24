@@ -8,6 +8,10 @@ BEGIN { ready = -1; last_ready = -2; last_active = -1 }
         sub(/^.*: /, "", n)
         sub(/\)$/, "", n)
         if (n + 0 <= target) ready = n + 0
+    } else if (line ~ /^\[ДИСП\] Переполнение очереди: [0-9]+$/) {
+        sub(/^.*: /, "", line)
+        printf "Очередь VPN — отброшено пакетов %.0f\n", line + 0
+        fflush()
     } else if (line ~ /^\[СТАТИСТИКА\] Активных: [0-9]+ \| Трафик: /) {
         sub(/^\[СТАТИСТИКА\] Активных: /, "", line)
         sub(/ .*/, "", line)

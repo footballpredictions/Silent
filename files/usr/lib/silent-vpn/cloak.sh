@@ -48,7 +48,10 @@ sv_cloak_launch() {
 		fi
 		# Keep raw output in a pipe. Only validated counters reach the panel.
 		local output=/dev/null diag_dir="" diag_pid="" stats_if=""
-		[ -f "$SV_RUN/bootstrap" ] || stats_if="$SV_WG_IF"
+		if [ ! -f "$SV_RUN/bootstrap" ]; then
+			stats_if="$SV_WG_IF"
+			export SV_WDTT_ROUTER=1
+		fi
 		if [ -r "$SV_LIB/transport-log.awk" ]; then
 			diag_dir="$(mktemp -d "$SV_RUN/cloak-log.XXXXXX")" || diag_dir=""
 			if [ -n "$diag_dir" ] && mkfifo "$diag_dir/output"; then

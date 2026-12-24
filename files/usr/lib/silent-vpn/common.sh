@@ -92,7 +92,7 @@ sv_panel_log_show() {
 		msg="${raw#"$stamp "}"
 		line=""
 		case "$msg" in
-			"Потоки — "*|"Повторы транспорта — "*|"Замер VPN — "*) line="$msg" ;;
+			"Потоки — "*|"Повторы транспорта — "*|"Замер VPN — "*|"Очередь VPN — "*) line="$msg" ;;
 			"gate failed "*)
 				reason="$(sv_connect_description "${msg#gate failed }")" || continue
 				line="Ошибка временного канала. $reason" ;;

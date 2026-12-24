@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -96,10 +97,14 @@ func NewDispatcher(ctx context.Context, localConn net.PacketConn, stats *Stats) 
 
 	d.wg.Add(1)
 	go d.readLoop()
-	if !d.startRouterWriter() {
+	desktopWriters := d.router != nil && os.Getenv("SV_WDTT_ROUTER_WRITERS") == "8"
+	if desktopWriters || !d.startRouterWriter() {
 		d.wg.Add(writeLoopWorkers)
 		for i := 0; i < writeLoopWorkers; i++ {
 			go d.writeLoop()
+		}
+		if desktopWriters {
+			log.Printf("[ДИСП] Запись в WireGuard: %d горутин", writeLoopWorkers)
 		}
 		log.Printf("[ДИСП] profile: chunk=%d writers=%d returnCh=%d (Telegram latency experiment)", chunkSize, writeLoopWorkers, returnChBuf)
 	}

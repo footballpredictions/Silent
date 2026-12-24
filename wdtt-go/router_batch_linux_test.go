@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -112,5 +114,45 @@ func readBatchByte(t *testing.T, rx *net.UDPConn, want byte) {
 	buf := make([]byte, 8)
 	if n, err := rx.Read(buf); err != nil || n != 1 || buf[0] != want {
 		t.Fatalf("wanted datagram %d, got %v (%d bytes): %v", want, buf, n, err)
+	}
+}
+
+func TestRouterUsesDesktopWriters(t *testing.T) {
+	t.Setenv("SV_WDTT_ROUTER", "1")
+	t.Setenv("SV_WDTT_ROUTER_WRITERS", "8")
+	tx := listenBatchUDP(t)
+	rx := listenBatchUDP(t)
+	d := NewDispatcher(context.Background(), tx, NewStats())
+	defer d.Shutdown()
+	if d.router == nil {
+		t.Fatal("missing router mode")
+	}
+	until := time.Now().Add(time.Second)
+	for {
+		buf := make([]byte, 65536)
+		stack := buf[:runtime.Stack(buf, true)]
+		writers := bytes.Count(stack, []byte("(*Dispatcher).writeLoop("))
+		if writers == 8 && !bytes.Contains(stack, []byte("(*Dispatcher).writeRouterLoop(")) {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatalf("got %d desktop writers, want 8", writers)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	peer := rx.LocalAddr()
+	d.clientAddr.Store(&peer)
+	for i := range 128 {
+		d.ReturnCh <- []byte{byte(i)}
+	}
+	rx.SetReadDeadline(time.Now().Add(time.Second))
+	var seen [128]bool
+	for range seen {
+		buf := make([]byte, 4)
+		n, _, err := rx.ReadFrom(buf)
+		if err != nil || n != 1 || buf[0] >= 128 || seen[buf[0]] {
+			t.Fatalf("bad datagram: %v %v", buf, err)
+		}
+		seen[buf[0]] = true
 	}
 }
